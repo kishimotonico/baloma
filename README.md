@@ -13,9 +13,10 @@ Backlog の課題を読み書きするための、コンパクトな非公式 CL
 - [要件と設計方針](docs/requirements.md)
 - [CLI 設計と使用イメージ](docs/cli-design.md)
 - [設定と権限モデル](docs/config.md)
+- [アーキテクチャ](docs/architecture.md)
 
 ## 技術方針(概要)
 
-- Go で実装し、シングルバイナリで配布する
+- Rust で実装し、シングルバイナリで配布する
 - Windows を含むクロスプラットフォームのビルドを前提にする
-- 詳細は [要件と設計方針](docs/requirements.md) を参照
+- 詳細は [アーキテクチャ](docs/architecture.md) を参照
