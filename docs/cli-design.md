@@ -28,6 +28,7 @@ baloma
 - stdout には結果だけを出力し、診断情報(進捗・警告・エラー)は stderr に出す。`--json` 指定時も stdout に JSON 以外を混ぜない
 - 課題は `PROJ-123` 形式の課題キーで指定する
 - プロジェクトは `--project PROJ` で指定する。設定の既定プロジェクトがあれば省略できる
+- ステータス・種別・優先度・担当者・カスタム属性は名前で指定でき、API が要求する ID には内部で解決する
 - 終了コードで成否を判別でき、エラー種別ごとにコードを分ける
 - エラーメッセージは「何が足りず、どうすれば直るか」を含め、エージェントが自力で復旧判断できるようにする
 
@@ -55,6 +56,7 @@ export BALOMA_API_KEY="xxxx"
 baloma issue list --project PROJ
 baloma issue list --project PROJ --status 未対応 --assignee @me
 baloma issue list --project PROJ --keyword "ログイン" --json
+baloma issue list --project PROJ --all  # 自動ページングで全件取得
 
 # 詳細表示
 baloma issue view PROJ-123
@@ -63,6 +65,8 @@ baloma issue view PROJ-123 --json
 # コメント
 baloma issue comment list PROJ-123
 ```
+
+一覧が一度に取得できる件数には API の上限(100件)があるため、`--all` は内部でページングを繰り返します。既定の件数や総件数の見せ方は、エージェントが「全件見た」と誤解しない形を実装時に詰めます。
 
 ## 課題を書く
 
@@ -74,6 +78,10 @@ baloma issue create --project PROJ --type タスク --summary "新機能の実�
 baloma issue create --project PROJ --type バグ --summary "ログインできない" \
   --body-file ./draft.md --priority 高 --assignee @me
 
+# カスタム属性(繰り返し指定可)
+baloma issue create --project PROJ --type タスク --summary "リリース作業" \
+  --field "環境=本番" --field "影響範囲=全体"
+
 # 更新
 baloma issue update PROJ-123 --status 処理中
 baloma issue update PROJ-123 --summary "修正版タイトル" --body-file ./updated.md
@@ -82,6 +90,9 @@ baloma issue update PROJ-123 --summary "修正版タイトル" --body-file ./upd
 baloma issue comment add PROJ-123 --body "対応しました"
 baloma issue comment add PROJ-123 --body-file ./reply.md
 ```
+
+- `--priority` を省略した場合は「中」を自動補完します(API では優先度が必須のため)
+- カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。型ごとの値の書式(日付、リスト選択など)は実装時に詰めます
 
 ## 添付ファイル
 
@@ -121,7 +132,7 @@ baloma issue export PROJ-123 --no-attachments
 
 ## 汎用 api コマンド
 
-ラッパーを提供しない操作の逃げ道です。`gh api` と同じ発想で、エンドポイントとパラメータを指定して任意の API を叩けます。
+ラッパーを提供しない操作の逃げ道です。`gh api` と同じ発想で、エンドポイントとパラメータを指定して任意の API を叩けます。Backlog API の書き込み系は JSON ボディではなく `application/x-www-form-urlencoded` を使うため、`-f name=value` 形式がそのまま API の慣習に対応します。
 
 ```bash
 # GET
@@ -130,6 +141,9 @@ baloma api /projects/PROJ/categories
 
 # POST(-f でフォームパラメータ)
 baloma api -X POST /projects/PROJ/versions -f name="v1.1.0"
+
+# 同一キーの複数指定は配列パラメータ(key[]=v1&key[]=v2)として送る
+baloma api /issues -f "projectId[]=123" -f "statusId[]=1" -f "statusId[]=2"
 
 # ページネーションの補助(検討中)
 baloma api /projects/PROJ/issues --paginate
@@ -157,3 +171,5 @@ Error: issue not found: PROJ-999 (check the issue key, or run `baloma issue list
   }
 }
 ```
+
+Backlog API の数値エラーコード(1〜13)は baloma の文字列コードに変換します(対応表は実装時に定義)。API が複数エラーを返した場合は先頭を `code` に使い、全件を JSON に含めます。
