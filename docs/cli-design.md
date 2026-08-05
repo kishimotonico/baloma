@@ -24,6 +24,7 @@ baloma
 
 第一の利用者は AI エージェントです。人間が直接使うのは `auth` と設定ファイルの編集のみを想定します。
 
+- 出力・`--help`・エラーメッセージは日本語(JSON のキーやエラーコードは英語)
 - `--json` で機械可読な JSON を出力する。既定はプレーンで grep しやすいテキスト(色付けや表の罫線などの装飾はしない)。エージェントには `--help` やスキルで「常に `--json` を付ける」よう案内する
 - stdout には結果だけを出力し、診断情報(進捗・警告・エラー)は stderr に出す。`--json` 指定時も stdout に JSON 以外を混ぜない
 - 課題は `PROJ-123` 形式の課題キーで指定する
@@ -210,7 +211,7 @@ baloma api /projects/PROJ/issues --paginate
 
 ```
 $ baloma issue view PROJ-999
-Error: issue not found: PROJ-999 (check the issue key, or run `baloma issue list` to see available issues)
+エラー: 課題が見つかりません: PROJ-999(課題キーを確認するか、baloma issue list で一覧を確認してください)
 ```
 
 `--json` 指定時はエラーも構造化して返し、エージェントがエラーコードで分岐できるようにします。
@@ -219,8 +220,8 @@ Error: issue not found: PROJ-999 (check the issue key, or run `baloma issue list
 {
   "error": {
     "code": "not_found",
-    "message": "issue not found: PROJ-999",
-    "hint": "check the issue key, or run `baloma issue list` to see available issues"
+    "message": "課題が見つかりません: PROJ-999",
+    "hint": "課題キーを確認するか、baloma issue list で一覧を確認してください"
   }
 }
 ```
