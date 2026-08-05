@@ -4,9 +4,8 @@
 
 ## 設計原則
 
-- 層をきれいに分ける。ドメインロジック(権限判定、エクスポートの組み立てなど)を CLI や HTTP の詳細から独立させ、将来別言語(TypeScript など)へ移植する場合も構造ごと写せるようにする
+- 層を分ける。CLI ハンドラから API クライアントを直接呼ばず、アプリケーションサービス層を通す(理由は後述の service の責務を参照)
 - async ファーストで組む。実装は AI エージェントが担当するため async の学習コストは論点にならず、後から blocking → async へ移行する大規模な書き換えを避ける。エクスポート時の並行ダウンロードなど、現行スコープでも恩恵がある
-- 型で守る。権限チェックを通らないと API クライアントに触れない、といった制約をコンパイラに保証させる
 
 ## プロジェクト構成
 
@@ -17,15 +16,15 @@ baloma/
 ├── Cargo.toml
 └── src/
     ├── main.rs         # エントリポイント。clap で引数解釈しサブコマンドへ振り分け
-    ├── cli/            # サブコマンドの定義と各コマンドのハンドラ
+    ├── cli/            # サブコマンドの定義と引数の解釈(薄く保つ)
     │   ├── issue.rs    #   issue list / view / create / update / comment / attach / export
     │   ├── api.rs      #   汎用 api コマンド
     │   └── auth.rs     #   auth login / logout / status
+    ├── service.rs      # アプリケーションサービス層(各操作の本体)
     ├── config.rs       # 設定の読込とマージ
-    ├── permissions.rs  # 権限モデル(二層の積、操作前チェック)
     ├── client.rs       # Backlog API クライアント
     ├── models.rs       # Issue / Comment / Attachment などの型定義
-    ├── output.rs       # 人間向けテキストと --json の出し分け
+    ├── output.rs       # テキストと --json の出し分け
     └── export.rs       # エクスポート処理
 ```
 
@@ -35,13 +34,10 @@ baloma/
 
 ```
 引数解釈 (cli)
-  → 設定読込 (config)      グローバル設定 + .baloma.toml + 環境変数をマージ
-  → 権限チェック (permissions) 実効権限になければここで拒否(専用終了コード)
+  → サービス層 (service)   設定を踏まえて操作を組み立てる
   → API 呼び出し (client)
-  → 出力整形 (output)       テキスト or JSON
+  → 出力整形 (output)      stdout に結果のみ、stderr に診断情報
 ```
-
-権限チェックは client を呼ぶ前の関所として一箇所に集約します。設計上は「権限チェック済みであることを示す型を受け取らないと client のメソッドを呼べない」形にして、チェック漏れをコンパイルエラーにする方針です。
 
 ## 主要な依存クレート
 
@@ -52,21 +48,22 @@ baloma/
 | HTTP | reqwest | json / multipart フィーチャーを使用 |
 | シリアライズ | serde + serde_json | API レスポンスと `--json` 出力 |
 | TOML | toml | 設定ファイルの読込 |
-| エラー | anyhow + thiserror | アプリ全体は anyhow、権限エラー等の型付きエラーは thiserror |
+| エラー | anyhow + thiserror | アプリ全体は anyhow、API エラー等の型付きエラーは thiserror |
 
 バージョンや細かい選定(カラー出力、パス解決など)は実装時に決めます。
 
 ## 各モジュールの責務
 
+### service
+
+- 各操作(課題の取得、作成、コメント追加など)の本体。設定を踏まえて client を呼び、結果を返す
+- CLI からも将来の MCP サーバーからも呼べる、インターフェース非依存の層に保つ
+- 将来の権限制御はこの層の入り口に差し込む
+
 ### config
 
-- グローバル設定 `~/.config/baloma/config.toml`、リポジトリローカル設定 `.baloma.toml`(カレントから上方向へ探索)、環境変数 `BALOMA_*` を読み、優先順位に従ってマージした `Config` を返す
-- 秘密情報(API キー)はグローバル設定と環境変数のみ。詳細は [config.md](config.md)
-
-### permissions
-
-- `リソース:操作` 形式の権限トークンと、グローバル×ローカルの積を取る実効権限の計算
-- 「プロジェクト P に対して操作 A は許可されているか」を判定する関数を提供し、拒否時は不足している権限を含むエラーを返す
+- グローバル設定 `~/.config/baloma/config.toml` と環境変数 `BALOMA_*` を読み、優先順位に従ってマージした `Config` を返す(将来はリポジトリローカル設定 `.baloma.toml` もここでマージする)
+- 詳細は [config.md](config.md)
 
 ### client
 
@@ -89,7 +86,7 @@ baloma/
 
 ## テスト
 
-- ユニットテスト: 各モジュール内に `#[cfg(test)]` で書く(Rust の流儀)。特に permissions(積の計算)、config(マージの優先順位)、client のファイル名パースは重点的に
+- ユニットテスト: 各モジュール内に `#[cfg(test)]` で書く(Rust の流儀)。特に config(マージの優先順位)と client のファイル名パースは重点的に
 - 統合テスト: `tests/` に配置し、httpmock などのモックサーバーで API クライアントとコマンド全体の動作を検証する。実 API を叩くテストは作らない
 
 ## ビルドと配布

@@ -22,12 +22,13 @@ baloma
 
 ## 共通仕様
 
-第一の利用者は AI エージェントです。人間が直接使うのは `auth` と権限設定(`.baloma.toml` の編集)のみを想定します。
+第一の利用者は AI エージェントです。人間が直接使うのは `auth` と設定ファイルの編集のみを想定します。
 
-- `--json` で機械可読な JSON を出力する。既定はプレーンで grep しやすいテキスト(色付けや表の罫線などの装飾はしない)
+- `--json` で機械可読な JSON を出力する。既定はプレーンで grep しやすいテキスト(色付けや表の罫線などの装飾はしない)。エージェントには `--help` やスキルで「常に `--json` を付ける」よう案内する
+- stdout には結果だけを出力し、診断情報(進捗・警告・エラー)は stderr に出す。`--json` 指定時も stdout に JSON 以外を混ぜない
 - 課題は `PROJ-123` 形式の課題キーで指定する
-- プロジェクトは `--project PROJ` で指定する。リポジトリローカル設定の既定プロジェクトがあれば省略できる
-- 終了コードで成否を判別できる(権限エラーは専用の終了コードにする予定)
+- プロジェクトは `--project PROJ` で指定する。設定の既定プロジェクトがあれば省略できる
+- 終了コードで成否を判別でき、エラー種別ごとにコードを分ける
 - エラーメッセージは「何が足りず、どうすれば直るか」を含め、エージェントが自力で復旧判断できるようにする
 
 ## 認証
@@ -84,7 +85,7 @@ baloma issue comment add PROJ-123 --body-file ./reply.md
 
 ## 添付ファイル
 
-添付ファイルの読み書きは本ツールの重点機能で、第一級で扱います。
+添付ファイルの読み書きは本ツールの重点機能です。
 
 ```bash
 # 一覧
@@ -134,14 +135,25 @@ baloma api -X POST /projects/PROJ/versions -f name="v1.1.0"
 baloma api /projects/PROJ/issues --paginate
 ```
 
-`api` コマンドも権限制御の対象です(既定では書き込み系メソッドを拒否する方向で検討中)。詳細は [config.md](config.md) を参照してください。
+将来の権限制御では `api` コマンドも対象にする構想です([config.md](config.md) の検討事項を参照)。
 
-## エラーと権限
+## エラー出力
 
-権限制御で拒否された操作は、何の権限が足りないかを明示してエラーにします。
+エラーは何が起きて、どうすれば直るかを1行で伝えます。診断情報なので stderr に出します。
 
 ```
-$ baloma issue update INFRA-45 --status 完了
-Error: permission denied: issue:write is not allowed for project INFRA
-(この操作には .baloma.toml で issue:write の許可が必要です)
+$ baloma issue view PROJ-999
+Error: issue not found: PROJ-999 (check the issue key, or run `baloma issue list` to see available issues)
+```
+
+`--json` 指定時はエラーも構造化して返し、エージェントがエラーコードで分岐できるようにします。
+
+```json
+{
+  "error": {
+    "code": "not_found",
+    "message": "issue not found: PROJ-999",
+    "hint": "check the issue key, or run `baloma issue list` to see available issues"
+  }
+}
 ```
