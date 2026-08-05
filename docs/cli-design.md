@@ -115,20 +115,73 @@ baloma issue comment add PROJ-123 --body "スクショ添付します" --attach 
 
 ## 課題エクスポート
 
-課題の本文・コメント・添付ファイルを一括でローカルに取得します。エージェントや人間が課題の全体像をまとめて読むための機能で、書き戻しはしません(書き込みは個別コマンドで行います)。
+課題の本文・コメント・添付ファイルを一括でローカルに取得します。テキストだけの小さな課題は `issue view` と `comment list` で足りるため、エクスポートが担うのは「添付を含む完全なローカルスナップショット」と「大きな課題をファイルとして部分読み・grep できること」です。書き戻しはしません(書き込みは個別コマンドで行います)。
 
 ```bash
-baloma issue export PROJ-123 -o ./work/
-baloma issue export PROJ-123 --no-attachments
+baloma issue export PROJ-123
+baloma issue export PROJ-101 PROJ-105          # 複数課題の一括エクスポート
+baloma issue export PROJ-123 -o ./work/        # 出力先の指定
+baloma issue export PROJ-123 --no-attachments  # 添付をダウンロードしない
+baloma issue export PROJ-123 --full            # 既定で省略される情報も含める(後述)
 ```
 
-### 出力形式(検討中)
+### 出力形式
 
-エクスポートの本質は「課題を丸ごとローカルで読める体験」であり、形式は実際の利用シーンを想定して決めます。候補:
+課題ごとに1ディレクトリを作り、issue.md と添付ファイルを置きます。完了時に stdout へ出力先を表示し、`--json` では生成ファイル一覧のマニフェストを返します。
 
-1. 単一 Markdown ファイル(添付はリンクのみ、必要なら別途ダウンロード)
-2. ディレクトリ形式(issue.md + 添付ファイル)
-3. JSON + Markdown の併存(エージェントは JSON、人間は Markdown を読む)
+```
+~/.cache/baloma/export/PROJ-123/   # 既定の出力先(-o で変更可)
+├── issue.md                       # メタデータ + 本文 + コメント(時系列)
+└── attachments/
+    ├── 12345_画面設計.png          # <添付ID>_<元ファイル名> で衝突を防ぐ
+    └── 12347_修正案.png
+```
+
+issue.md は次の原則で構成します。
+
+- 構造は YAML front matter と HTML コメントのマーカー行だけで表現し、baloma 自身は Markdown の見出しを書かない。本文・コメントが Markdown で書かれていても、構造とコンテンツが衝突しないようにするため
+- 本文・コメントの原文は無加工で保存する。添付ファイルとの対応関係はリンクの書き換えではなく front matter とマーカーの属性で持つ
+- コメントは全件を1ファイルに時系列で含める。コメントの積み重ねを通して読むのが主要ユースケースであり、単一ファイルなら grep と部分読み(Read の offset 指定)が効く
+
+```markdown
+---
+key: PROJ-123
+summary: ログイン画面のエラー
+type: バグ
+status: 処理中
+assignee: 山田太郎
+due: 2026-09-30
+url: https://example.backlog.com/view/PROJ-123
+attachments:
+  - attachments/12345_画面設計.png
+---
+
+<!-- baloma:description -->
+
+本番環境でログイン時に 500 エラーが発生する。
+
+### 再現手順
+
+1. ログイン画面を開く
+
+<!-- baloma:comment 1/2 id=67889 author=佐藤花子 created=2026-07-29T10:15 -->
+
+ログを確認しました。DB 接続エラーのようです。
+
+<!-- baloma:comment 2/2 id=67890 author=山田太郎 created=2026-07-30T14:02 attachments=attachments/12347_修正案.png -->
+
+修正版の設計を添付します。
+
+## 変更点
+
+- バリデーション追加
+```
+
+出力する情報は「1行に収まる属性は既定で出し、ブロックごと増えるノイズは既定で省く」という基準で、AI エージェントの作業に必要なものに絞ります。
+
+- コメントのマーカー属性は通し番号/総数・id・author・created(添付があれば attachments)。id はコメントのパーマリンク(`…/view/PROJ-123#comment-67890`)を人間に伝えるときに使い、通し番号/総数は部分読みの位置把握に使う
+- 本文のないコメント(状態変更や期日変更など、操作履歴だけのコメント)は既定では省略する
+- `--full` を指定すると、省略したコメントも変更内容付きで含める
 
 ## 汎用 api コマンド
 
