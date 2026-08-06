@@ -1,0 +1,473 @@
+use httpmock::prelude::*;
+use serde_json::json;
+
+/// テストごとに独立した設定・キャッシュ用のホームディレクトリ。
+/// 実行環境の設定ファイルや resolver キャッシュを読み書きすると、
+/// 開発者の手元の状態でテスト結果が変わってしまうため隔離する。
+struct TestHome(std::path::PathBuf);
+
+impl TestHome {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
+        Self(dir)
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn baloma(home: &TestHome) -> std::process::Command {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
+    // directories クレートが参照する各プラットフォームのベースディレクトリを
+    // すべてテスト用に差し替える
+    cmd.env("HOME", &home.0)
+        .env("XDG_CONFIG_HOME", home.0.join("config"))
+        .env("XDG_CACHE_HOME", home.0.join("cache"))
+        .env("APPDATA", home.0.join("roaming"))
+        .env("LOCALAPPDATA", home.0.join("local"))
+        .env_remove("BALOMA_DEFAULT_PROJECT");
+    cmd
+}
+
+fn issue_json(
+    key: &str,
+    summary: &str,
+    status: &str,
+    assignee: Option<(&str, &str)>,
+) -> serde_json::Value {
+    let assignee_value = match assignee {
+        Some((user_id, name)) => json!({
+            "id": 2,
+            "userId": user_id,
+            "name": name,
+        }),
+        None => json!(null),
+    };
+
+    json!({
+        "id": 1,
+        "projectId": 1,
+        "issueKey": key,
+        "summary": summary,
+        "description": "",
+        "issueType": { "id": 1, "name": "タスク" },
+        "status": { "id": 1, "projectId": 1, "name": status },
+        "priority": { "id": 3, "name": "中" },
+        "assignee": assignee_value,
+        "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "created": "2026-07-23T06:10:15Z",
+        "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "updated": "2026-07-30T08:09:49Z",
+    })
+}
+
+fn project_mocks(server: &MockServer) {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ/statuses")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([
+            {"id": 1, "projectId": 1, "name": "未対応"},
+            {"id": 2, "projectId": 1, "name": "処理中"},
+        ]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ/users")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([
+            {"id": 2, "userId": "yamada", "name": "山田太郎"},
+        ]));
+    });
+}
+
+#[test]
+fn issue_list_basic_text() {
+    let home = TestHome::new("issue_list_basic_text");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    let issues_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "21")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!([issue_json(
+            "PROJ-1",
+            "件名1",
+            "未対応",
+            Some(("yamada", "山田太郎"))
+        ),]));
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "list", "--project", "PROJ"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PROJ-1\t未対応\t山田太郎\t件名1"));
+    issues_mock.assert();
+}
+
+#[test]
+fn issue_list_has_more_json() {
+    let home = TestHome::new("issue_list_has_more_json");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    let issues: Vec<_> = (1..=21)
+        .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
+        .collect();
+
+    let issues_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "21")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!(issues));
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "list", "--project", "PROJ", "--json"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 20);
+    assert_eq!(parsed["meta"]["hasMore"], true);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 20);
+
+    issues_mock.assert();
+}
+
+#[test]
+fn issue_list_has_more_text_note() {
+    let home = TestHome::new("issue_list_has_more_text_note");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    let issues: Vec<_> = (1..=21)
+        .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
+        .collect();
+
+    let issues_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "21")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!(issues));
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "list", "--project", "PROJ"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("さらに課題があります"));
+    issues_mock.assert();
+}
+
+#[test]
+fn issue_list_with_status_and_assignee_filters() {
+    let home = TestHome::new("issue_list_with_status_and_assignee_filters");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/users/myself")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!({
+            "id": 2, "userId": "yamada", "name": "山田太郎"
+        }));
+    });
+
+    let issues_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("statusId[]", "1")
+            .query_param("assigneeId[]", "2")
+            .query_param("count", "21")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!([]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "list",
+            "--project",
+            "PROJ",
+            "--status",
+            "未対応",
+            "--assignee",
+            "@me",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    issues_mock.assert();
+}
+
+#[test]
+fn issue_list_all_paginates() {
+    let home = TestHome::new("issue_list_all_paginates");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    let page1: Vec<_> = (1..=100)
+        .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
+        .collect();
+    let page2: Vec<_> = (101..=137)
+        .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
+        .collect();
+
+    let page1_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "100")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!(page1));
+    });
+
+    let page2_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "100")
+            .query_param("offset", "100");
+        then.status(200).json_body(json!(page2));
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "list", "--project", "PROJ", "--all", "--json"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 137);
+    assert_eq!(parsed["meta"]["hasMore"], false);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 137);
+
+    page1_mock.assert();
+    page2_mock.assert();
+}
+
+#[test]
+fn issue_view_text_and_json() {
+    let home = TestHome::new("issue_view_text_and_json");
+    let server = MockServer::start();
+
+    let issue_body = json!({
+        "id": 1,
+        "projectId": 1,
+        "issueKey": "PROJ-123",
+        "summary": "ログイン画面のエラー",
+        "description": "本番環境でログイン時に 500 エラーが発生する。",
+        "issueType": { "id": 1, "name": "バグ" },
+        "status": { "id": 2, "projectId": 1, "name": "処理中" },
+        "priority": { "id": 2, "name": "高" },
+        "assignee": { "id": 2, "userId": "yamada", "name": "山田太郎" },
+        "dueDate": "2026-09-30",
+        "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "created": "2026-07-23T06:10:15Z",
+        "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "updated": "2026-07-30T08:09:49Z",
+        "attachments": [
+            {"id": 1, "name": "画面設計.png", "size": 100},
+            {"id": 2, "name": "修正案.png", "size": 200},
+        ],
+    });
+
+    let view_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body.clone());
+    });
+
+    let text_output = baloma(&home)
+        .args(["issue", "view", "PROJ-123"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(text_output.status.success());
+    let stdout = String::from_utf8_lossy(&text_output.stdout);
+    assert!(stdout.contains("key: PROJ-123"));
+    assert!(stdout.contains("summary: ログイン画面のエラー"));
+    assert!(stdout.contains("attachments: 画面設計.png, 修正案.png"));
+    assert!(stdout.contains("本番環境でログイン時に 500 エラーが発生する。"));
+
+    let json_output = baloma(&home)
+        .args(["issue", "view", "PROJ-123", "--json"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(json_output.status.success());
+    let json_stdout = String::from_utf8_lossy(&json_output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(json_stdout.trim()).unwrap();
+    assert_eq!(parsed["data"]["key"], "PROJ-123");
+    assert_eq!(
+        parsed["data"]["description"],
+        "本番環境でログイン時に 500 エラーが発生する。"
+    );
+
+    view_mock.assert_calls(2);
+}
+
+#[test]
+fn comment_list_has_more_and_all_pagination() {
+    let home = TestHome::new("comment_list_has_more_and_all_pagination");
+    let server = MockServer::start();
+
+    fn comment(id: u64, content: impl Into<String>) -> serde_json::Value {
+        let content = content.into();
+        json!({
+            "id": id,
+            "content": content,
+            "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+            "created": "2026-07-29T10:15:06Z",
+            "updated": "2026-07-29T10:15:06Z",
+        })
+    }
+
+    let batch21: Vec<_> = (1..=21)
+        .map(|i| comment(67880 + i as u64, format!("本文{i}")))
+        .collect();
+
+    let has_more_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "21");
+        then.status(200).json_body(json!(batch21));
+    });
+
+    let has_more_output = baloma(&home)
+        .args(["issue", "comment", "list", "PROJ-123", "--json"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(has_more_output.status.success());
+    let stdout = String::from_utf8_lossy(&has_more_output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 20);
+    assert_eq!(parsed["meta"]["hasMore"], true);
+    has_more_mock.assert();
+
+    let page1: Vec<_> = (1..=100)
+        .map(|i| comment(i as u64, format!("本文{i}")))
+        .collect();
+    let page2: Vec<_> = (101..=150)
+        .map(|i| comment(i as u64, format!("本文{i}")))
+        .collect();
+
+    let page1_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "100")
+            // 1ページ目は minId を付けずに要求する
+            .is_false(|req| {
+                req.uri()
+                    .query()
+                    .is_some_and(|q| q.split('&').any(|pair| pair.starts_with("minId=")))
+            });
+        then.status(200).json_body(json!(page1));
+    });
+
+    // 2ページ目の境界は直前ページの最終 ID をそのまま渡す(minId の下限が
+    // 含む/含まないのどちらでも取りこぼさないため)
+    let page2_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "100")
+            .query_param("minId", "100");
+        then.status(200).json_body(json!(page2));
+    });
+
+    let all_output = baloma(&home)
+        .args(["issue", "comment", "list", "PROJ-123", "--all", "--json"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(all_output.status.success());
+    let all_stdout = String::from_utf8_lossy(&all_output.stdout);
+    let all_parsed: serde_json::Value = serde_json::from_str(all_stdout.trim()).unwrap();
+    assert_eq!(all_parsed["meta"]["count"], 150);
+    assert_eq!(all_parsed["meta"]["hasMore"], false);
+
+    page1_mock.assert();
+    page2_mock.assert();
+}
+
+#[test]
+fn project_required_when_no_default() {
+    let home = TestHome::new("project_required_when_no_default");
+    let server = MockServer::start();
+
+    let output = baloma(&home)
+        .args(["issue", "list"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("プロジェクトが指定されていません"));
+}

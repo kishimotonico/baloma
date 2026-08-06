@@ -1,0 +1,396 @@
+use serde::Serialize;
+
+use crate::error::{ApiSubError, BalomaError};
+use crate::models::{Comment, Issue, sanitize_single_line};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    Text,
+    Json,
+}
+
+impl OutputFormat {
+    pub fn from_json_flag(json: bool) -> Self {
+        if json { Self::Json } else { Self::Text }
+    }
+}
+
+#[derive(Serialize)]
+struct SuccessEnvelope<T: Serialize> {
+    data: T,
+    meta: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct ErrorEnvelope<'a> {
+    error: ErrorBody<'a>,
+}
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    code: &'a str,
+    message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errors: Option<&'a [ApiSubError]>,
+}
+
+/// stdout へ1行書き出す。`baloma issue list | head` のように読み手が先に閉じた場合、
+/// `println!` はパニックするため、SIGPIPE 相当として静かに終了する。
+fn write_stdout_line(line: &str) -> Result<(), BalomaError> {
+    use std::io::Write;
+
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    match writeln!(handle, "{line}") {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) => Err(BalomaError::internal_error(format!(
+            "標準出力への書き込みに失敗しました: {e}"
+        ))),
+    }
+}
+
+pub struct Output {
+    format: OutputFormat,
+}
+
+impl Output {
+    pub fn new(format: OutputFormat) -> Self {
+        Self { format }
+    }
+
+    pub fn write_json_data<T: Serialize>(&self, data: &T) -> Result<(), BalomaError> {
+        self.write_json_data_with_meta(data, &serde_json::json!({}))
+    }
+
+    pub fn write_json_data_with_meta<T: Serialize>(
+        &self,
+        data: &T,
+        meta: &serde_json::Value,
+    ) -> Result<(), BalomaError> {
+        let envelope = SuccessEnvelope {
+            data,
+            meta: meta.clone(),
+        };
+        let json = serde_json::to_string_pretty(&envelope)
+            .map_err(|e| BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}")))?;
+        write_stdout_line(&json)
+    }
+
+    pub fn write_text_lines(&self, lines: &[impl AsRef<str>]) -> Result<(), BalomaError> {
+        for line in lines {
+            write_stdout_line(line.as_ref())?;
+        }
+        Ok(())
+    }
+
+    pub fn write_error(&self, error: &BalomaError) -> Result<(), BalomaError> {
+        match self.format {
+            OutputFormat::Text => {
+                match &error.hint {
+                    Some(hint) => eprintln!("エラー: {}({hint})", error.message),
+                    None => eprintln!("エラー: {}", error.message),
+                }
+                Ok(())
+            }
+            OutputFormat::Json => {
+                let envelope = ErrorEnvelope {
+                    error: ErrorBody {
+                        code: &error.code,
+                        message: &error.message,
+                        hint: error.hint.as_deref(),
+                        errors: error.errors.as_deref(),
+                    },
+                };
+                let json = serde_json::to_string(&envelope).map_err(|e| {
+                    BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}"))
+                })?;
+                eprintln!("{json}");
+                Ok(())
+            }
+        }
+    }
+
+    pub fn note(&self, message: impl AsRef<str>) {
+        eprintln!("{}", message.as_ref());
+    }
+
+    pub fn format(&self) -> OutputFormat {
+        self.format
+    }
+
+    pub fn write_issue_list_text(&self, issues: &[Issue]) -> Result<(), BalomaError> {
+        self.write_text_lines(&format_issue_list_lines(issues))
+    }
+
+    pub fn write_issue_view_text(&self, issue: &Issue, space_url: &str) -> Result<(), BalomaError> {
+        self.write_text_lines(&format_issue_view_lines(issue, space_url))
+    }
+
+    pub fn write_comment_list_text(&self, comments: &[Comment]) -> Result<(), BalomaError> {
+        self.write_text_lines(&format_comment_list_lines(comments))
+    }
+}
+
+/// 一覧のテキスト表示。1行1課題のタブ区切り。
+pub fn format_issue_list_lines(issues: &[Issue]) -> Vec<String> {
+    issues
+        .iter()
+        .map(|issue| {
+            let assignee = issue
+                .assignee
+                .as_ref()
+                .map(|u| u.name.as_str())
+                .unwrap_or("-");
+            format!(
+                "{}\t{}\t{}\t{}",
+                issue.issue_key,
+                issue.status.name,
+                assignee,
+                sanitize_single_line(&issue.summary),
+            )
+        })
+        .collect()
+}
+
+/// 詳細のテキスト表示。値が無い属性は行ごと省く。
+pub fn format_issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
+    let mut lines = vec![
+        format!("key: {}", issue.issue_key),
+        format!("summary: {}", issue.summary),
+        format!("type: {}", issue.issue_type.name),
+        format!("status: {}", issue.status.name),
+        format!("priority: {}", issue.priority.name),
+    ];
+
+    if let Some(assignee) = &issue.assignee {
+        lines.push(format!("assignee: {}", assignee.name));
+    }
+    lines.push(format!("created: {}", issue.created));
+    lines.push(format!("updated: {}", issue.updated));
+    if let Some(due) = &issue.due_date {
+        lines.push(format!("due: {due}"));
+    }
+    lines.push(format!(
+        "url: {}",
+        crate::models::issue_url(space_url, &issue.issue_key)
+    ));
+
+    if !issue.attachments.is_empty() {
+        let names: Vec<&str> = issue.attachments.iter().map(|a| a.name.as_str()).collect();
+        lines.push(format!("attachments: {}", names.join(", ")));
+    }
+
+    if !issue.description.is_empty() {
+        lines.push(String::new());
+        lines.push(issue.description.clone());
+    }
+
+    lines
+}
+
+/// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。
+pub fn format_comment_list_lines(comments: &[Comment]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (index, comment) in comments.iter().enumerate() {
+        lines.push(format!(
+            "#{}\t{}\t{}\t{}",
+            index + 1,
+            comment.id,
+            comment.created_user.name,
+            comment.created,
+        ));
+
+        if let Some(content) = &comment.content
+            && !content.is_empty()
+        {
+            lines.push(content.clone());
+        }
+        lines.push(String::new());
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Attachment, Issue, IssueType, Priority, Status, User};
+
+    fn sample_issue() -> Issue {
+        Issue {
+            id: 1,
+            project_id: 1,
+            issue_key: "PROJ-123".to_string(),
+            summary: "ログイン画面のエラー".to_string(),
+            description: "本文".to_string(),
+            issue_type: IssueType {
+                id: 1,
+                name: "バグ".to_string(),
+            },
+            status: Status {
+                id: 1,
+                project_id: 1,
+                name: "未対応".to_string(),
+            },
+            priority: Priority {
+                id: 1,
+                name: "高".to_string(),
+            },
+            assignee: Some(User {
+                id: 2,
+                user_id: "yamada".to_string(),
+                name: "山田太郎".to_string(),
+                mail_address: None,
+            }),
+            category: vec![],
+            versions: vec![],
+            milestone: vec![],
+            start_date: None,
+            due_date: Some("2026-09-30".to_string()),
+            estimated_hours: None,
+            actual_hours: None,
+            parent_issue_id: None,
+            resolution: None,
+            created_user: User {
+                id: 1,
+                user_id: "admin".to_string(),
+                name: "admin".to_string(),
+                mail_address: None,
+            },
+            created: "2026-07-23T06:10:15Z".to_string(),
+            updated_user: User {
+                id: 1,
+                user_id: "admin".to_string(),
+                name: "admin".to_string(),
+                mail_address: None,
+            },
+            updated: "2026-07-30T08:09:49Z".to_string(),
+            custom_fields: vec![],
+            attachments: vec![
+                Attachment {
+                    id: 1,
+                    name: "画面設計.png".to_string(),
+                    size: 100,
+                },
+                Attachment {
+                    id: 2,
+                    name: "修正案.png".to_string(),
+                    size: 200,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn sanitize_single_line_replaces_tab_and_newline() {
+        assert_eq!(sanitize_single_line("a\tb\nc"), "a b c");
+        assert_eq!(
+            sanitize_single_line("タブ\t改行\r\n件名"),
+            "タブ 改行  件名"
+        );
+    }
+
+    #[test]
+    fn sanitize_single_line_keeps_other_characters_as_is() {
+        // 連続する空白や全角スペースは原文のまま残す(件名を書き換えないため)
+        assert_eq!(sanitize_single_line("設計　書  案"), "設計　書  案");
+    }
+
+    #[test]
+    fn issue_list_line_is_tab_separated() {
+        let lines = format_issue_list_lines(&[sample_issue()]);
+        assert_eq!(
+            lines,
+            vec!["PROJ-123\t未対応\t山田太郎\tログイン画面のエラー"]
+        );
+    }
+
+    #[test]
+    fn issue_list_line_shows_hyphen_for_missing_assignee() {
+        let mut issue = sample_issue();
+        issue.assignee = None;
+        issue.summary = "改行\nを含む件名".to_string();
+
+        let lines = format_issue_list_lines(&[issue]);
+        assert_eq!(lines, vec!["PROJ-123\t未対応\t-\t改行 を含む件名"]);
+        assert_eq!(lines[0].matches('\t').count(), 3, "列がずれている");
+    }
+
+    #[test]
+    fn issue_view_text_omits_absent_attributes() {
+        let mut issue = sample_issue();
+        issue.assignee = None;
+        issue.due_date = None;
+        issue.description = String::new();
+        issue.attachments.clear();
+
+        let lines = format_issue_view_lines(&issue, "https://example.backlog.com");
+
+        assert!(!lines.iter().any(|l| l.starts_with("assignee:")));
+        assert!(!lines.iter().any(|l| l.starts_with("due:")));
+        assert!(!lines.iter().any(|l| l.starts_with("attachments:")));
+        // 本文が空なら末尾の空行と本文行を出さない
+        assert_eq!(
+            lines.last().unwrap(),
+            "url: https://example.backlog.com/view/PROJ-123"
+        );
+    }
+
+    #[test]
+    fn issue_view_text_includes_attributes_and_body() {
+        let lines = format_issue_view_lines(&sample_issue(), "https://example.backlog.com");
+
+        assert_eq!(lines[0], "key: PROJ-123");
+        assert!(lines.contains(&"assignee: 山田太郎".to_string()));
+        assert!(lines.contains(&"due: 2026-09-30".to_string()));
+        assert!(lines.contains(&"attachments: 画面設計.png, 修正案.png".to_string()));
+        // 属性の直後に空行を挟んで本文が続く
+        assert_eq!(lines[lines.len() - 2], "");
+        assert_eq!(lines[lines.len() - 1], "本文");
+    }
+
+    #[test]
+    fn comment_list_text_numbers_and_keeps_empty_content() {
+        use crate::models::Comment;
+
+        let user = User {
+            id: 2,
+            user_id: "sato".to_string(),
+            name: "佐藤花子".to_string(),
+            mail_address: None,
+        };
+        let comments = vec![
+            Comment {
+                id: 67889,
+                content: Some("ログを確認しました。".to_string()),
+                change_log: None,
+                created_user: user.clone(),
+                created: "2026-07-29T10:15:06Z".to_string(),
+                updated: "2026-07-29T10:15:06Z".to_string(),
+            },
+            // 本文のない操作履歴コメントもヘッダ行だけ残して省略しない
+            Comment {
+                id: 67890,
+                content: None,
+                change_log: None,
+                created_user: user,
+                created: "2026-07-30T14:02:31Z".to_string(),
+                updated: "2026-07-30T14:02:31Z".to_string(),
+            },
+        ];
+
+        let lines = format_comment_list_lines(&comments);
+        assert_eq!(
+            lines,
+            vec![
+                "#1\t67889\t佐藤花子\t2026-07-29T10:15:06Z".to_string(),
+                "ログを確認しました。".to_string(),
+                String::new(),
+                "#2\t67890\t佐藤花子\t2026-07-30T14:02:31Z".to_string(),
+                String::new(),
+            ]
+        );
+    }
+}
