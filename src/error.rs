@@ -96,6 +96,55 @@ impl BalomaError {
         Self::new("not_found", message, kind.ambiguous_hint(candidates), 4)
     }
 
+    pub fn attachment_not_found_by_name(name: &str, candidates: &[String]) -> Self {
+        let message = format!("添付ファイルが見つかりません: {name}");
+        let hint = if candidates.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "この課題の添付ファイル: {}",
+                format_candidates_list(candidates)
+            ))
+        };
+        Self::new("not_found", message, hint, 4)
+    }
+
+    pub fn attachment_ambiguous_by_name(name: &str, ids: &[u64]) -> Self {
+        let message = format!("添付ファイルが複数一致しました: {name}");
+        let hint = if ids.is_empty() {
+            None
+        } else {
+            let list = ids
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!("該当する ID: {list}"))
+        };
+        Self::new("not_found", message, hint, 4)
+    }
+
+    pub fn attachment_not_found_by_id(id: u64) -> Self {
+        Self::new(
+            "not_found",
+            format!("添付ファイルが見つかりません (ID: {id})"),
+            Some("baloma issue attach list で添付ファイルの ID を確認してください".to_string()),
+            4,
+        )
+    }
+
+    pub fn file_already_exists(path: &std::path::Path) -> Self {
+        Self::new(
+            "invalid_request",
+            format!("ファイルが既に存在します: {}", path.display()),
+            Some(
+                "-o で別のディレクトリを指定するか、既存のファイルを移動・削除してください"
+                    .to_string(),
+            ),
+            2,
+        )
+    }
+
     pub fn from_api_response(status: u16, body: &str) -> Self {
         if let Ok(parsed) = serde_json::from_str::<BacklogErrorResponse>(body)
             && !parsed.errors.is_empty()

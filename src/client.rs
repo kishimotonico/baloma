@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
 use crate::error::BalomaError;
-use crate::models::{Comment, Issue, Project, Status, User};
+use crate::models::{Attachment, Comment, Issue, Project, Status, User};
 
 const MAX_CONCURRENT_REQUESTS: usize = 4;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
@@ -101,6 +101,25 @@ impl BacklogClient {
         self.get_with_query(&path, params).await
     }
 
+    pub async fn get_issue_attachments(
+        &self,
+        issue_key_or_id: &str,
+    ) -> Result<Vec<Attachment>, BalomaError> {
+        let path = format!("issues/{issue_key_or_id}/attachments");
+        self.get(&path).await
+    }
+
+    pub async fn download_issue_attachment(
+        &self,
+        issue_key_or_id: &str,
+        attachment_id: u64,
+    ) -> Result<reqwest::Response, BalomaError> {
+        let path = format!("issues/{issue_key_or_id}/attachments/{attachment_id}");
+        let url = self.build_url(&path, &[])?;
+        let response = self.send_with_retry(|| self.http.get(url.clone())).await?;
+        self.ensure_success(response).await
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, BalomaError> {
         let url = self.build_url(path, &[])?;
         self.request_with_retry(|| self.http.get(url.clone())).await
@@ -130,10 +149,10 @@ impl BacklogClient {
         Ok(url)
     }
 
-    async fn request_with_retry<T: DeserializeOwned>(
+    async fn send_with_retry(
         &self,
         build_request: impl Fn() -> reqwest::RequestBuilder,
-    ) -> Result<T, BalomaError> {
+    ) -> Result<reqwest::Response, BalomaError> {
         let _permit = REQUEST_SEMAPHORE
             .acquire()
             .await
@@ -149,18 +168,26 @@ impl BacklogClient {
 
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
             return self
-                .handle_rate_limit_and_retry(build_request, response)
+                .handle_rate_limit_and_retry_raw(build_request, response)
                 .await;
         }
 
+        Ok(response)
+    }
+
+    async fn request_with_retry<T: DeserializeOwned>(
+        &self,
+        build_request: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<T, BalomaError> {
+        let response = self.send_with_retry(build_request).await?;
         self.parse_response(response).await
     }
 
-    async fn handle_rate_limit_and_retry<T: DeserializeOwned>(
+    async fn handle_rate_limit_and_retry_raw(
         &self,
         build_request: impl Fn() -> reqwest::RequestBuilder,
         response: reqwest::Response,
-    ) -> Result<T, BalomaError> {
+    ) -> Result<reqwest::Response, BalomaError> {
         let reset_header = response
             .headers()
             .get("X-RateLimit-Reset")
@@ -189,7 +216,20 @@ impl BacklogClient {
             return Err(BalomaError::from_api_response(429, &body));
         }
 
-        self.parse_response(retry_response).await
+        Ok(retry_response)
+    }
+
+    async fn ensure_success(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<reqwest::Response, BalomaError> {
+        if response.status().is_success() {
+            return Ok(response);
+        }
+
+        let status = response.status().as_u16();
+        let body = response.text().await.unwrap_or_default();
+        Err(BalomaError::from_api_response(status, &body))
     }
 
     async fn parse_response<T: DeserializeOwned>(
@@ -214,6 +254,28 @@ fn seconds_until(reset_timestamp: u64) -> u64 {
         .unwrap_or_default()
         .as_secs();
     reset_timestamp.saturating_sub(now).max(1)
+}
+
+/// Content-Disposition ヘッダからファイル名を取り出す。取れなければ None。
+pub fn filename_from_content_disposition(header: &str) -> Option<String> {
+    let parsed = content_disposition::parse_content_disposition(header);
+    parsed.filename_full()
+}
+
+/// ダウンロード先のファイル名を安全な最終成分だけにする。
+pub fn sanitize_download_filename(raw_name: &str, attachment_id: u64) -> String {
+    use std::path::Path;
+
+    let file_name = Path::new(raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+
+    if file_name.is_empty() || file_name == ".." {
+        attachment_id.to_string()
+    } else {
+        file_name.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -385,5 +447,32 @@ mod tests {
             .unwrap()
             .as_secs();
         assert_eq!(seconds_until(now), 1);
+    }
+
+    #[test]
+    fn sanitize_download_filename_uses_final_component() {
+        assert_eq!(
+            sanitize_download_filename("../../etc/passwd", 12345),
+            "passwd"
+        );
+    }
+
+    #[test]
+    fn sanitize_download_filename_rejects_dot_dot() {
+        assert_eq!(sanitize_download_filename("..", 12345), "12345");
+    }
+
+    #[test]
+    fn sanitize_download_filename_rejects_empty() {
+        assert_eq!(sanitize_download_filename("", 99), "99");
+    }
+
+    #[test]
+    fn filename_from_content_disposition_parses_rfc5987() {
+        let header = "attachment; filename*=UTF-8''%E7%94%BB%E9%9D%A2%E8%A8%AD%E8%A8%88.txt";
+        assert_eq!(
+            filename_from_content_disposition(header).as_deref(),
+            Some("画面設計.txt")
+        );
     }
 }

@@ -1,7 +1,8 @@
 use serde::Serialize;
 
 use crate::error::{ApiSubError, BalomaError};
-use crate::models::{Comment, Issue, sanitize_single_line};
+use crate::models::{Attachment, Comment, Issue, sanitize_single_line};
+use crate::service::DownloadedAttachment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -137,6 +138,21 @@ impl Output {
     pub fn write_comment_list_text(&self, comments: &[Comment]) -> Result<(), BalomaError> {
         self.write_text_lines(&format_comment_list_lines(comments))
     }
+
+    pub fn write_attachment_list_text(
+        &self,
+        attachments: &[Attachment],
+    ) -> Result<(), BalomaError> {
+        self.write_text_lines(&format_attachment_list_lines(attachments))
+    }
+
+    pub fn write_attachment_download_text(
+        &self,
+        files: &[DownloadedAttachment],
+    ) -> Result<(), BalomaError> {
+        let lines: Vec<String> = files.iter().map(|f| f.path.display().to_string()).collect();
+        self.write_text_lines(&lines)
+    }
 }
 
 /// 一覧のテキスト表示。1行1課題のタブ区切り。
@@ -194,6 +210,79 @@ pub fn format_issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
     }
 
     lines
+}
+
+/// 添付ファイル一覧のテキスト表示。1行1件のタブ区切り。
+pub fn format_attachment_list_lines(attachments: &[Attachment]) -> Vec<String> {
+    attachments
+        .iter()
+        .map(|attachment| {
+            let created = attachment.created.as_deref().unwrap_or("-");
+            format!(
+                "{}\t{}\t{}\t{}",
+                attachment.id,
+                attachment.size,
+                created,
+                sanitize_single_line(&attachment.name),
+            )
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDownloadJson {
+    pub files: Vec<AttachmentDownloadFileJson>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDownloadFileJson {
+    pub id: u64,
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+}
+
+pub fn attachment_download_json(files: &[DownloadedAttachment]) -> AttachmentDownloadJson {
+    AttachmentDownloadJson {
+        files: files
+            .iter()
+            .map(|file| AttachmentDownloadFileJson {
+                id: file.id,
+                name: file.name.clone(),
+                path: file.path.display().to_string(),
+                size: file.size,
+            })
+            .collect(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportJson {
+    pub exports: Vec<ExportItemJson>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportItemJson {
+    pub key: String,
+    pub dir: String,
+    pub files: Vec<String>,
+}
+
+pub fn export_json(exports: &[crate::export::ExportedIssue]) -> ExportJson {
+    ExportJson {
+        exports: exports
+            .iter()
+            .map(|exported| ExportItemJson {
+                key: exported.key.clone(),
+                dir: exported.dir.display().to_string(),
+                files: exported.files.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。
@@ -278,11 +367,13 @@ mod tests {
                     id: 1,
                     name: "画面設計.png".to_string(),
                     size: 100,
+                    created: None,
                 },
                 Attachment {
                     id: 2,
                     name: "修正案.png".to_string(),
                     size: 200,
+                    created: None,
                 },
             ],
         }

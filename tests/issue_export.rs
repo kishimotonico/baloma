@@ -1,0 +1,378 @@
+use httpmock::prelude::*;
+use serde_json::json;
+
+struct TestHome(std::path::PathBuf);
+
+impl TestHome {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
+        Self(dir)
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn baloma(home: &TestHome) -> std::process::Command {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
+    cmd.env("HOME", &home.0)
+        .env("XDG_CONFIG_HOME", home.0.join("config"))
+        .env("XDG_CACHE_HOME", home.0.join("cache"))
+        .env("APPDATA", home.0.join("roaming"))
+        .env("LOCALAPPDATA", home.0.join("local"))
+        .env_remove("BALOMA_DEFAULT_PROJECT");
+    cmd
+}
+
+fn issue_body() -> serde_json::Value {
+    json!({
+        "id": 1,
+        "projectId": 1,
+        "issueKey": "PROJ-123",
+        "summary": "ログイン画面のエラー",
+        "description": "本番環境でログイン時に 500 エラーが発生する。",
+        "issueType": { "id": 1, "name": "バグ" },
+        "status": { "id": 2, "projectId": 1, "name": "処理中" },
+        "priority": { "id": 2, "name": "高" },
+        "assignee": { "id": 2, "userId": "yamada", "name": "山田太郎" },
+        "dueDate": "2026-09-30T00:00:00Z",
+        "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "created": "2026-07-23T06:10:15Z",
+        "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "updated": "2026-07-30T08:09:49Z",
+    })
+}
+
+fn comments_body() -> serde_json::Value {
+    json!([
+        {
+            "id": 67889,
+            "content": "ログを確認しました。DB 接続エラーのようです。",
+            "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+            "created": "2026-07-29T10:15:06Z",
+            "updated": "2026-07-29T10:15:06Z",
+        },
+        {
+            "id": 67890,
+            "content": "修正版の設計を添付します。",
+            "changeLog": [{
+                "field": "attachment",
+                "newValue": "design.txt",
+                "originalValue": null,
+                "attachmentInfo": { "id": 12347, "name": "design.txt" }
+            }],
+            "createdUser": { "id": 2, "userId": "yamada", "name": "山田太郎" },
+            "created": "2026-07-30T14:02:31Z",
+            "updated": "2026-07-30T14:02:31Z",
+        },
+        {
+            "id": 67891,
+            "content": null,
+            "changeLog": [{
+                "field": "status",
+                "newValue": "処理中",
+                "originalValue": "未対応"
+            }],
+            "createdUser": { "id": 2, "userId": "yamada", "name": "山田太郎" },
+            "created": "2026-07-31T08:00:00Z",
+            "updated": "2026-07-31T08:00:00Z",
+        },
+    ])
+}
+
+fn attachments_body() -> serde_json::Value {
+    json!([
+        {
+            "id": 12345,
+            "name": "画面設計.png",
+            "size": 100,
+            "created": "2014-10-28T09:24:43Z",
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        },
+        {
+            "id": 12347,
+            "name": "修正案.png",
+            "size": 200,
+            "created": "2014-10-29T10:00:00Z",
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        },
+    ])
+}
+
+#[test]
+fn export_full_issue_with_attachments() {
+    let home = TestHome::new("export_full");
+    let server = MockServer::start();
+    let output_dir = home.0.join("export");
+
+    let issue_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body());
+    });
+
+    let comments_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "100");
+        then.status(200).json_body(comments_body());
+    });
+
+    let attachments_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(attachments_body());
+    });
+
+    let download_12345 = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header(
+                "content-disposition",
+                "attachment; filename=\"画面設計.png\"",
+            )
+            .body("png-data-1");
+    });
+
+    let download_12347 = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12347")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header("content-disposition", "attachment; filename=\"修正案.png\"")
+            .body("png-data-2");
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-123",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let issue_dir = output_dir.join("PROJ-123");
+    let issue_md_path = issue_dir.join("issue.md");
+    assert!(issue_md_path.exists());
+    let issue_md = std::fs::read_to_string(&issue_md_path).unwrap();
+
+    assert!(issue_md.contains("key: PROJ-123"));
+    assert!(issue_md.contains("summary: ログイン画面のエラー"));
+    assert!(issue_md.contains("due: 2026-09-30"));
+    assert!(issue_md.contains("attachments/12345_画面設計.png"));
+    assert!(issue_md.contains("<!-- baloma:description -->"));
+    assert!(issue_md.contains("本番環境でログイン時に 500 エラーが発生する。"));
+    assert!(issue_md.contains("<!-- baloma:comment 1/2 id=67889"));
+    assert!(issue_md.contains("ログを確認しました。DB 接続エラーのようです。"));
+    assert!(issue_md.contains("attachments=attachments/12347_修正案.png"));
+    assert!(!issue_md.contains("id=67891"));
+    assert!(!issue_md.contains("attachments_excluded"));
+
+    let att1 = issue_dir.join("attachments/12345_画面設計.png");
+    let att2 = issue_dir.join("attachments/12347_修正案.png");
+    assert!(att1.exists());
+    assert!(att2.exists());
+    assert_eq!(std::fs::read(&att1).unwrap(), b"png-data-1");
+    assert_eq!(std::fs::read(&att2).unwrap(), b"png-data-2");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&issue_dir.canonicalize().unwrap().display().to_string()));
+
+    issue_mock.assert();
+    comments_mock.assert();
+    attachments_mock.assert();
+    download_12345.assert();
+    download_12347.assert();
+}
+
+#[test]
+fn export_no_attachments_skips_attachment_api() {
+    let home = TestHome::new("export_no_attachments");
+    let server = MockServer::start();
+    let output_dir = home.0.join("export");
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body());
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    let attachments_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-123",
+            "--no-attachments",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let issue_md = std::fs::read_to_string(output_dir.join("PROJ-123/issue.md")).unwrap();
+    assert!(issue_md.contains("attachments_excluded: true"));
+    assert!(!issue_md.contains("attachments:"));
+    // 空の attachments/ ディレクトリを残さない
+    assert!(!output_dir.join("PROJ-123/attachments").exists());
+    attachments_mock.assert_calls(0);
+}
+
+#[test]
+fn export_download_failure_preserves_previous_output() {
+    let home = TestHome::new("export_download_failure");
+    let server = MockServer::start();
+    let output_dir = home.0.join("export");
+    let issue_dir = output_dir.join("PROJ-123");
+    std::fs::create_dir_all(&issue_dir).unwrap();
+    std::fs::write(issue_dir.join("issue.md"), "previous export").unwrap();
+    std::fs::write(issue_dir.join("old-file.txt"), "keep me").unwrap();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body());
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([{
+            "id": 12345,
+            "name": "design.png",
+            "size": 100,
+            "created": "2014-10-28T09:24:43Z",
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        }]));
+    });
+
+    let download_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(500).body("internal error");
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-123",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert_eq!(
+        std::fs::read_to_string(issue_dir.join("issue.md")).unwrap(),
+        "previous export"
+    );
+    assert!(issue_dir.join("old-file.txt").exists());
+    assert!(!issue_dir.join("attachments").exists());
+    download_mock.assert();
+}
+
+#[test]
+fn export_json_manifest_format() {
+    let home = TestHome::new("export_json");
+    let server = MockServer::start();
+    let output_dir = home.0.join("export");
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body());
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-123",
+            "--json",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 1);
+    let exports = parsed["data"]["exports"].as_array().unwrap();
+    assert_eq!(exports.len(), 1);
+    assert_eq!(exports[0]["key"], "PROJ-123");
+    assert!(exports[0]["dir"].as_str().unwrap().ends_with("PROJ-123"));
+    let files = exports[0]["files"].as_array().unwrap();
+    assert!(files.iter().any(|f| f == "issue.md"));
+}
