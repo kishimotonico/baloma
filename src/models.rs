@@ -123,12 +123,31 @@ pub struct Issue {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AttachmentInfo {
+    pub id: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeLogEntry {
+    pub field: String,
+    #[serde(default)]
+    pub new_value: Option<serde_json::Value>,
+    #[serde(default)]
+    pub original_value: Option<serde_json::Value>,
+    #[serde(default)]
+    pub attachment_info: Option<AttachmentInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Comment {
     pub id: u64,
     #[serde(default)]
     pub content: Option<String>,
     #[serde(default)]
-    pub change_log: Option<serde_json::Value>,
+    pub change_log: Option<Vec<ChangeLogEntry>>,
     pub created_user: User,
     pub created: String,
     pub updated: String,

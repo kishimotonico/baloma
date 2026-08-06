@@ -258,6 +258,33 @@ pub fn attachment_download_json(files: &[DownloadedAttachment]) -> AttachmentDow
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportJson {
+    pub exports: Vec<ExportItemJson>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportItemJson {
+    pub key: String,
+    pub dir: String,
+    pub files: Vec<String>,
+}
+
+pub fn export_json(exports: &[crate::export::ExportedIssue]) -> ExportJson {
+    ExportJson {
+        exports: exports
+            .iter()
+            .map(|exported| ExportItemJson {
+                key: exported.key.clone(),
+                dir: exported.dir.display().to_string(),
+                files: exported.files.clone(),
+            })
+            .collect(),
+    }
+}
+
 /// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。
 pub fn format_comment_list_lines(comments: &[Comment]) -> Vec<String> {
     let mut lines = Vec::new();

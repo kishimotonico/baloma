@@ -3,8 +3,10 @@ use clap::{Args, Subcommand};
 use super::CLI_HELP_TEMPLATE;
 
 use crate::error::BalomaError;
+use crate::export::ExportInput;
+use crate::export::{default_export_dir, export_issues};
 use crate::models::{comment_item, issue_detail, issue_list_item};
-use crate::output::{Output, OutputFormat, attachment_download_json};
+use crate::output::{Output, OutputFormat, attachment_download_json, export_json};
 use crate::service::{
     AttachmentDownloadInput, AttachmentListInput, CommentListInput, IssueListInput, Service,
     default_count,
@@ -32,6 +34,8 @@ pub enum IssueCommand {
     Comment(CommentArgs),
     /// 添付ファイル操作
     Attach(AttachArgs),
+    /// 課題の一括エクスポート
+    Export(ExportArgs),
 }
 
 #[derive(Args)]
@@ -164,6 +168,30 @@ pub struct AttachDownloadArgs {
     pub output: std::path::PathBuf,
 }
 
+#[derive(Args)]
+#[command(
+    help_template = CLI_HELP_TEMPLATE,
+    disable_help_flag = true,
+    next_help_heading = "オプション"
+)]
+pub struct ExportArgs {
+    /// 課題キー(例: PROJ-123、複数指定可)
+    #[arg(required = true)]
+    pub issue_keys: Vec<String>,
+
+    /// 出力先ディレクトリ(既定は ~/.cache/baloma/export/)
+    #[arg(short = 'o')]
+    pub output: Option<std::path::PathBuf>,
+
+    /// 添付ファイルをダウンロードしない
+    #[arg(long)]
+    pub no_attachments: bool,
+
+    /// 既定で省略されるコメント(本文のない操作履歴)も含める
+    #[arg(long)]
+    pub full: bool,
+}
+
 pub async fn run(args: IssueArgs, format: OutputFormat) -> Result<i32, BalomaError> {
     let output = Output::new(format);
     match args.command {
@@ -178,6 +206,7 @@ pub async fn run(args: IssueArgs, format: OutputFormat) -> Result<i32, BalomaErr
                 attach_download(download_args, &output).await.map(|_| 0)
             }
         },
+        IssueCommand::Export(export_args) => issue_export(export_args, &output).await.map(|_| 0),
     }
 }
 
@@ -289,6 +318,43 @@ async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), Baloma
         OutputFormat::Text => output.write_attachment_list_text(&result.attachments)?,
         OutputFormat::Json => {
             output.write_json_data_with_meta(&result.attachments, &meta)?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn issue_export(args: ExportArgs, output: &Output) -> Result<(), BalomaError> {
+    let service = Service::from_config()?;
+    let output_dir = args.output.unwrap_or_else(default_export_dir);
+
+    let result = export_issues(
+        &service,
+        ExportInput {
+            issue_keys: args.issue_keys,
+            output_dir,
+            no_attachments: args.no_attachments,
+            full: args.full,
+        },
+    )
+    .await?;
+
+    let meta = serde_json::json!({
+        "count": result.count,
+    });
+
+    match output.format() {
+        OutputFormat::Text => {
+            let lines: Vec<String> = result
+                .exports
+                .iter()
+                .map(|exported| exported.dir.display().to_string())
+                .collect();
+            output.write_text_lines(&lines)?;
+        }
+        OutputFormat::Json => {
+            let data = export_json(&result.exports);
+            output.write_json_data_with_meta(&data, &meta)?;
         }
     }
 

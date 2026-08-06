@@ -258,6 +258,14 @@ impl Service {
             .map_err(|err| with_issue_context(err, issue_key))
     }
 
+    pub fn client(&self) -> &BacklogClient {
+        &self.client
+    }
+
+    pub(crate) fn with_issue_context(&self, err: BalomaError, issue_key: &str) -> BalomaError {
+        with_issue_context(err, issue_key)
+    }
+
     pub async fn list_comments(
         &self,
         input: CommentListInput,
@@ -297,7 +305,7 @@ impl Service {
         })
     }
 
-    async fn fetch_all_comments(&self, issue_key: &str) -> Result<Vec<Comment>, BalomaError> {
+    pub async fn fetch_all_comments(&self, issue_key: &str) -> Result<Vec<Comment>, BalomaError> {
         let mut all: Vec<Comment> = Vec::new();
         let mut min_id: Option<u64> = None;
 
