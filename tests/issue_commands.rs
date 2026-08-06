@@ -500,3 +500,203 @@ fn issue_view_not_found_shows_contextual_message() {
     assert!(stderr.contains("API からの詳細: No issue."));
     view_mock.assert();
 }
+
+fn attachment_json(id: u64, name: &str, size: u64, created: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "name": name,
+        "size": size,
+        "created": created,
+        "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+    })
+}
+
+#[test]
+fn attach_list_json_format() {
+    let home = TestHome::new("attach_list_json_format");
+    let server = MockServer::start();
+
+    let list_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([
+            attachment_json(12345, "design.png", 1024, "2014-10-28T09:24:43Z"),
+            attachment_json(12346, "memo.txt", 256, "2014-10-29T10:00:00Z"),
+        ]));
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "attach", "list", "PROJ-123", "--json"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 2);
+    let data = parsed["data"].as_array().unwrap();
+    assert_eq!(data.len(), 2);
+    assert_eq!(data[0]["id"], 12345);
+    assert_eq!(data[0]["name"], "design.png");
+    assert_eq!(data[0]["size"], 1024);
+    assert_eq!(data[0]["created"], "2014-10-28T09:24:43Z");
+    list_mock.assert();
+}
+
+#[test]
+fn attach_download_rfc5987_japanese_filename() {
+    let home = TestHome::new("attach_download_rfc5987");
+    let server = MockServer::start();
+    let output_dir = home.0.join("downloads");
+    std::fs::create_dir_all(&output_dir).unwrap();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([attachment_json(
+            12345,
+            "fallback.txt",
+            13,
+            "2014-10-28T09:24:43Z"
+        ),]));
+    });
+
+    let download_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header(
+                "content-disposition",
+                "attachment; filename*=UTF-8''%E7%94%BB%E9%9D%A2%E8%A8%AD%E8%A8%88.txt",
+            )
+            .body("日本語ファイル本文");
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "attach",
+            "download",
+            "PROJ-123",
+            "--id",
+            "12345",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved = output_dir.join("画面設計.txt");
+    assert!(saved.exists(), "expected saved file at {}", saved.display());
+    assert_eq!(
+        std::fs::read_to_string(&saved).unwrap(),
+        "日本語ファイル本文"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("画面設計.txt"));
+    download_mock.assert();
+}
+
+#[test]
+fn attach_download_name_ambiguous_error() {
+    let home = TestHome::new("attach_download_name_ambiguous");
+    let server = MockServer::start();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([
+            attachment_json(100, "design.png", 100, "2014-10-28T09:24:43Z"),
+            attachment_json(200, "design.png", 200, "2014-10-29T10:00:00Z"),
+        ]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "attach",
+            "download",
+            "PROJ-123",
+            "--name",
+            "design.png",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("添付ファイルが複数一致しました: design.png"));
+    assert!(stderr.contains("該当する ID: 100, 200"));
+}
+
+#[test]
+fn attach_download_rejects_existing_file() {
+    let home = TestHome::new("attach_download_rejects_existing");
+    let server = MockServer::start();
+    let output_dir = home.0.join("downloads");
+    std::fs::create_dir_all(&output_dir).unwrap();
+    std::fs::write(output_dir.join("design.png"), b"existing").unwrap();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([attachment_json(
+            12345,
+            "design.png",
+            13,
+            "2014-10-28T09:24:43Z"
+        ),]));
+    });
+
+    let download_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header("content-disposition", "attachment; filename=\"design.png\"")
+            .body("new content");
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "attach",
+            "download",
+            "PROJ-123",
+            "--id",
+            "12345",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("ファイルが既に存在します"));
+    assert!(stderr.contains("-o で別のディレクトリを指定"));
+    assert_eq!(
+        std::fs::read_to_string(output_dir.join("design.png")).unwrap(),
+        "existing"
+    );
+    download_mock.assert();
+}

@@ -1,7 +1,17 @@
-use crate::client::{BacklogClient, QueryParam};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures::future::try_join_all;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex;
+
+use crate::client::{
+    BacklogClient, QueryParam, filename_from_content_disposition, sanitize_download_filename,
+};
 use crate::config::{self, Config, LoadedConfig};
 use crate::error::BalomaError;
-use crate::models::{Comment, Issue, User};
+use crate::models::{Attachment, Comment, Issue, User};
 use crate::resolver::Resolver;
 
 const PAGE_SIZE: u32 = 100;
@@ -59,6 +69,40 @@ pub struct CommentListResult {
     pub comments: Vec<Comment>,
     pub count: usize,
     pub has_more: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachmentListInput {
+    pub issue_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachmentListResult {
+    pub attachments: Vec<Attachment>,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachmentDownloadInput {
+    pub issue_key: String,
+    pub all: bool,
+    pub ids: Vec<u64>,
+    pub names: Vec<String>,
+    pub output_dir: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadedAttachment {
+    pub id: u64,
+    pub name: String,
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachmentDownloadResult {
+    pub files: Vec<DownloadedAttachment>,
+    pub count: usize,
 }
 
 impl Service {
@@ -297,10 +341,173 @@ impl Service {
 
         Ok(all)
     }
+
+    pub async fn list_attachments(
+        &self,
+        input: AttachmentListInput,
+    ) -> Result<AttachmentListResult, BalomaError> {
+        let issue_key = input.issue_key.clone();
+        let attachments = self
+            .client
+            .get_issue_attachments(&issue_key)
+            .await
+            .map_err(|err| with_issue_context(err, &issue_key))?;
+        let count = attachments.len();
+        Ok(AttachmentListResult { attachments, count })
+    }
+
+    pub async fn download_attachments(
+        &self,
+        input: AttachmentDownloadInput,
+    ) -> Result<AttachmentDownloadResult, BalomaError> {
+        let issue_key = input.issue_key.clone();
+        let all_attachments = self
+            .client
+            .get_issue_attachments(&issue_key)
+            .await
+            .map_err(|err| with_issue_context(err, &issue_key))?;
+
+        let selected = select_attachments(&all_attachments, &input)?;
+        if selected.is_empty() {
+            return Ok(AttachmentDownloadResult {
+                files: Vec::new(),
+                count: 0,
+            });
+        }
+
+        tokio::fs::create_dir_all(&input.output_dir)
+            .await
+            .map_err(|e| {
+                BalomaError::internal_error(format!(
+                    "保存先ディレクトリを作成できません: {} ({e})",
+                    input.output_dir.display()
+                ))
+            })?;
+
+        let claimed = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let output_dir = input.output_dir.clone();
+        let client = self.client.clone();
+
+        let files = try_join_all(selected.into_iter().map(|attachment| {
+            let issue_key = issue_key.clone();
+            let output_dir = output_dir.clone();
+            let client = client.clone();
+            let claimed = claimed.clone();
+            async move {
+                download_one_attachment(&client, &issue_key, &output_dir, attachment, claimed).await
+            }
+        }))
+        .await?;
+
+        let count = files.len();
+        Ok(AttachmentDownloadResult { files, count })
+    }
 }
 
 fn clamp_count(count: u32) -> u32 {
     count.clamp(1, MAX_COUNT)
+}
+
+fn select_attachments(
+    all: &[Attachment],
+    input: &AttachmentDownloadInput,
+) -> Result<Vec<Attachment>, BalomaError> {
+    if input.all {
+        return Ok(all.to_vec());
+    }
+
+    let mut selected = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    for id in &input.ids {
+        let attachment = all
+            .iter()
+            .find(|a| a.id == *id)
+            .ok_or_else(|| BalomaError::attachment_not_found_by_id(*id))?;
+        if seen_ids.insert(attachment.id) {
+            selected.push(attachment.clone());
+        }
+    }
+
+    for name in &input.names {
+        let matches: Vec<_> = all.iter().filter(|a| a.name == *name).collect();
+        match matches.len() {
+            0 => {
+                let candidates: Vec<String> = all.iter().map(|a| a.name.clone()).collect();
+                return Err(BalomaError::attachment_not_found_by_name(name, &candidates));
+            }
+            1 => {
+                let attachment = matches[0];
+                if seen_ids.insert(attachment.id) {
+                    selected.push(attachment.clone());
+                }
+            }
+            _ => {
+                let ids: Vec<u64> = matches.iter().map(|a| a.id).collect();
+                return Err(BalomaError::attachment_ambiguous_by_name(name, &ids));
+            }
+        }
+    }
+
+    Ok(selected)
+}
+
+async fn download_one_attachment(
+    client: &BacklogClient,
+    issue_key: &str,
+    output_dir: &Path,
+    attachment: Attachment,
+    claimed: Arc<Mutex<HashSet<String>>>,
+) -> Result<DownloadedAttachment, BalomaError> {
+    let response = client
+        .download_issue_attachment(issue_key, attachment.id)
+        .await?;
+
+    let content_disposition = response
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok());
+
+    let raw_filename = content_disposition
+        .and_then(filename_from_content_disposition)
+        .unwrap_or_else(|| attachment.name.clone());
+    let filename = sanitize_download_filename(&raw_filename, attachment.id);
+    let path = output_dir.join(&filename);
+
+    {
+        let mut names = claimed.lock().await;
+        if path.exists() || !names.insert(filename.clone()) {
+            return Err(BalomaError::file_already_exists(&path));
+        }
+    }
+
+    let mut file = tokio::fs::File::create(&path).await.map_err(|e| {
+        BalomaError::internal_error(format!(
+            "ファイルを作成できません: {} ({e})",
+            path.display()
+        ))
+    })?;
+
+    let mut response = response;
+    let mut size = 0u64;
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        BalomaError::network_error(format!("添付ファイルのダウンロードに失敗しました: {e}"))
+    })? {
+        size += chunk.len() as u64;
+        file.write_all(&chunk).await.map_err(|e| {
+            BalomaError::internal_error(format!(
+                "ファイルへの書き込みに失敗しました: {} ({e})",
+                path.display()
+            ))
+        })?;
+    }
+
+    Ok(DownloadedAttachment {
+        id: attachment.id,
+        name: filename,
+        path,
+        size,
+    })
 }
 
 pub fn default_count() -> u32 {
