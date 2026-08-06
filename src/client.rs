@@ -257,6 +257,9 @@ fn seconds_until(reset_timestamp: u64) -> u64 {
 }
 
 /// Content-Disposition ヘッダからファイル名を取り出す。取れなければ None。
+/// `content_disposition` の `filename_full()` は `filename` と `filename*` が併存すると
+/// RFC 6266 とは逆に `filename` を優先するが、Backlog は `filename*` のみを返すことを
+/// 実機で確認済みなので、この差は問題にならない。
 pub fn filename_from_content_disposition(header: &str) -> Option<String> {
     let parsed = content_disposition::parse_content_disposition(header);
     parsed.filename_full()

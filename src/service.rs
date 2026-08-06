@@ -105,6 +105,15 @@ pub struct AttachmentDownloadResult {
     pub count: usize,
 }
 
+/// 保存ファイル名の付け方。呼び出し側の用途で切り替える。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentNaming {
+    /// 元のファイル名そのまま(attach download 用)
+    Plain,
+    /// `<添付ID>_<元の名前>`(export 用。同名衝突を防ぐ)
+    PrefixedWithId,
+}
+
 impl Service {
     pub fn from_config() -> Result<Self, BalomaError> {
         let loaded = config::load()?;
@@ -258,14 +267,6 @@ impl Service {
             .map_err(|err| with_issue_context(err, issue_key))
     }
 
-    pub fn client(&self) -> &BacklogClient {
-        &self.client
-    }
-
-    pub(crate) fn with_issue_context(&self, err: BalomaError, issue_key: &str) -> BalomaError {
-        with_issue_context(err, issue_key)
-    }
-
     pub async fn list_comments(
         &self,
         input: CommentListInput,
@@ -354,14 +355,62 @@ impl Service {
         &self,
         input: AttachmentListInput,
     ) -> Result<AttachmentListResult, BalomaError> {
-        let issue_key = input.issue_key.clone();
-        let attachments = self
-            .client
-            .get_issue_attachments(&issue_key)
-            .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+        let attachments = self.fetch_issue_attachments(&input.issue_key).await?;
         let count = attachments.len();
         Ok(AttachmentListResult { attachments, count })
+    }
+
+    pub(crate) async fn fetch_issue_attachments(
+        &self,
+        issue_key: &str,
+    ) -> Result<Vec<Attachment>, BalomaError> {
+        self.client
+            .get_issue_attachments(issue_key)
+            .await
+            .map_err(|err| with_issue_context(err, issue_key))
+    }
+
+    pub(crate) async fn download_issue_attachments(
+        &self,
+        issue_key: &str,
+        output_dir: &Path,
+        attachments: &[Attachment],
+        naming: AttachmentNaming,
+    ) -> Result<Vec<DownloadedAttachment>, BalomaError> {
+        if attachments.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        tokio::fs::create_dir_all(output_dir).await.map_err(|e| {
+            BalomaError::internal_error(format!(
+                "保存先ディレクトリを作成できません: {} ({e})",
+                output_dir.display()
+            ))
+        })?;
+
+        let claimed = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let output_dir = output_dir.to_path_buf();
+        let client = self.client.clone();
+        let issue_key = issue_key.to_string();
+
+        try_join_all(attachments.iter().cloned().map(|attachment| {
+            let issue_key = issue_key.clone();
+            let output_dir = output_dir.clone();
+            let client = client.clone();
+            let claimed = claimed.clone();
+            async move {
+                download_attachment(
+                    &client,
+                    &issue_key,
+                    &output_dir,
+                    attachment,
+                    naming,
+                    claimed,
+                )
+                .await
+            }
+        }))
+        .await
     }
 
     pub async fn download_attachments(
@@ -369,11 +418,7 @@ impl Service {
         input: AttachmentDownloadInput,
     ) -> Result<AttachmentDownloadResult, BalomaError> {
         let issue_key = input.issue_key.clone();
-        let all_attachments = self
-            .client
-            .get_issue_attachments(&issue_key)
-            .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+        let all_attachments = self.fetch_issue_attachments(&issue_key).await?;
 
         let selected = select_attachments(&all_attachments, &input)?;
         if selected.is_empty() {
@@ -383,29 +428,14 @@ impl Service {
             });
         }
 
-        tokio::fs::create_dir_all(&input.output_dir)
-            .await
-            .map_err(|e| {
-                BalomaError::internal_error(format!(
-                    "保存先ディレクトリを作成できません: {} ({e})",
-                    input.output_dir.display()
-                ))
-            })?;
-
-        let claimed = Arc::new(Mutex::new(HashSet::<String>::new()));
-        let output_dir = input.output_dir.clone();
-        let client = self.client.clone();
-
-        let files = try_join_all(selected.into_iter().map(|attachment| {
-            let issue_key = issue_key.clone();
-            let output_dir = output_dir.clone();
-            let client = client.clone();
-            let claimed = claimed.clone();
-            async move {
-                download_one_attachment(&client, &issue_key, &output_dir, attachment, claimed).await
-            }
-        }))
-        .await?;
+        let files = self
+            .download_issue_attachments(
+                &issue_key,
+                &input.output_dir,
+                &selected,
+                AttachmentNaming::Plain,
+            )
+            .await?;
 
         let count = files.len();
         Ok(AttachmentDownloadResult { files, count })
@@ -460,11 +490,12 @@ pub(crate) fn select_attachments(
     Ok(selected)
 }
 
-async fn download_one_attachment(
+async fn download_attachment(
     client: &BacklogClient,
     issue_key: &str,
     output_dir: &Path,
     attachment: Attachment,
+    naming: AttachmentNaming,
     claimed: Arc<Mutex<HashSet<String>>>,
 ) -> Result<DownloadedAttachment, BalomaError> {
     let response = client
@@ -479,13 +510,27 @@ async fn download_one_attachment(
     let raw_filename = content_disposition
         .and_then(filename_from_content_disposition)
         .unwrap_or_else(|| attachment.name.clone());
-    let filename = sanitize_download_filename(&raw_filename, attachment.id);
+    let sanitized = sanitize_download_filename(&raw_filename, attachment.id);
+    let filename = match naming {
+        AttachmentNaming::Plain => sanitized,
+        AttachmentNaming::PrefixedWithId => format!("{}_{}", attachment.id, sanitized),
+    };
     let path = output_dir.join(&filename);
 
     {
         let mut names = claimed.lock().await;
-        if path.exists() || !names.insert(filename.clone()) {
-            return Err(BalomaError::file_already_exists(&path));
+        // 並行ダウンロードで同じ名前になると、あとから書いたほうが前を静かに潰す
+        let taken_in_batch = !names.insert(filename.clone());
+        // attach download は保存先の既存ファイルも上書きしない
+        let overwrites_existing = naming == AttachmentNaming::Plain && path.exists();
+        if taken_in_batch || overwrites_existing {
+            return Err(match naming {
+                AttachmentNaming::Plain => BalomaError::file_already_exists(&path),
+                // export は <添付ID>_<名前> なので本来は起こらず、起きたら baloma 側の不整合
+                AttachmentNaming::PrefixedWithId => {
+                    BalomaError::internal_error(format!("添付ファイル名が重複しました: {filename}"))
+                }
+            });
         }
     }
 

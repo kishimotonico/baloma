@@ -14,6 +14,10 @@ pub struct BalomaError {
     pub hint: Option<String>,
     pub exit_code: i32,
     pub errors: Option<Vec<ApiSubError>>,
+    /// エラー固有の構造化情報。`--json` の `error.details` にそのまま出す。
+    /// テキスト出力には出さないので、人間が読む必要のある内容は message にも含める。
+    /// Box で包むのは BalomaError を Result のエラー型として持ち回るときのサイズを抑えるため。
+    pub details: Option<Box<serde_json::Value>>,
 }
 
 const MAX_HINT_CANDIDATES: usize = 20;
@@ -31,6 +35,7 @@ impl BalomaError {
             hint,
             exit_code,
             errors: None,
+            details: None,
         }
     }
 
@@ -42,6 +47,52 @@ impl BalomaError {
         self.message = message.into();
         self.hint = hint;
         self
+    }
+
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(Box::new(details));
+        self
+    }
+
+    /// 複数課題のエクスポートで、一部だけ出力先へ置換した状態で失敗したときのエラー。
+    /// 置換済みと未置換の内訳は message にも含める(テキスト出力では details を出さないため)。
+    pub fn export_replace_failed(
+        message: impl Into<String>,
+        replaced_keys: &[String],
+        pending_keys: &[String],
+    ) -> Self {
+        let message = format!(
+            "{}(置換済み: {}、未置換: {})",
+            message.into(),
+            format_key_list(replaced_keys),
+            format_key_list(pending_keys),
+        );
+        Self::new(
+            "internal_error",
+            message,
+            Some(
+                "未置換の課題を再エクスポートし、置換済みの課題が意図どおりか確認してください"
+                    .to_string(),
+            ),
+            1,
+        )
+        .with_details(serde_json::json!({
+            "replacedIssueKeys": replaced_keys,
+            "pendingIssueKeys": pending_keys,
+        }))
+    }
+
+    /// 出力先へ置換する前に失敗したときのエラー。原因のエラーに「置換済みは無い」ことを補う。
+    pub fn export_fetch_failed(issue_keys: &[String], mut cause: BalomaError) -> Self {
+        cause.message = format!(
+            "エクスポートに失敗しました(出力先はまだ置き換えていません): {}",
+            cause.message
+        );
+        cause.details = Some(Box::new(serde_json::json!({
+            "replacedIssueKeys": [],
+            "pendingIssueKeys": issue_keys,
+        })));
+        cause
     }
 
     pub fn config_missing() -> Self {
@@ -153,6 +204,14 @@ impl BalomaError {
         }
 
         map_http_status(status, body)
+    }
+}
+
+fn format_key_list(keys: &[String]) -> String {
+    if keys.is_empty() {
+        "なし".to_string()
+    } else {
+        keys.join(", ")
     }
 }
 
@@ -354,6 +413,7 @@ fn map_backlog_errors(errors: &[BacklogApiError]) -> BalomaError {
         hint: mapped.hint.map(str::to_string),
         exit_code: mapped.exit_code,
         errors: Some(sub_errors),
+        details: None,
     }
 }
 
@@ -418,6 +478,7 @@ fn map_http_status(status: u16, body: &str) -> BalomaError {
         hint: hint.map(str::to_string),
         exit_code,
         errors,
+        details: None,
     }
 }
 

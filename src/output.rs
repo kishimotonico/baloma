@@ -35,6 +35,8 @@ struct ErrorBody<'a> {
     hint: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     errors: Option<&'a [ApiSubError]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<&'a serde_json::Value>,
 }
 
 /// stdout へ1行書き出す。`baloma issue list | head` のように読み手が先に閉じた場合、
@@ -108,6 +110,7 @@ impl Output {
                         message: &error.message,
                         hint: error.hint.as_deref(),
                         errors: error.errors.as_deref(),
+                        details: error.details.as_deref(),
                     },
                 };
                 let json = serde_json::to_string(&envelope).map_err(|e| {
