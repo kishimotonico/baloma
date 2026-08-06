@@ -6,7 +6,8 @@ pub struct ApiSubError {
     pub message: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
 pub struct BalomaError {
     pub code: String,
     pub message: String,
@@ -14,6 +15,8 @@ pub struct BalomaError {
     pub exit_code: i32,
     pub errors: Option<Vec<ApiSubError>>,
 }
+
+const MAX_HINT_CANDIDATES: usize = 20;
 
 impl BalomaError {
     pub fn new(
@@ -31,6 +34,16 @@ impl BalomaError {
         }
     }
 
+    pub fn with_message_and_hint(
+        mut self,
+        message: impl Into<String>,
+        hint: Option<String>,
+    ) -> Self {
+        self.message = message.into();
+        self.hint = hint;
+        self
+    }
+
     pub fn config_missing() -> Self {
         Self::new(
             "config_missing",
@@ -44,12 +57,11 @@ impl BalomaError {
     }
 
     pub fn config_invalid(message: impl Into<String>) -> Self {
-        Self::new(
-            "config_invalid",
-            message,
-            Some("設定ファイルの内容を確認してください".to_string()),
-            2,
-        )
+        Self::config_invalid_with_hint(message, "設定ファイルと環境変数の値を確認してください")
+    }
+
+    pub fn config_invalid_with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self::new("config_invalid", message, Some(hint.into()), 2)
     }
 
     pub fn network_error(message: impl Into<String>) -> Self {
@@ -74,24 +86,14 @@ impl BalomaError {
         )
     }
 
-    pub fn resolver_not_found(kind: &str, name: &str, candidates: &[String]) -> Self {
-        let candidates_text = candidates.join(", ");
-        let message = if candidates.is_empty() {
-            format!("{kind}が見つかりません: {name}")
-        } else {
-            format!("{kind}が見つかりません: {name}(このプロジェクトの{kind}: {candidates_text})")
-        };
-        Self::new("not_found", message, None, 4)
+    pub fn resolver_not_found(kind: ResolverKind, name: &str, candidates: &[String]) -> Self {
+        let message = format!("{}が見つかりません: {name}", kind.label());
+        Self::new("not_found", message, kind.not_found_hint(candidates), 4)
     }
 
-    pub fn resolver_ambiguous(kind: &str, name: &str, candidates: &[String]) -> Self {
-        let candidates_text = candidates.join(", ");
-        Self::new(
-            "not_found",
-            format!("{kind}が複数一致しました: {name}({candidates_text})"),
-            None,
-            4,
-        )
+    pub fn resolver_ambiguous(kind: ResolverKind, name: &str, candidates: &[String]) -> Self {
+        let message = format!("{}が複数一致しました: {name}", kind.label());
+        Self::new("not_found", message, kind.ambiguous_hint(candidates), 4)
     }
 
     pub fn from_api_response(status: u16, body: &str) -> Self {
@@ -105,13 +107,73 @@ impl BalomaError {
     }
 }
 
-impl std::fmt::Display for BalomaError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.message)
+fn format_candidates_list(candidates: &[String]) -> String {
+    if candidates.is_empty() {
+        return String::new();
     }
+
+    let (shown, rest) = if candidates.len() > MAX_HINT_CANDIDATES {
+        (
+            &candidates[..MAX_HINT_CANDIDATES],
+            candidates.len() - MAX_HINT_CANDIDATES,
+        )
+    } else {
+        (candidates, 0)
+    };
+
+    let mut text = shown.join(", ");
+    if rest > 0 {
+        text.push_str(&format!("、ほか {rest} 件"));
+    }
+    text
 }
 
-impl std::error::Error for BalomaError {}
+/// 名前解決の対象。ヒントの組み立てを文字列比較に頼ると、
+/// 表記を書き間違えたときにヒントが黙って消えるため型で区別する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolverKind {
+    Project,
+    Status,
+    Assignee,
+}
+
+impl ResolverKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Project => "プロジェクト",
+            Self::Status => "状態",
+            Self::Assignee => "担当者",
+        }
+    }
+
+    fn not_found_hint(self, candidates: &[String]) -> Option<String> {
+        match self {
+            // プロジェクト一覧の取得には追加の API 呼び出しが要るので候補は出さない
+            Self::Project => Some(
+                "プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください"
+                    .to_string(),
+            ),
+            Self::Status | Self::Assignee if !candidates.is_empty() => Some(format!(
+                "このプロジェクトの{}: {}",
+                self.label(),
+                format_candidates_list(candidates)
+            )),
+            _ => None,
+        }
+    }
+
+    fn ambiguous_hint(self, candidates: &[String]) -> Option<String> {
+        if candidates.is_empty() {
+            return None;
+        }
+
+        let list = format_candidates_list(candidates);
+        match self {
+            Self::Assignee => Some(format!("ログイン ID で指定すると一意に決まります: {list}")),
+            _ => Some(format!("候補: {list}")),
+        }
+    }
+}
 
 #[derive(Debug, serde::Deserialize)]
 struct BacklogErrorResponse {
@@ -127,6 +189,7 @@ struct BacklogApiError {
 
 struct MappedError {
     code: &'static str,
+    message: &'static str,
     exit_code: i32,
     hint: Option<&'static str>,
 }
@@ -135,71 +198,89 @@ fn map_backlog_code(code: i32) -> MappedError {
     match code {
         1 => MappedError {
             code: "internal_error",
+            message: "Backlog 側で内部エラーが発生しました",
             exit_code: 7,
-            hint: None,
+            hint: Some(
+                "時間をおいて再実行してください。繰り返す場合は Backlog のサポートに問い合わせてください",
+            ),
         },
         2 => MappedError {
             code: "licence_error",
+            message: "ご利用のプランでは実行できない操作です",
             exit_code: 5,
-            hint: Some("ご利用のプランで利用できない操作です"),
+            hint: Some("プランのアップグレードが必要か、スペース管理者に確認してください"),
         },
         3 => MappedError {
             code: "licence_expired",
+            message: "ライセンスの有効期限が切れています",
             exit_code: 5,
-            hint: Some("ライセンスの有効期限を確認してください"),
+            hint: Some("スペース管理者にライセンスの更新を依頼してください"),
         },
         4 => MappedError {
             code: "access_denied",
+            message: "アクセスが拒否されました",
             exit_code: 5,
             hint: Some("IP アドレス制限などのアクセス制限を確認してください"),
         },
         5 => MappedError {
             code: "forbidden",
+            message: "この操作を実行する権限がありません",
             exit_code: 5,
             hint: Some("操作に必要な権限があるか確認してください"),
         },
         6 => MappedError {
             code: "not_found",
+            message: "対象が見つかりません",
             exit_code: 4,
             hint: Some("指定したリソースが存在するか確認してください"),
         },
         7 => MappedError {
             code: "invalid_request",
+            message: "リクエストの内容が不正です",
             exit_code: 2,
             hint: Some("リクエストパラメータを確認してください"),
         },
         8 => MappedError {
             code: "space_over_capacity",
+            message: "スペースの容量制限を超えています",
             exit_code: 7,
-            hint: Some("スペースの容量制限を確認してください"),
+            hint: Some(
+                "不要な添付ファイルを削除するか、スペース管理者に容量の拡張を依頼してください",
+            ),
         },
         9 => MappedError {
             code: "resource_overflow",
+            message: "作成できる上限を超えています",
             exit_code: 7,
-            hint: Some("リソースの上限を確認してください"),
+            hint: Some("不要なリソースを削除してから再実行してください"),
         },
         10 => MappedError {
             code: "too_large_file",
+            message: "ファイルサイズの上限を超えています",
             exit_code: 7,
-            hint: Some("ファイルサイズの上限を確認してください"),
+            hint: Some("ファイルを分割するか圧縮してから再実行してください"),
         },
         11 => MappedError {
             code: "authentication_error",
+            message: "認証に失敗しました",
             exit_code: 3,
             hint: Some("API キーが正しいか確認してください。baloma auth login で再設定できます"),
         },
         12 => MappedError {
             code: "mfa_required",
+            message: "2 段階認証が必要です",
             exit_code: 3,
             hint: Some("2 段階認証を有効にしてください"),
         },
         13 => MappedError {
             code: "rate_limited",
+            message: "レート制限に達しました",
             exit_code: 6,
             hint: Some("しばらく待ってから再実行してください"),
         },
         _ => MappedError {
             code: "api_error",
+            message: "API エラーが発生しました",
             exit_code: 7,
             hint: None,
         },
@@ -220,14 +301,10 @@ fn map_backlog_errors(errors: &[BacklogApiError]) -> BalomaError {
 
     BalomaError {
         code: mapped.code.to_string(),
-        message: primary.message.clone(),
+        message: mapped.message.to_string(),
         hint: mapped.hint.map(str::to_string),
         exit_code: mapped.exit_code,
-        errors: if errors.len() > 1 {
-            Some(sub_errors)
-        } else {
-            None
-        },
+        errors: Some(sub_errors),
     }
 }
 
@@ -246,43 +323,52 @@ fn summarize_body(body: &str) -> Option<String> {
 }
 
 fn map_http_status(status: u16, body: &str) -> BalomaError {
-    let (code, exit_code, hint) = match status {
+    let (code, message, exit_code, hint): (&str, String, i32, Option<&str>) = match status {
         401 => (
             "authentication_error",
+            "認証に失敗しました".to_string(),
             3,
             Some("API キーが正しいか確認してください。baloma auth login で再設定できます"),
         ),
         403 => (
             "forbidden",
+            "この操作を実行する権限がありません".to_string(),
             5,
             Some("操作に必要な権限があるか確認してください"),
         ),
         404 => (
             "not_found",
+            "対象が見つかりません".to_string(),
             4,
             Some("指定したリソースが存在するか確認してください"),
         ),
         429 => (
             "rate_limited",
+            "レート制限に達しました".to_string(),
             6,
             Some("しばらく待ってから再実行してください"),
         ),
-        _ => ("api_error", 7, None),
+        _ => (
+            "api_error",
+            format!("API エラーが発生しました (HTTP {status})"),
+            7,
+            None,
+        ),
     };
 
-    // Backlog のエラー JSON として解釈できなかった本文(プロキシの HTML など)を
-    // そのままメッセージにすると読めない出力になるため、要約して添える。
-    let message = match summarize_body(body) {
-        Some(summary) => format!("API エラーが発生しました (HTTP {status}): {summary}"),
-        None => format!("API エラーが発生しました (HTTP {status})"),
-    };
+    let errors = summarize_body(body).map(|summary| {
+        vec![ApiSubError {
+            code: "raw_response".to_string(),
+            message: summary,
+        }]
+    });
 
     BalomaError {
         code: code.to_string(),
         message,
         hint: hint.map(str::to_string),
         exit_code,
-        errors: None,
+        errors,
     }
 }
 
@@ -291,36 +377,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maps_backlog_error_codes() {
+    fn maps_backlog_error_codes_to_japanese_messages() {
         let cases = [
-            (1, "internal_error", 7),
-            (2, "licence_error", 5),
-            (3, "licence_expired", 5),
-            (4, "access_denied", 5),
-            (5, "forbidden", 5),
-            (6, "not_found", 4),
-            (7, "invalid_request", 2),
-            (8, "space_over_capacity", 7),
-            (9, "resource_overflow", 7),
-            (10, "too_large_file", 7),
-            (11, "authentication_error", 3),
-            (12, "mfa_required", 3),
-            (13, "rate_limited", 6),
+            (
+                1,
+                "internal_error",
+                "Backlog 側で内部エラーが発生しました",
+                7,
+            ),
+            (
+                2,
+                "licence_error",
+                "ご利用のプランでは実行できない操作です",
+                5,
+            ),
+            (
+                3,
+                "licence_expired",
+                "ライセンスの有効期限が切れています",
+                5,
+            ),
+            (4, "access_denied", "アクセスが拒否されました", 5),
+            (5, "forbidden", "この操作を実行する権限がありません", 5),
+            (6, "not_found", "対象が見つかりません", 4),
+            (7, "invalid_request", "リクエストの内容が不正です", 2),
+            (
+                8,
+                "space_over_capacity",
+                "スペースの容量制限を超えています",
+                7,
+            ),
+            (9, "resource_overflow", "作成できる上限を超えています", 7),
+            (
+                10,
+                "too_large_file",
+                "ファイルサイズの上限を超えています",
+                7,
+            ),
+            (11, "authentication_error", "認証に失敗しました", 3),
+            (12, "mfa_required", "2 段階認証が必要です", 3),
+            (13, "rate_limited", "レート制限に達しました", 6),
         ];
 
-        for (api_code, expected_code, expected_exit) in cases {
-            let body =
-                format!(r#"{{"errors":[{{"message":"test","code":{api_code},"moreInfo":""}}]}}"#);
+        for (api_code, expected_code, expected_message, expected_exit) in cases {
+            let body = format!(
+                r#"{{"errors":[{{"message":"No project.","code":{api_code},"moreInfo":""}}]}}"#
+            );
             let err = BalomaError::from_api_response(400, &body);
             assert_eq!(err.code, expected_code, "api code {api_code}");
+            assert_eq!(err.message, expected_message, "api code {api_code}");
             assert_eq!(err.exit_code, expected_exit, "api code {api_code}");
+            let errors = err.errors.expect("expected errors array");
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].message, "No project.");
         }
+    }
+
+    #[test]
+    fn maps_unknown_backlog_code_to_generic_message() {
+        let body = r#"{"errors":[{"message":"unknown","code":99,"moreInfo":""}]}"#;
+        let err = BalomaError::from_api_response(400, body);
+        assert_eq!(err.code, "api_error");
+        assert_eq!(err.message, "API エラーが発生しました");
     }
 
     #[test]
     fn maps_http_status_when_code_unknown() {
         let err = BalomaError::from_api_response(401, "");
         assert_eq!(err.code, "authentication_error");
+        assert_eq!(err.message, "認証に失敗しました");
         assert_eq!(err.exit_code, 3);
     }
 
@@ -332,17 +457,85 @@ mod tests {
         ]}"#;
         let err = BalomaError::from_api_response(404, body);
         assert_eq!(err.code, "not_found");
-        assert_eq!(err.message, "first");
+        assert_eq!(err.message, "対象が見つかりません");
         let errors = err.errors.expect("expected errors array");
         assert_eq!(errors.len(), 2);
         assert_eq!(errors[0].code, "not_found");
+        assert_eq!(errors[0].message, "first");
         assert_eq!(errors[1].code, "invalid_request");
+        assert_eq!(errors[1].message, "second");
     }
 
     #[test]
-    fn omits_errors_array_for_single_api_error() {
+    fn includes_errors_array_for_single_api_error() {
         let body = r#"{"errors":[{"message":"only","code":11,"moreInfo":""}]}"#;
         let err = BalomaError::from_api_response(401, body);
-        assert!(err.errors.is_none());
+        let errors = err.errors.expect("expected errors array");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "only");
+    }
+
+    #[test]
+    fn resolver_not_found_puts_candidates_in_hint() {
+        let err = BalomaError::resolver_not_found(
+            ResolverKind::Status,
+            "対応中",
+            &["未対応".to_string(), "処理中".to_string()],
+        );
+        assert_eq!(err.message, "状態が見つかりません: 対応中");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("このプロジェクトの状態: 未対応, 処理中")
+        );
+    }
+
+    #[test]
+    fn resolver_not_found_project_has_fixed_hint_without_candidates() {
+        let err = BalomaError::resolver_not_found(ResolverKind::Project, "PROJ", &[]);
+        assert_eq!(err.message, "プロジェクトが見つかりません: PROJ");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください")
+        );
+    }
+
+    #[test]
+    fn resolver_not_found_omits_candidate_section_when_empty() {
+        let err = BalomaError::resolver_not_found(ResolverKind::Status, "対応中", &[]);
+        assert_eq!(err.message, "状態が見つかりません: 対応中");
+        assert!(err.hint.is_none());
+    }
+
+    #[test]
+    fn resolver_hint_truncates_many_candidates() {
+        let candidates: Vec<String> = (1..=25).map(|i| format!("候補{i}")).collect();
+        let err = BalomaError::resolver_not_found(ResolverKind::Assignee, "不明", &candidates);
+        let hint = err.hint.expect("expected hint");
+        assert!(hint.contains("候補1"));
+        assert!(hint.contains("候補20"));
+        assert!(!hint.contains("候補21"));
+        assert!(hint.contains("ほか 5 件"));
+    }
+
+    #[test]
+    fn resolver_ambiguous_assignee_hint_uses_login_ids() {
+        let err = BalomaError::resolver_ambiguous(
+            ResolverKind::Assignee,
+            "山田",
+            &["yamada".to_string(), "yamada2".to_string()],
+        );
+        assert_eq!(err.message, "担当者が複数一致しました: 山田");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("ログイン ID で指定すると一意に決まります: yamada, yamada2")
+        );
+    }
+
+    #[test]
+    fn http_status_puts_body_summary_in_errors() {
+        let err = BalomaError::from_api_response(500, "Internal Server Error detail");
+        assert_eq!(err.message, "API エラーが発生しました (HTTP 500)");
+        let errors = err.errors.expect("expected errors array");
+        assert_eq!(errors[0].message, "Internal Server Error detail");
     }
 }

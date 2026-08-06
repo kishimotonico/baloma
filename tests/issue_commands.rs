@@ -471,3 +471,32 @@ fn project_required_when_no_default() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("プロジェクトが指定されていません"));
 }
+
+#[test]
+fn issue_view_not_found_shows_contextual_message() {
+    let home = TestHome::new("issue_view_not_found");
+    let server = MockServer::start();
+
+    let view_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-999")
+            .query_param("apiKey", "test-key");
+        then.status(404).json_body(json!({
+            "errors": [{"message": "No issue.", "code": 6, "moreInfo": ""}]
+        }));
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "view", "PROJ-999"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("課題が見つかりません: PROJ-999"));
+    assert!(stderr.contains("課題キーを確認するか、baloma issue list で一覧を確認してください"));
+    assert!(stderr.contains("API からの詳細: No issue."));
+    view_mock.assert();
+}

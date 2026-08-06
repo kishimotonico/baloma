@@ -114,7 +114,7 @@ pub async fn run(args: IssueArgs, format: OutputFormat) -> Result<i32, BalomaErr
 }
 
 async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config().await?;
+    let service = Service::from_config()?;
     let result = service
         .list_issues(IssueListInput {
             project: args.project,
@@ -156,7 +156,7 @@ async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
 }
 
 async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config().await?;
+    let service = Service::from_config()?;
     let issue = service.get_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
@@ -172,7 +172,7 @@ async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
 }
 
 async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config().await?;
+    let service = Service::from_config()?;
     let result = service
         .list_comments(CommentListInput {
             issue_key: args.issue_key,

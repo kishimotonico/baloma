@@ -8,7 +8,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::client::BacklogClient;
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ResolverKind};
 use crate::models::User;
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
@@ -190,7 +190,7 @@ impl Resolver {
             .lock()
             .unwrap()
             .get_project_id(&key)
-            .ok_or_else(|| BalomaError::resolver_not_found("プロジェクト", &key, &[]))
+            .ok_or_else(|| BalomaError::resolver_not_found(ResolverKind::Project, &key, &[]))
     }
 
     pub async fn resolve_status_id(
@@ -215,7 +215,7 @@ impl Resolver {
 
         let candidates = cache.status_names(&key);
         Err(BalomaError::resolver_not_found(
-            "状態",
+            ResolverKind::Status,
             status_name,
             &candidates,
         ))
@@ -243,18 +243,19 @@ impl Resolver {
             0 => {
                 let candidates = self.cache.lock().unwrap().user_display_names(&key);
                 Err(BalomaError::resolver_not_found(
-                    "担当者",
+                    ResolverKind::Assignee,
                     assignee,
                     &candidates,
                 ))
             }
             1 => Ok(matches[0].id),
             _ => {
-                let labels: Vec<String> = matches
-                    .iter()
-                    .map(|u| format!("{} ({})", u.name, u.user_id))
-                    .collect();
-                Err(BalomaError::resolver_ambiguous("担当者", assignee, &labels))
+                let login_ids: Vec<String> = matches.iter().map(|u| u.user_id.clone()).collect();
+                Err(BalomaError::resolver_ambiguous(
+                    ResolverKind::Assignee,
+                    assignee,
+                    &login_ids,
+                ))
             }
         }
     }

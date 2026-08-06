@@ -3,11 +3,11 @@ use clap::{Args, Subcommand};
 use super::CLI_HELP_TEMPLATE;
 use serde::Serialize;
 
-use crate::client::BacklogClient;
 use crate::config::{self, Config, ConfigSource, LoadedConfig};
 use crate::error::BalomaError;
 use crate::models::User;
 use crate::output::{Output, OutputFormat};
+use crate::service::Service;
 
 #[derive(Args)]
 #[command(
@@ -46,13 +46,18 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     let space_url = prompt_space_url(file_config.space_url.as_deref())?;
     let api_key = prompt_api_key(file_config.api_key.as_deref())?;
 
-    let client = BacklogClient::new(&space_url, &api_key)?;
-    let user = client.get_myself().await?;
+    // 保存する前に、入力された認証情報が実際に通るかを確かめる
+    let service = Service::with_credentials(
+        space_url.clone(),
+        api_key.clone(),
+        file_config.default_project,
+    )?;
+    let user = service.current_user().await?;
 
     let to_save = Config {
         space_url: Some(space_url),
         api_key: Some(api_key),
-        default_project: file_config.default_project,
+        default_project: service.loaded().config.default_project.clone(),
     };
 
     let path = config::save(&to_save)?;
@@ -103,29 +108,16 @@ async fn logout(output: &Output) -> Result<(), BalomaError> {
 }
 
 async fn status(output: &Output) -> Result<(), BalomaError> {
-    let loaded = config::load()?;
-
-    // 未設定は「結果」ではなくエラーとして返す。成功したときだけ stdout に
-    // データが出るという不変条件を全コマンドで揃えるため。
-    if !loaded.is_credentials_configured() {
-        return Err(BalomaError::config_missing());
-    }
-
-    let user = try_fetch_user(&loaded).await?;
+    let service = Service::from_config()?;
+    let loaded = service.loaded();
+    let user = service.current_user().await?;
 
     match output.format() {
-        OutputFormat::Text => output.write_text_lines(&status_text_lines(&loaded, &user))?,
-        OutputFormat::Json => output.write_json_data(&status_json(&loaded, &user))?,
+        OutputFormat::Text => output.write_text_lines(&status_text_lines(loaded, &user))?,
+        OutputFormat::Json => output.write_json_data(&status_json(loaded, &user))?,
     }
 
     Ok(())
-}
-
-async fn try_fetch_user(loaded: &LoadedConfig) -> Result<User, BalomaError> {
-    let space_url = loaded.config.space_url.as_deref().unwrap();
-    let api_key = loaded.config.api_key.as_deref().unwrap();
-    let client = BacklogClient::new(space_url, api_key)?;
-    client.get_myself().await
 }
 
 fn prompt_space_url(existing: Option<&str>) -> Result<String, BalomaError> {

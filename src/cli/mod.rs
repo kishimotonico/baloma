@@ -29,7 +29,7 @@ pub(crate) const CLI_HELP_TEMPLATE: &str = HELP_TEMPLATE;
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// 機械可読な JSON 形式で出力する
+    /// 機械可読な JSON 形式で出力する(エージェントからの利用では常に指定を推奨)
     #[arg(long, global = true)]
     pub json: bool,
 
