@@ -5,7 +5,10 @@ use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
 use crate::error::BalomaError;
-use crate::models::{Attachment, Comment, Issue, Project, Status, User};
+use crate::models::{
+    Attachment, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project, Status,
+    UploadedAttachment, User,
+};
 
 const MAX_CONCURRENT_REQUESTS: usize = 4;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
@@ -14,13 +17,14 @@ const MAX_RATE_LIMIT_WAIT_SECS: u64 = 90;
 
 static REQUEST_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_REQUESTS);
 
+/// クエリ文字列とフォームボディの両方で使う HTTP パラメータ。
 #[derive(Debug, Clone)]
-pub struct QueryParam {
+pub struct Param {
     pub key: String,
     pub value: String,
 }
 
-impl QueryParam {
+impl Param {
     pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             key: key.into(),
@@ -83,7 +87,27 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn get_issues(&self, params: &[QueryParam]) -> Result<Vec<Issue>, BalomaError> {
+    pub async fn get_project_issue_types(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Vec<IssueType>, BalomaError> {
+        let path = format!("projects/{project_key_or_id}/issueTypes");
+        self.get(&path).await
+    }
+
+    pub async fn get_project_custom_fields(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Vec<CustomFieldDefinition>, BalomaError> {
+        let path = format!("projects/{project_key_or_id}/customFields");
+        self.get(&path).await
+    }
+
+    pub async fn get_priorities(&self) -> Result<Vec<Priority>, BalomaError> {
+        self.get("priorities").await
+    }
+
+    pub async fn get_issues(&self, params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
         self.get_with_query("issues", params).await
     }
 
@@ -95,7 +119,7 @@ impl BacklogClient {
     pub async fn get_issue_comments(
         &self,
         issue_key_or_id: &str,
-        params: &[QueryParam],
+        params: &[Param],
     ) -> Result<Vec<Comment>, BalomaError> {
         let path = format!("issues/{issue_key_or_id}/comments");
         self.get_with_query(&path, params).await
@@ -116,25 +140,109 @@ impl BacklogClient {
     ) -> Result<reqwest::Response, BalomaError> {
         let path = format!("issues/{issue_key_or_id}/attachments/{attachment_id}");
         let url = self.build_url(&path, &[])?;
-        let response = self.send_with_retry(|| self.http.get(url.clone())).await?;
+        let response = self
+            .send_with_retry(|| Ok(self.http.get(url.clone())))
+            .await?;
         self.ensure_success(response).await
+    }
+
+    pub async fn create_issue(&self, params: &[Param]) -> Result<Issue, BalomaError> {
+        self.post_form("issues", params).await
+    }
+
+    pub async fn update_issue(
+        &self,
+        issue_key_or_id: &str,
+        params: &[Param],
+    ) -> Result<Issue, BalomaError> {
+        let path = format!("issues/{issue_key_or_id}");
+        self.patch_form(&path, params).await
+    }
+
+    pub async fn add_comment(
+        &self,
+        issue_key_or_id: &str,
+        params: &[Param],
+    ) -> Result<Comment, BalomaError> {
+        let path = format!("issues/{issue_key_or_id}/comments");
+        self.post_form(&path, params).await
+    }
+
+    pub async fn upload_attachment(
+        &self,
+        file_name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<UploadedAttachment, BalomaError> {
+        let url = self.build_url("space/attachment", &[])?;
+        let file_name = file_name.to_string();
+        self.request_with_retry(|| {
+            let part = reqwest::multipart::Part::bytes(bytes.clone())
+                .file_name(file_name.clone())
+                .mime_str("application/octet-stream")
+                .map_err(|e| {
+                    BalomaError::internal_error(format!(
+                        "multipart パートの構築に失敗しました: {e}"
+                    ))
+                })?;
+            let form = reqwest::multipart::Form::new().part("file", part);
+            Ok(self.http.post(url.clone()).multipart(form))
+        })
+        .await
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, BalomaError> {
         let url = self.build_url(path, &[])?;
-        self.request_with_retry(|| self.http.get(url.clone())).await
+        self.request_with_retry(|| Ok(self.http.get(url.clone())))
+            .await
     }
 
     async fn get_with_query<T: DeserializeOwned>(
         &self,
         path: &str,
-        params: &[QueryParam],
+        params: &[Param],
     ) -> Result<T, BalomaError> {
         let url = self.build_url(path, params)?;
-        self.request_with_retry(|| self.http.get(url.clone())).await
+        self.request_with_retry(|| Ok(self.http.get(url.clone())))
+            .await
     }
 
-    fn build_url(&self, path: &str, params: &[QueryParam]) -> Result<Url, BalomaError> {
+    async fn post_form<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        params: &[Param],
+    ) -> Result<T, BalomaError> {
+        let url = self.build_url(path, &[])?;
+        self.request_with_retry(|| Ok(self.form_request(self.http.post(url.clone()), params)))
+            .await
+    }
+
+    async fn patch_form<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        params: &[Param],
+    ) -> Result<T, BalomaError> {
+        let url = self.build_url(path, &[])?;
+        self.request_with_retry(|| Ok(self.form_request(self.http.patch(url.clone()), params)))
+            .await
+    }
+
+    fn form_request(
+        &self,
+        builder: reqwest::RequestBuilder,
+        params: &[Param],
+    ) -> reqwest::RequestBuilder {
+        let pairs: Vec<(String, String)> = params
+            .iter()
+            .map(|p| (p.key.clone(), p.value.clone()))
+            .collect();
+        let refs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        builder.form(&refs)
+    }
+
+    fn build_url(&self, path: &str, params: &[Param]) -> Result<Url, BalomaError> {
         let path = path.trim_start_matches('/');
         let mut url = self
             .base_url
@@ -151,14 +259,14 @@ impl BacklogClient {
 
     async fn send_with_retry(
         &self,
-        build_request: impl Fn() -> reqwest::RequestBuilder,
+        build_request: impl Fn() -> Result<reqwest::RequestBuilder, BalomaError>,
     ) -> Result<reqwest::Response, BalomaError> {
         let _permit = REQUEST_SEMAPHORE
             .acquire()
             .await
             .map_err(|_| BalomaError::internal_error("リクエストの同時実行制限で失敗しました"))?;
 
-        let response = build_request().send().await.map_err(|e| {
+        let response = build_request()?.send().await.map_err(|e| {
             if e.is_timeout() || e.is_connect() {
                 BalomaError::network_error(format!("Backlog API に接続できません: {e}"))
             } else {
@@ -177,7 +285,7 @@ impl BacklogClient {
 
     async fn request_with_retry<T: DeserializeOwned>(
         &self,
-        build_request: impl Fn() -> reqwest::RequestBuilder,
+        build_request: impl Fn() -> Result<reqwest::RequestBuilder, BalomaError>,
     ) -> Result<T, BalomaError> {
         let response = self.send_with_retry(build_request).await?;
         self.parse_response(response).await
@@ -185,7 +293,7 @@ impl BacklogClient {
 
     async fn handle_rate_limit_and_retry_raw(
         &self,
-        build_request: impl Fn() -> reqwest::RequestBuilder,
+        build_request: impl Fn() -> Result<reqwest::RequestBuilder, BalomaError>,
         response: reqwest::Response,
     ) -> Result<reqwest::Response, BalomaError> {
         let reset_header = response
@@ -207,7 +315,7 @@ impl BacklogClient {
         eprintln!("レート制限に達しました。{wait_secs} 秒待機して再試行します…");
         tokio::time::sleep(Duration::from_secs(wait_secs)).await;
 
-        let retry_response = build_request().send().await.map_err(|e| {
+        let retry_response = build_request()?.send().await.map_err(|e| {
             BalomaError::network_error(format!("再試行リクエストに失敗しました: {e}"))
         })?;
 
@@ -433,13 +541,77 @@ mod tests {
 
         let client = client_for(&server);
         let params = [
-            QueryParam::new("projectId[]", "1"),
-            QueryParam::new("statusId[]", "1"),
-            QueryParam::new("statusId[]", "2"),
-            QueryParam::new("count", "20"),
+            Param::new("projectId[]", "1"),
+            Param::new("statusId[]", "1"),
+            Param::new("statusId[]", "2"),
+            Param::new("count", "20"),
         ];
         let issues = client.get_issues(&params).await.unwrap();
         assert!(issues.is_empty());
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_sends_form_urlencoded_with_repeated_keys() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-api-key")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .form_urlencoded_tuple("projectId", "1")
+                .form_urlencoded_tuple("summary", "件名")
+                .form_urlencoded_tuple_count("attachmentId\\[\\]", "100", 2)
+                .form_urlencoded_tuple_count("customField_1", "a", 2);
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"id":1,"projectId":1,"issueKey":"PROJ-1","summary":"件名","description":"","issueType":{"id":1,"name":"タスク"},"status":{"id":1,"projectId":1,"name":"未対応"},"priority":{"id":3,"name":"中"},"createdUser":{"id":1,"userId":"admin","name":"admin"},"created":"2026-07-23T06:10:15Z","updatedUser":{"id":1,"userId":"admin","name":"admin"},"updated":"2026-07-30T08:09:49Z"}"#,
+                );
+        });
+
+        let client = client_for(&server);
+        let params = [
+            Param::new("projectId", "1"),
+            Param::new("summary", "件名"),
+            Param::new("attachmentId[]", "100"),
+            Param::new("attachmentId[]", "100"),
+            Param::new("customField_1", "a"),
+            Param::new("customField_1", "a"),
+        ];
+        let issue = client.create_issue(&params).await.unwrap();
+        assert_eq!(issue.issue_key, "PROJ-1");
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn upload_attachment_sends_file_part_and_returns_id() {
+        let server = MockServer::start();
+        let file_bytes = b"binary-content".to_vec();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-api-key")
+                .is_true(|req| {
+                    req.headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.starts_with("multipart/form-data"))
+                        && req.body_string().contains("filename=\"画面.png\"")
+                        && req.body_string().contains("binary-content")
+                });
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"id":999,"name":"画面.png","size":14}"#);
+        });
+
+        let client = client_for(&server);
+        let uploaded = client
+            .upload_attachment("画面.png", file_bytes)
+            .await
+            .unwrap();
+        assert_eq!(uploaded.id, 999);
+        assert_eq!(uploaded.name, "画面.png");
         mock.assert();
     }
 

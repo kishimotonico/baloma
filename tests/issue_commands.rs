@@ -91,6 +91,20 @@ fn project_mocks(server: &MockServer) {
             {"id": 2, "userId": "yamada", "name": "山田太郎"},
         ]));
     });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ/issueTypes")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([
+            {"id": 1, "name": "タスク"},
+        ]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ/customFields")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
 }
 
 #[test]

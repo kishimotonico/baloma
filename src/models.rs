@@ -71,6 +71,33 @@ pub struct Attachment {
     pub created: Option<String>,
 }
 
+/// 添付アップロード API が返す一時 ID。課題に紐付く前のもので、
+/// 課題添付一覧の `Attachment.id` とは別物(紐付け後に消費される)。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadedAttachment {
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomFieldDefinition {
+    pub id: u64,
+    pub type_id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub items: Vec<CustomFieldItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomFieldItem {
+    pub id: u64,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomField {

@@ -7,7 +7,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::client::{
-    BacklogClient, QueryParam, filename_from_content_disposition, sanitize_download_filename,
+    BacklogClient, Param, filename_from_content_disposition, sanitize_download_filename,
 };
 use crate::config::{self, Config, LoadedConfig};
 use crate::error::BalomaError;
@@ -184,15 +184,14 @@ impl Service {
         let project_key = self.resolve_project_key(input.project)?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
-        let mut params: Vec<QueryParam> =
-            vec![QueryParam::new("projectId[]", project_id.to_string())];
+        let mut params: Vec<Param> = vec![Param::new("projectId[]", project_id.to_string())];
 
         for status_name in &input.statuses {
             let status_id = self
                 .resolver
                 .resolve_status_id(&project_key, status_name)
                 .await?;
-            params.push(QueryParam::new("statusId[]", status_id.to_string()));
+            params.push(Param::new("statusId[]", status_id.to_string()));
         }
 
         for assignee in &input.assignees {
@@ -200,11 +199,11 @@ impl Service {
                 .resolver
                 .resolve_assignee_id(&project_key, assignee)
                 .await?;
-            params.push(QueryParam::new("assigneeId[]", assignee_id.to_string()));
+            params.push(Param::new("assigneeId[]", assignee_id.to_string()));
         }
 
         if let Some(keyword) = &input.keyword {
-            params.push(QueryParam::new("keyword", keyword.clone()));
+            params.push(Param::new("keyword", keyword.clone()));
         }
 
         let count = clamp_count(input.count);
@@ -220,8 +219,8 @@ impl Service {
         }
 
         let request_count = count + 1;
-        params.push(QueryParam::new("count", request_count.to_string()));
-        params.push(QueryParam::new("offset", "0"));
+        params.push(Param::new("count", request_count.to_string()));
+        params.push(Param::new("offset", "0"));
 
         let fetched = self.client.get_issues(&params).await?;
         let has_more = fetched.len() > count as usize;
@@ -235,17 +234,14 @@ impl Service {
         })
     }
 
-    async fn fetch_all_issues(
-        &self,
-        base_params: &[QueryParam],
-    ) -> Result<Vec<Issue>, BalomaError> {
+    async fn fetch_all_issues(&self, base_params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
         let mut all = Vec::new();
         let mut offset = 0u32;
 
         loop {
             let mut params = base_params.to_vec();
-            params.push(QueryParam::new("count", PAGE_SIZE.to_string()));
-            params.push(QueryParam::new("offset", offset.to_string()));
+            params.push(Param::new("count", PAGE_SIZE.to_string()));
+            params.push(Param::new("offset", offset.to_string()));
 
             let batch = self.client.get_issues(&params).await?;
             let batch_len = batch.len();
@@ -286,8 +282,8 @@ impl Service {
 
         let request_count = count + 1;
         let params = vec![
-            QueryParam::new("order", "asc"),
-            QueryParam::new("count", request_count.to_string()),
+            Param::new("order", "asc"),
+            Param::new("count", request_count.to_string()),
         ];
 
         let fetched = self
@@ -312,11 +308,11 @@ impl Service {
 
         loop {
             let mut params = vec![
-                QueryParam::new("order", "asc"),
-                QueryParam::new("count", PAGE_SIZE.to_string()),
+                Param::new("order", "asc"),
+                Param::new("count", PAGE_SIZE.to_string()),
             ];
             if let Some(id) = min_id {
-                params.push(QueryParam::new("minId", id.to_string()));
+                params.push(Param::new("minId", id.to_string()));
             }
 
             let batch = self
@@ -629,6 +625,20 @@ mod tests {
             then.status(200).json_body(json!([
                 {"id": 2, "userId": "yamada", "name": "山田太郎"},
             ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/issueTypes")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 1, "name": "タスク"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/customFields")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
         });
     }
 

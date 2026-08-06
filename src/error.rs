@@ -243,6 +243,10 @@ pub enum ResolverKind {
     Project,
     Status,
     Assignee,
+    IssueType,
+    Priority,
+    CustomField,
+    CustomFieldItem,
 }
 
 impl ResolverKind {
@@ -251,22 +255,39 @@ impl ResolverKind {
             Self::Project => "プロジェクト",
             Self::Status => "状態",
             Self::Assignee => "担当者",
+            Self::IssueType => "種別",
+            Self::Priority => "優先度",
+            Self::CustomField => "カスタム属性",
+            Self::CustomFieldItem => "カスタム属性の項目",
         }
     }
 
     fn not_found_hint(self, candidates: &[String]) -> Option<String> {
+        if candidates.is_empty() {
+            return match self {
+                Self::Project => Some(
+                    "プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください"
+                        .to_string(),
+                ),
+                _ => None,
+            };
+        }
+
         match self {
-            // プロジェクト一覧の取得には追加の API 呼び出しが要るので候補は出さない
             Self::Project => Some(
                 "プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください"
                     .to_string(),
             ),
-            Self::Status | Self::Assignee if !candidates.is_empty() => Some(format!(
+            Self::Priority => Some(format!("優先度: {}", format_candidates_list(candidates))),
+            Self::CustomFieldItem => Some(format!(
+                "この属性で指定できる値: {}",
+                format_candidates_list(candidates)
+            )),
+            Self::IssueType | Self::Status | Self::Assignee | Self::CustomField => Some(format!(
                 "このプロジェクトの{}: {}",
                 self.label(),
                 format_candidates_list(candidates)
             )),
-            _ => None,
         }
     }
 
