@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::error::BalomaError;
 
@@ -209,38 +210,57 @@ fn parse_file_config(content: &str) -> Result<Config, BalomaError> {
     Ok(config)
 }
 
+/// スペース URL を `<scheme>://<host>[:<port>]` の形に正規化する。
+/// 文字列操作で組み立てると空白入りや資格情報付き・クエリ付きの URL がすり抜けるため、
+/// `Url` にパースさせてから余計な要素が無いことを確かめる。
 pub fn normalize_space_url(input: &str) -> Result<String, BalomaError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(BalomaError::config_invalid("スペース URL が空です"));
     }
 
-    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    // スキームの省略は許すので、パース前に補う
+    let candidate = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_string()
     } else {
         format!("https://{trimmed}")
     };
 
-    let normalized = with_scheme.trim_end_matches('/').to_string();
+    // 理由は hint 側に置く。message は「何が起きたか」だけに保つ
+    let invalid = |reason: &str| {
+        BalomaError::config_invalid_with_hint(
+            format!("スペース URL の形式が不正です: {input}"),
+            format!("{reason}。https://example.backlog.com の形式で指定してください"),
+        )
+    };
 
-    if !normalized.starts_with("http://") && !normalized.starts_with("https://") {
-        return Err(BalomaError::config_invalid(format!(
-            "スペース URL の形式が不正です: {input}"
-        )));
+    let url = Url::parse(&candidate).map_err(|_| invalid("URL として解釈できません"))?;
+
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(invalid("http または https を指定してください"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid("ユーザー名やパスワードは含められません"));
+    }
+    if url.query().is_some() {
+        return Err(invalid("クエリ文字列は含められません"));
+    }
+    if url.fragment().is_some() {
+        return Err(invalid("フラグメントは含められません"));
+    }
+    if !matches!(url.path(), "" | "/") {
+        return Err(invalid("パスは含められません"));
     }
 
-    let host = normalized
-        .split("://")
-        .nth(1)
-        .filter(|host| !host.is_empty() && !host.contains('/'))
-        .ok_or_else(|| {
-            BalomaError::config_invalid(format!("スペース URL の形式が不正です: {input}"))
-        })?;
+    let host = url
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| invalid("ホスト名がありません"))?;
 
-    if host.is_empty() {
-        return Err(BalomaError::config_invalid(format!(
-            "スペース URL の形式が不正です: {input}"
-        )));
+    let mut normalized = format!("{}://{host}", url.scheme());
+    // 既定ポート(80 / 443)のときは port() が None を返すので、そのまま省ける
+    if let Some(port) = url.port() {
+        normalized.push_str(&format!(":{port}"));
     }
 
     Ok(normalized)
@@ -273,9 +293,38 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_space_url_with_port() {
+        assert_eq!(
+            normalize_space_url("https://backlog.example.local:8443").unwrap(),
+            "https://backlog.example.local:8443"
+        );
+        // 既定ポートは省略した形に揃える
+        assert_eq!(
+            normalize_space_url("https://example.backlog.com:443").unwrap(),
+            "https://example.backlog.com"
+        );
+    }
+
+    #[test]
     fn rejects_invalid_space_url() {
-        assert!(normalize_space_url("").is_err());
-        assert!(normalize_space_url("https://").is_err());
+        for input in [
+            "",
+            "   ",
+            "https://",
+            // 以下は文字列操作だけの実装ではすり抜けていたもの
+            "https://example.backlog.com?apiKey=leak",
+            "https://user:pass@evil.example.com",
+            "https://ex ample.backlog.com",
+            "https://example.backlog.com#frag",
+            "not a url",
+            "ftp://example.backlog.com",
+            "https://example.backlog.com/foo",
+        ] {
+            assert!(
+                normalize_space_url(input).is_err(),
+                "受け入れてはいけない値を受け入れた: {input:?}"
+            );
+        }
     }
 
     #[test]

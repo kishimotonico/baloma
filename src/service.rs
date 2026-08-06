@@ -1,12 +1,28 @@
 use crate::client::{BacklogClient, QueryParam};
-use crate::config::{self, LoadedConfig};
+use crate::config::{self, Config, LoadedConfig};
 use crate::error::BalomaError;
-use crate::models::{Comment, Issue};
+use crate::models::{Comment, Issue, User};
 use crate::resolver::Resolver;
 
 const PAGE_SIZE: u32 = 100;
 const MAX_COUNT: u32 = 100;
 const DEFAULT_COUNT: u32 = 20;
+
+const ISSUE_NOT_FOUND_HINT: &str =
+    "課題キーを確認するか、baloma issue list で一覧を確認してください";
+
+/// client の汎用エラー(「対象が見つかりません」)を、課題キーの分かる
+/// メッセージに差し替える。文脈を知っているのはこの層だけなので、ここで補う。
+fn with_issue_context(err: BalomaError, issue_key: &str) -> BalomaError {
+    if err.code == "not_found" {
+        err.with_message_and_hint(
+            format!("課題が見つかりません: {issue_key}"),
+            Some(ISSUE_NOT_FOUND_HINT.to_string()),
+        )
+    } else {
+        err
+    }
+}
 
 pub struct Service {
     client: BacklogClient,
@@ -46,12 +62,34 @@ pub struct CommentListResult {
 }
 
 impl Service {
-    pub async fn from_config() -> Result<Self, BalomaError> {
+    pub fn from_config() -> Result<Self, BalomaError> {
         let loaded = config::load()?;
         if !loaded.is_credentials_configured() {
             return Err(BalomaError::config_missing());
         }
 
+        Self::from_loaded(loaded)
+    }
+
+    pub fn with_credentials(
+        space_url: String,
+        api_key: String,
+        default_project: Option<String>,
+    ) -> Result<Self, BalomaError> {
+        let loaded = LoadedConfig {
+            config: Config {
+                space_url: Some(space_url),
+                api_key: Some(api_key),
+                default_project,
+            },
+            space_url_source: None,
+            api_key_source: None,
+            default_project_source: None,
+        };
+        Self::from_loaded(loaded)
+    }
+
+    fn from_loaded(loaded: LoadedConfig) -> Result<Self, BalomaError> {
         let space_url = loaded.config.space_url.as_deref().unwrap();
         let api_key = loaded.config.api_key.as_deref().unwrap();
         let client = BacklogClient::new(space_url, api_key)?;
@@ -62,6 +100,14 @@ impl Service {
             resolver,
             loaded,
         })
+    }
+
+    pub fn loaded(&self) -> &LoadedConfig {
+        &self.loaded
+    }
+
+    pub async fn current_user(&self) -> Result<User, BalomaError> {
+        self.client.get_myself().await
     }
 
     pub fn space_url(&self) -> &str {
@@ -162,17 +208,21 @@ impl Service {
     }
 
     pub async fn get_issue(&self, issue_key: &str) -> Result<Issue, BalomaError> {
-        self.client.get_issue(issue_key).await
+        self.client
+            .get_issue(issue_key)
+            .await
+            .map_err(|err| with_issue_context(err, issue_key))
     }
 
     pub async fn list_comments(
         &self,
         input: CommentListInput,
     ) -> Result<CommentListResult, BalomaError> {
+        let issue_key = input.issue_key.clone();
         let count = clamp_count(input.count);
 
         if input.all {
-            let comments = self.fetch_all_comments(&input.issue_key).await?;
+            let comments = self.fetch_all_comments(&issue_key).await?;
             let total = comments.len();
             return Ok(CommentListResult {
                 comments,
@@ -189,8 +239,9 @@ impl Service {
 
         let fetched = self
             .client
-            .get_issue_comments(&input.issue_key, &params)
-            .await?;
+            .get_issue_comments(&issue_key, &params)
+            .await
+            .map_err(|err| with_issue_context(err, &issue_key))?;
         let has_more = fetched.len() > count as usize;
         let comments: Vec<Comment> = fetched.into_iter().take(count as usize).collect();
         let displayed = comments.len();
@@ -215,7 +266,11 @@ impl Service {
                 params.push(QueryParam::new("minId", id.to_string()));
             }
 
-            let batch = self.client.get_issue_comments(issue_key, &params).await?;
+            let batch = self
+                .client
+                .get_issue_comments(issue_key, &params)
+                .await
+                .map_err(|err| with_issue_context(err, issue_key))?;
             let batch_len = batch.len();
             if batch_len == 0 {
                 break;

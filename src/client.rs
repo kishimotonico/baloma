@@ -343,9 +343,10 @@ mod tests {
         let client = client_for(&server);
         let err = client.get_myself().await.unwrap_err();
         assert_eq!(err.code, "not_found");
-        assert_eq!(err.message, "first");
+        assert_eq!(err.message, "対象が見つかりません");
         let errors = err.errors.expect("expected errors");
         assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].message, "first");
         mock.assert();
     }
 

@@ -93,6 +93,11 @@ impl Output {
                     Some(hint) => eprintln!("エラー: {}({hint})", error.message),
                     None => eprintln!("エラー: {}", error.message),
                 }
+                if let Some(errors) = &error.errors {
+                    for sub in errors {
+                        eprintln!("API からの詳細: {}", sub.message);
+                    }
+                }
                 Ok(())
             }
             OutputFormat::Json => {

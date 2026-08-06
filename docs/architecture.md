@@ -16,6 +16,7 @@ baloma/
 ├── Cargo.toml
 └── src/
     ├── main.rs         # エントリポイント。clap で引数解釈しサブコマンドへ振り分け
+    ├── lib.rs          # ライブラリクレート本体(統合テストから内部モジュールを参照するため bin と分離)
     ├── cli/            # サブコマンドの定義と引数の解釈(薄く保つ)
     │   ├── issue.rs    #   issue list / view / create / update / comment / attach / export
     │   ├── api.rs      #   汎用 api コマンド
@@ -49,9 +50,12 @@ baloma/
 | HTTP | reqwest | 書き込み系は form(`application/x-www-form-urlencoded`)、添付アップロードは multipart。JSON はレスポンスの読み取りのみ |
 | シリアライズ | serde + serde_json | API レスポンスと `--json` 出力 |
 | TOML | toml | 設定ファイルの読込 |
-| エラー | anyhow + thiserror | アプリ全体は anyhow、API エラー等の型付きエラーは thiserror |
+| エラー | thiserror | 単一の `BalomaError`(コード・メッセージ・ヒント・終了コードを持つ)に `Error` を導出する。終了コードをエラーの型から決めるため anyhow は使わず、型付きのまま伝播させる |
+| URL | url | スペース URL の検証と正規化、クエリ文字列の組み立て |
+| 設定パス | directories | `~/.config/baloma/` と `~/.cache/baloma/` の解決 |
+| 対話入力 | rpassword | `auth login` の API キー入力(エコーなし) |
 
-バージョンや細かい選定(カラー出力、パス解決など)は実装時に決めます。
+バージョンや細かい選定(カラー出力など)は実装時に決めます。
 
 ## 各モジュールの責務
 
