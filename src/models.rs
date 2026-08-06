@@ -307,3 +307,173 @@ pub fn sanitize_single_line(text: &str) -> String {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_user(id: u64, user_id: &str, name: &str) -> User {
+        User {
+            id,
+            user_id: user_id.to_string(),
+            name: name.to_string(),
+            mail_address: None,
+        }
+    }
+
+    fn sample_issue() -> Issue {
+        Issue {
+            id: 42,
+            project_id: 1,
+            issue_key: "PROJ-123".to_string(),
+            summary: "ログイン画面のエラー".to_string(),
+            description: "本番環境で 500 エラー".to_string(),
+            issue_type: IssueType {
+                id: 1,
+                name: "バグ".to_string(),
+            },
+            status: Status {
+                id: 1,
+                project_id: 1,
+                name: "未対応".to_string(),
+            },
+            priority: Priority {
+                id: 2,
+                name: "高".to_string(),
+            },
+            assignee: Some(sample_user(2, "yamada", "山田太郎")),
+            category: vec![Category {
+                id: 1,
+                name: "UI".to_string(),
+            }],
+            versions: vec![Version {
+                id: 1,
+                name: "v1.0".to_string(),
+            }],
+            milestone: vec![Version {
+                id: 2,
+                name: "M1".to_string(),
+            }],
+            start_date: Some("2026-08-01".to_string()),
+            due_date: Some("2026-09-30".to_string()),
+            estimated_hours: Some(4.0),
+            actual_hours: None,
+            parent_issue_id: Some(10),
+            resolution: Some(Resolution {
+                id: 1,
+                name: "対応済み".to_string(),
+            }),
+            created_user: sample_user(1, "admin", "admin"),
+            created: "2026-07-23T06:10:15Z".to_string(),
+            updated_user: sample_user(1, "admin", "admin"),
+            updated: "2026-07-30T08:09:49Z".to_string(),
+            custom_fields: vec![],
+            attachments: vec![Attachment {
+                id: 1,
+                name: "画面設計.png".to_string(),
+                size: 100,
+                created: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn issue_list_item_maps_fields_and_url() {
+        let issue = sample_issue();
+        let item = issue_list_item(&issue, "https://example.backlog.com");
+
+        assert_eq!(item.id, 42);
+        assert_eq!(item.key, "PROJ-123");
+        assert_eq!(item.summary, "ログイン画面のエラー");
+        assert_eq!(item.issue_type, "バグ");
+        assert_eq!(item.status, "未対応");
+        assert_eq!(item.priority, "高");
+        assert_eq!(item.assignee.as_deref(), Some("山田太郎"));
+        assert_eq!(item.start_date.as_deref(), Some("2026-08-01"));
+        assert_eq!(item.due_date.as_deref(), Some("2026-09-30"));
+        assert_eq!(item.created, "2026-07-23T06:10:15Z");
+        assert_eq!(item.updated, "2026-07-30T08:09:49Z");
+        assert_eq!(item.url, "https://example.backlog.com/view/PROJ-123");
+    }
+
+    #[test]
+    fn issue_list_item_assignee_none() {
+        let mut issue = sample_issue();
+        issue.assignee = None;
+
+        let item = issue_list_item(&issue, "https://example.backlog.com");
+        assert!(item.assignee.is_none());
+    }
+
+    #[test]
+    fn issue_detail_maps_fields_and_empty_collections_to_none() {
+        let issue = sample_issue();
+        let detail = issue_detail(&issue, "https://example.backlog.com");
+
+        assert_eq!(detail.id, 42);
+        assert_eq!(detail.key, "PROJ-123");
+        assert_eq!(detail.summary, "ログイン画面のエラー");
+        assert_eq!(detail.description, "本番環境で 500 エラー");
+        assert_eq!(detail.issue_type, "バグ");
+        assert_eq!(detail.status, "未対応");
+        assert_eq!(detail.priority, "高");
+        assert_eq!(detail.assignee.as_deref(), Some("山田太郎"));
+        assert_eq!(detail.category, Some(vec!["UI".to_string()]));
+        assert_eq!(detail.milestone, Some(vec!["M1".to_string()]));
+        assert_eq!(detail.versions, Some(vec!["v1.0".to_string()]));
+        assert_eq!(detail.resolution.as_deref(), Some("対応済み"));
+        assert_eq!(detail.parent_issue_id, Some(10));
+        assert_eq!(detail.estimated_hours, Some(4.0));
+        assert_eq!(detail.url, "https://example.backlog.com/view/PROJ-123");
+        assert_eq!(detail.attachments.len(), 1);
+    }
+
+    #[test]
+    fn issue_detail_omits_absent_optional_fields() {
+        let mut issue = sample_issue();
+        issue.assignee = None;
+        issue.category.clear();
+        issue.versions.clear();
+        issue.milestone.clear();
+        issue.resolution = None;
+
+        let detail = issue_detail(&issue, "https://example.backlog.com");
+        assert!(detail.assignee.is_none());
+        assert!(detail.category.is_none());
+        assert!(detail.milestone.is_none());
+        assert!(detail.versions.is_none());
+        assert!(detail.resolution.is_none());
+    }
+
+    #[test]
+    fn comment_item_maps_fields_without_change_log() {
+        let comment = Comment {
+            id: 67889,
+            content: Some("ログを確認しました。".to_string()),
+            change_log: Some(vec![ChangeLogEntry {
+                field: "status".to_string(),
+                new_value: Some(serde_json::json!("処理中")),
+                original_value: Some(serde_json::json!("未対応")),
+                attachment_info: None,
+            }]),
+            created_user: sample_user(2, "sato", "佐藤花子"),
+            created: "2026-07-29T10:15:06Z".to_string(),
+            updated: "2026-07-30T14:02:31Z".to_string(),
+        };
+
+        let item = comment_item(&comment);
+        assert_eq!(item.id, 67889);
+        assert_eq!(item.content.as_deref(), Some("ログを確認しました。"));
+        assert_eq!(item.created_user.name, "佐藤花子");
+        assert_eq!(item.created, "2026-07-29T10:15:06Z");
+        assert_eq!(item.updated, "2026-07-30T14:02:31Z");
+    }
+
+    #[test]
+    fn issue_url_strips_trailing_slash_from_space_url() {
+        assert_eq!(
+            issue_url("https://example.backlog.com/", "PROJ-123"),
+            "https://example.backlog.com/view/PROJ-123"
+        );
+    }
+}

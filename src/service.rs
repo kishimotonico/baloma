@@ -416,7 +416,7 @@ fn clamp_count(count: u32) -> u32 {
     count.clamp(1, MAX_COUNT)
 }
 
-fn select_attachments(
+pub(crate) fn select_attachments(
     all: &[Attachment],
     input: &AttachmentDownloadInput,
 ) -> Result<Vec<Attachment>, BalomaError> {
@@ -520,4 +520,595 @@ async fn download_one_attachment(
 
 pub fn default_count() -> u32 {
     DEFAULT_COUNT
+}
+
+#[cfg(test)]
+mod tests {
+    use httpmock::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+    use crate::models::Attachment;
+
+    static ENV_MUTEX: Mutex<()> = Mutex::const_new(());
+
+    fn service_for(server: &MockServer) -> Service {
+        Service::with_credentials(
+            server.base_url(),
+            "test-key".to_string(),
+            Some("PROJ".to_string()),
+        )
+        .unwrap()
+    }
+
+    /// resolver のキャッシュパスは使用時に環境変数から解決されるため、
+    /// テスト終了までロックを保持して環境変数の差し替えが他のテストと重ならないようにする。
+    async fn service_with_isolated_cache(
+        server: &MockServer,
+    ) -> (
+        Service,
+        tempfile::TempDir,
+        tokio::sync::MutexGuard<'static, ()>,
+    ) {
+        let guard = ENV_MUTEX.lock().await;
+        let home = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("HOME", home.path());
+            std::env::set_var("XDG_CONFIG_HOME", home.path().join("config"));
+            std::env::set_var("XDG_CACHE_HOME", home.path().join("cache"));
+        }
+        let service = service_for(server);
+        (service, home, guard)
+    }
+
+    fn project_mocks(server: &MockServer) {
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/statuses")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 1, "projectId": 1, "name": "未対応"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/users")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 2, "userId": "yamada", "name": "山田太郎"},
+            ]));
+        });
+    }
+
+    fn comment_json(id: u64) -> serde_json::Value {
+        json!({
+            "id": id,
+            "content": format!("本文{id}"),
+            "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+            "created": "2026-07-29T10:15:06Z",
+            "updated": "2026-07-29T10:15:06Z",
+        })
+    }
+
+    fn comment_batch(ids: &[u64]) -> Vec<serde_json::Value> {
+        ids.iter().map(|id| comment_json(*id)).collect()
+    }
+
+    fn issue_json(key: &str, id: u64) -> serde_json::Value {
+        json!({
+            "id": id,
+            "projectId": 1,
+            "issueKey": key,
+            "summary": format!("件名{id}"),
+            "description": "",
+            "issueType": { "id": 1, "name": "タスク" },
+            "status": { "id": 1, "projectId": 1, "name": "未対応" },
+            "priority": { "id": 3, "name": "中" },
+            "assignee": null,
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "created": "2026-07-23T06:10:15Z",
+            "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "updated": "2026-07-30T08:09:49Z",
+        })
+    }
+
+    fn sample_attachments() -> Vec<Attachment> {
+        vec![
+            Attachment {
+                id: 100,
+                name: "design.png".to_string(),
+                size: 100,
+                created: None,
+            },
+            Attachment {
+                id: 200,
+                name: "spec.pdf".to_string(),
+                size: 200,
+                created: None,
+            },
+            Attachment {
+                id: 300,
+                name: "design.png".to_string(),
+                size: 300,
+                created: None,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn fetch_all_comments_min_id_inclusive_no_duplicate() {
+        // minId が下限を含む API でも境界 ID の重複が混入しない
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let page1_ids: Vec<u64> = (1..=100).collect();
+        let page2_ids: Vec<u64> = (100..=199).collect();
+        let page3_ids: Vec<u64> = (199..=205).collect();
+
+        let page1_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .is_false(|req| {
+                    req.uri()
+                        .query()
+                        .is_some_and(|q| q.split('&').any(|p| p.starts_with("minId=")))
+                });
+            then.status(200).json_body(json!(comment_batch(&page1_ids)));
+        });
+
+        let page2_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .query_param("minId", "100");
+            then.status(200).json_body(json!(comment_batch(&page2_ids)));
+        });
+
+        let page3_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .query_param("minId", "199");
+            then.status(200).json_body(json!(comment_batch(&page3_ids)));
+        });
+
+        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        let ids: Vec<u64> = comments.iter().map(|c| c.id).collect();
+        assert_eq!(ids, (1..=205).collect::<Vec<u64>>());
+
+        page1_mock.assert();
+        page2_mock.assert();
+        page3_mock.assert();
+    }
+
+    #[tokio::test]
+    async fn fetch_all_comments_min_id_exclusive_no_gap() {
+        // minId が下限を含まない API でも取りこぼしがない
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let page1_ids: Vec<u64> = (1..=100).collect();
+        let page2_ids: Vec<u64> = (101..=200).collect();
+        let page3_ids: Vec<u64> = (201..=250).collect();
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .is_false(|req| {
+                    req.uri()
+                        .query()
+                        .is_some_and(|q| q.split('&').any(|p| p.starts_with("minId=")))
+                });
+            then.status(200).json_body(json!(comment_batch(&page1_ids)));
+        });
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .query_param("minId", "100");
+            then.status(200).json_body(json!(comment_batch(&page2_ids)));
+        });
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .query_param("minId", "200");
+            then.status(200).json_body(json!(comment_batch(&page3_ids)));
+        });
+
+        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        let ids: Vec<u64> = comments.iter().map(|c| c.id).collect();
+        assert_eq!(ids, (1..=250).collect::<Vec<u64>>());
+    }
+
+    #[tokio::test]
+    async fn fetch_all_comments_stops_when_second_page_under_page_size() {
+        // 2ページ目が 100 件未満なら打ち切る
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let page1_ids: Vec<u64> = (1..=100).collect();
+        let page2_ids: Vec<u64> = (101..=130).collect();
+
+        let page1_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .is_false(|req| {
+                    req.uri()
+                        .query()
+                        .is_some_and(|q| q.split('&').any(|p| p.starts_with("minId=")))
+                });
+            then.status(200).json_body(json!(comment_batch(&page1_ids)));
+        });
+
+        let page2_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .query_param("minId", "100");
+            then.status(200).json_body(json!(comment_batch(&page2_ids)));
+        });
+
+        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        assert_eq!(comments.len(), 130);
+
+        page1_mock.assert();
+        page2_mock.assert();
+    }
+
+    #[tokio::test]
+    async fn fetch_all_comments_stops_on_empty_page() {
+        // 0 件の応答なら即終了する
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let empty_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100");
+            then.status(200).json_body(json!([]));
+        });
+
+        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        assert!(comments.is_empty());
+        empty_mock.assert();
+    }
+
+    #[tokio::test]
+    async fn fetch_all_comments_stops_when_boundary_does_not_advance() {
+        // 境界が進まない(同じページが返り続ける)とき無限ループせず打ち切る
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let page_ids: Vec<u64> = (1..=100).collect();
+
+        let page1_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .is_false(|req| {
+                    req.uri()
+                        .query()
+                        .is_some_and(|q| q.split('&').any(|p| p.starts_with("minId=")))
+                });
+            then.status(200).json_body(json!(comment_batch(&page_ids)));
+        });
+
+        let page2_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100")
+                .query_param("minId", "100");
+            then.status(200).json_body(json!(comment_batch(&page_ids)));
+        });
+
+        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        let ids: Vec<u64> = comments.iter().map(|c| c.id).collect();
+        assert_eq!(ids, page_ids);
+
+        page1_mock.assert();
+        page2_mock.assert();
+    }
+
+    #[tokio::test]
+    async fn list_issues_has_more_when_extra_item_returned() {
+        // count+1 件返ると has_more=true で count 件に切り詰める
+        let server = MockServer::start();
+        project_mocks(&server);
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let issues: Vec<_> = (1..=21)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+            .collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("count", "21")
+                .query_param("offset", "0");
+            then.status(200).json_body(json!(issues));
+        });
+
+        let result = service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec![],
+                assignees: vec![],
+                keyword: None,
+                count: 20,
+                all: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 20);
+        assert!(result.has_more);
+        assert_eq!(result.issues.len(), 20);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn list_issues_has_more_false_when_within_count() {
+        // count 件以下なら has_more=false
+        let server = MockServer::start();
+        project_mocks(&server);
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let issues: Vec<_> = (1..=5)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+            .collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("count", "21")
+                .query_param("offset", "0");
+            then.status(200).json_body(json!(issues));
+        });
+
+        let result = service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec![],
+                assignees: vec![],
+                keyword: None,
+                count: 20,
+                all: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 5);
+        assert!(!result.has_more);
+        assert_eq!(result.issues.len(), 5);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn list_comments_has_more_when_extra_item_returned() {
+        // count+1 件返ると has_more=true で count 件に切り詰める
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let batch: Vec<_> = (1..=21).map(|i| comment_json(67880 + i as u64)).collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "21");
+            then.status(200).json_body(json!(batch));
+        });
+
+        let result = service
+            .list_comments(CommentListInput {
+                issue_key: "PROJ-123".to_string(),
+                count: 20,
+                all: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 20);
+        assert!(result.has_more);
+        assert_eq!(result.comments.len(), 20);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn list_comments_has_more_false_when_within_count() {
+        // count 件以下なら has_more=false
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let batch: Vec<_> = (1..=5).map(|i| comment_json(i as u64)).collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "21");
+            then.status(200).json_body(json!(batch));
+        });
+
+        let result = service
+            .list_comments(CommentListInput {
+                issue_key: "PROJ-123".to_string(),
+                count: 20,
+                all: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 5);
+        assert!(!result.has_more);
+        assert_eq!(result.comments.len(), 5);
+        mock.assert();
+    }
+
+    #[test]
+    fn select_attachments_all_returns_every_attachment() {
+        let all = sample_attachments();
+        let input = AttachmentDownloadInput {
+            issue_key: "PROJ-123".to_string(),
+            all: true,
+            ids: vec![],
+            names: vec![],
+            output_dir: PathBuf::from("/tmp"),
+        };
+
+        let selected = select_attachments(&all, &input).unwrap();
+        assert_eq!(selected.len(), 3);
+    }
+
+    #[test]
+    fn select_attachments_by_id() {
+        let all = sample_attachments();
+        let input = AttachmentDownloadInput {
+            issue_key: "PROJ-123".to_string(),
+            all: false,
+            ids: vec![200],
+            names: vec![],
+            output_dir: PathBuf::from("/tmp"),
+        };
+
+        let selected = select_attachments(&all, &input).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, 200);
+    }
+
+    #[test]
+    fn select_attachments_by_id_deduplicates() {
+        let all = sample_attachments();
+        let input = AttachmentDownloadInput {
+            issue_key: "PROJ-123".to_string(),
+            all: false,
+            ids: vec![100, 100],
+            names: vec![],
+            output_dir: PathBuf::from("/tmp"),
+        };
+
+        let selected = select_attachments(&all, &input).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, 100);
+    }
+
+    #[test]
+    fn select_attachments_by_name() {
+        let all = sample_attachments();
+        let input = AttachmentDownloadInput {
+            issue_key: "PROJ-123".to_string(),
+            all: false,
+            ids: vec![],
+            names: vec!["spec.pdf".to_string()],
+            output_dir: PathBuf::from("/tmp"),
+        };
+
+        let selected = select_attachments(&all, &input).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, 200);
+    }
+
+    #[test]
+    fn select_attachments_id_and_name_merged_without_duplicate() {
+        let all = sample_attachments();
+        let input = AttachmentDownloadInput {
+            issue_key: "PROJ-123".to_string(),
+            all: false,
+            ids: vec![100],
+            names: vec!["spec.pdf".to_string()],
+            output_dir: PathBuf::from("/tmp"),
+        };
+
+        let selected = select_attachments(&all, &input).unwrap();
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].id, 100);
+        assert_eq!(selected[1].id, 200);
+    }
+
+    #[test]
+    fn select_attachments_by_id_not_found() {
+        let all = sample_attachments();
+        let input = AttachmentDownloadInput {
+            issue_key: "PROJ-123".to_string(),
+            all: false,
+            ids: vec![999],
+            names: vec![],
+            output_dir: PathBuf::from("/tmp"),
+        };
+
+        let err = select_attachments(&all, &input).unwrap_err();
+        assert_eq!(err.code, "not_found");
+    }
+
+    #[test]
+    fn select_attachments_by_name_not_found() {
+        let all = sample_attachments();
+        let input = AttachmentDownloadInput {
+            issue_key: "PROJ-123".to_string(),
+            all: false,
+            ids: vec![],
+            names: vec!["missing.txt".to_string()],
+            output_dir: PathBuf::from("/tmp"),
+        };
+
+        let err = select_attachments(&all, &input).unwrap_err();
+        assert_eq!(err.code, "not_found");
+    }
+
+    #[test]
+    fn select_attachments_by_name_ambiguous() {
+        let all = sample_attachments();
+        let input = AttachmentDownloadInput {
+            issue_key: "PROJ-123".to_string(),
+            all: false,
+            ids: vec![],
+            names: vec!["design.png".to_string()],
+            output_dir: PathBuf::from("/tmp"),
+        };
+
+        let err = select_attachments(&all, &input).unwrap_err();
+        assert_eq!(err.code, "not_found");
+        assert!(err.message.contains("複数一致"));
+    }
 }
