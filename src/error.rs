@@ -65,6 +65,35 @@ impl BalomaError {
         Self::new("internal_error", message, None, 1)
     }
 
+    pub fn project_required() -> Self {
+        Self::new(
+            "project_required",
+            "プロジェクトが指定されていません",
+            Some("--project を指定するか、設定の default_project を設定してください".to_string()),
+            2,
+        )
+    }
+
+    pub fn resolver_not_found(kind: &str, name: &str, candidates: &[String]) -> Self {
+        let candidates_text = candidates.join(", ");
+        let message = if candidates.is_empty() {
+            format!("{kind}が見つかりません: {name}")
+        } else {
+            format!("{kind}が見つかりません: {name}(このプロジェクトの{kind}: {candidates_text})")
+        };
+        Self::new("not_found", message, None, 4)
+    }
+
+    pub fn resolver_ambiguous(kind: &str, name: &str, candidates: &[String]) -> Self {
+        let candidates_text = candidates.join(", ");
+        Self::new(
+            "not_found",
+            format!("{kind}が複数一致しました: {name}({candidates_text})"),
+            None,
+            4,
+        )
+    }
+
     pub fn from_api_response(status: u16, body: &str) -> Self {
         if let Ok(parsed) = serde_json::from_str::<BacklogErrorResponse>(body)
             && !parsed.errors.is_empty()

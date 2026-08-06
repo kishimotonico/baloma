@@ -1,13 +1,7 @@
-mod cli;
-mod client;
-mod config;
-mod error;
-mod models;
-mod output;
-
 use clap::Parser;
 
-use crate::output::Output;
+use baloma::cli;
+use baloma::output::Output;
 
 #[tokio::main]
 async fn main() {

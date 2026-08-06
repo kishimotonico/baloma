@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
 use crate::error::BalomaError;
-use crate::models::User;
+use crate::models::{Comment, Issue, Project, Status, User};
 
 const MAX_CONCURRENT_REQUESTS: usize = 4;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
@@ -14,6 +14,22 @@ const MAX_RATE_LIMIT_WAIT_SECS: u64 = 90;
 
 static REQUEST_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_REQUESTS);
 
+#[derive(Debug, Clone)]
+pub struct QueryParam {
+    pub key: String,
+    pub value: String,
+}
+
+impl QueryParam {
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct BacklogClient {
     http: Client,
     base_url: Url,
@@ -46,18 +62,71 @@ impl BacklogClient {
         self.get("users/myself").await
     }
 
+    pub async fn get_project(&self, project_key_or_id: &str) -> Result<Project, BalomaError> {
+        let path = format!("projects/{project_key_or_id}");
+        self.get(&path).await
+    }
+
+    pub async fn get_project_statuses(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Vec<Status>, BalomaError> {
+        let path = format!("projects/{project_key_or_id}/statuses");
+        self.get(&path).await
+    }
+
+    pub async fn get_project_users(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Vec<User>, BalomaError> {
+        let path = format!("projects/{project_key_or_id}/users");
+        self.get(&path).await
+    }
+
+    pub async fn get_issues(&self, params: &[QueryParam]) -> Result<Vec<Issue>, BalomaError> {
+        self.get_with_query("issues", params).await
+    }
+
+    pub async fn get_issue(&self, issue_key_or_id: &str) -> Result<Issue, BalomaError> {
+        let path = format!("issues/{issue_key_or_id}");
+        self.get(&path).await
+    }
+
+    pub async fn get_issue_comments(
+        &self,
+        issue_key_or_id: &str,
+        params: &[QueryParam],
+    ) -> Result<Vec<Comment>, BalomaError> {
+        let path = format!("issues/{issue_key_or_id}/comments");
+        self.get_with_query(&path, params).await
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, BalomaError> {
-        let url = self.build_url(path)?;
+        let url = self.build_url(path, &[])?;
         self.request_with_retry(|| self.http.get(url.clone())).await
     }
 
-    fn build_url(&self, path: &str) -> Result<Url, BalomaError> {
+    async fn get_with_query<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        params: &[QueryParam],
+    ) -> Result<T, BalomaError> {
+        let url = self.build_url(path, params)?;
+        self.request_with_retry(|| self.http.get(url.clone())).await
+    }
+
+    fn build_url(&self, path: &str, params: &[QueryParam]) -> Result<Url, BalomaError> {
         let path = path.trim_start_matches('/');
         let mut url = self
             .base_url
             .join(path)
             .map_err(|e| BalomaError::internal_error(format!("URL の構築に失敗: {e}")))?;
-        url.query_pairs_mut().append_pair("apiKey", &self.api_key);
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("apiKey", &self.api_key);
+        for param in params {
+            pairs.append_pair(&param.key, &param.value);
+        }
+        drop(pairs);
         Ok(url)
     }
 
@@ -277,6 +346,34 @@ mod tests {
         assert_eq!(err.message, "first");
         let errors = err.errors.expect("expected errors");
         assert_eq!(errors.len(), 2);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn get_issues_with_array_params() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-api-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("statusId[]", "2")
+                .query_param("count", "20");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body("[]");
+        });
+
+        let client = client_for(&server);
+        let params = [
+            QueryParam::new("projectId[]", "1"),
+            QueryParam::new("statusId[]", "1"),
+            QueryParam::new("statusId[]", "2"),
+            QueryParam::new("count", "20"),
+        ];
+        let issues = client.get_issues(&params).await.unwrap();
+        assert!(issues.is_empty());
         mock.assert();
     }
 

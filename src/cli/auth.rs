@@ -1,4 +1,6 @@
 use clap::{Args, Subcommand};
+
+use super::CLI_HELP_TEMPLATE;
 use serde::Serialize;
 
 use crate::client::BacklogClient;
@@ -8,6 +10,12 @@ use crate::models::User;
 use crate::output::{Output, OutputFormat};
 
 #[derive(Args)]
+#[command(
+    help_template = CLI_HELP_TEMPLATE,
+    disable_help_flag = true,
+    subcommand_help_heading = "サブコマンド",
+    next_help_heading = "オプション"
+)]
 pub struct AuthArgs {
     #[command(subcommand)]
     pub command: AuthCommand,
