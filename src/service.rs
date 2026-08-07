@@ -645,27 +645,13 @@ impl Service {
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
 
-        let new_attachments: Vec<Attachment> = updated
+        let appeared: Vec<Attachment> = updated
             .attachments
-            .iter()
-            .filter(|a| !before_ids.contains(&a.id))
-            .cloned()
-            .collect();
-
-        if new_attachments.len() != uploaded.len() {
-            return Err(BalomaError::attachment_not_registered(
-                uploaded.len(),
-                new_attachments.len(),
-            ));
-        }
-
-        let files = new_attachments
             .into_iter()
-            .map(|a| AttachedFile {
-                id: a.id,
-                name: a.name,
-            })
+            .filter(|a| !before_ids.contains(&a.id))
             .collect();
+
+        let files = match_uploaded_attachments(&uploaded, appeared)?;
 
         Ok(AttachAddResult { files })
     }
@@ -824,6 +810,15 @@ async fn download_attachment(
         })?;
     }
 
+    // tokio::fs::File は内部にバッファを持ち、drop では書き込みの完了を待たない。
+    // flush しないと中身が欠けたファイルが成功として残る
+    file.flush().await.map_err(|e| {
+        BalomaError::internal_error(format!(
+            "ファイルへの書き込みを完了できませんでした: {} ({e})",
+            path.display()
+        ))
+    })?;
+
     Ok(DownloadedAttachment {
         id: attachment.id,
         name: filename,
@@ -850,6 +845,42 @@ fn project_key_from_issue_key(issue_key: &str) -> Result<String, BalomaError> {
         ));
     }
     Ok(project.to_uppercase())
+}
+
+/// 送ったファイルを、課題に増えた添付と名前・サイズで1対1に対応付ける。
+///
+/// 増えた件数を数えるだけだと、添付一覧を取ってから更新するまでの間に
+/// 別の利用者が添付したものを自分の登録結果と取り違える。全部登録できたのに
+/// 件数超過で失敗したり、逆に登録漏れが同時追加分で埋まって見逃されたりする。
+/// アップロード API は元のファイル名とサイズをそのまま返すので、これで絞れる。
+fn match_uploaded_attachments(
+    uploaded: &[UploadedAttachment],
+    mut appeared: Vec<Attachment>,
+) -> Result<Vec<AttachedFile>, BalomaError> {
+    let mut matched = Vec::with_capacity(uploaded.len());
+
+    for file in uploaded {
+        // 同名同サイズを複数送ることもあるので、対応付けた分は候補から取り除く
+        let found = appeared
+            .iter()
+            .position(|a| a.name == file.name && a.size == file.size);
+        if let Some(index) = found {
+            let attachment = appeared.remove(index);
+            matched.push(AttachedFile {
+                id: attachment.id,
+                name: attachment.name,
+            });
+        }
+    }
+
+    if matched.len() != uploaded.len() {
+        return Err(BalomaError::attachment_not_registered(
+            uploaded.len(),
+            matched.len(),
+        ));
+    }
+
+    Ok(matched)
 }
 
 fn count_attachment_change_logs(comment: &Comment) -> usize {
@@ -1890,6 +1921,105 @@ mod tests {
                 .query_param("apiKey", "test-key")
                 .form_urlencoded_tuple("attachmentId[]", "999");
             then.status(200).json_body(issue_json("PROJ-123", 123));
+        });
+
+        let err = service
+            .add_attachments(AttachAddInput {
+                issue_key: "PROJ-123".to_string(),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+    }
+
+    #[tokio::test]
+    async fn add_attachments_ignores_concurrently_added_attachment() {
+        // 添付一覧の取得から更新までの間に別の利用者が添付しても、
+        // 自分が送ったファイルだけを名前とサイズで見分ける
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("shot.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/attachments")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        });
+
+        let mut issue = issue_json("PROJ-123", 123);
+        issue["attachments"] = json!([
+            {"id": 501, "name": "shot.png", "size": 3},
+            {"id": 502, "name": "他人の資料.pdf", "size": 4096},
+        ]);
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(issue);
+        });
+
+        let result = service
+            .add_attachments(AttachAddInput {
+                issue_key: "PROJ-123".to_string(),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].id, 501);
+        assert_eq!(result.files[0].name, "shot.png");
+    }
+
+    #[tokio::test]
+    async fn add_attachments_detects_drop_masked_by_concurrent_addition() {
+        // 自分の添付が黙って無視され、代わりに別の利用者の添付が増えた場合。
+        // 件数だけを見ていると成功と誤判定するケース
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("shot.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/attachments")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        });
+
+        let mut issue = issue_json("PROJ-123", 123);
+        issue["attachments"] = json!([{"id": 502, "name": "他人の資料.pdf", "size": 4096}]);
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(issue);
         });
 
         let err = service
