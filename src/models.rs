@@ -4,10 +4,33 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: u64,
-    pub user_id: String,
+    /// ログイン ID。Nulab アカウント統合済みスペースでは null になりうる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_address: Option<String>,
+    /// クラシックアカウントでは null
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nulab_account: Option<NulabAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NulabAccount {
+    pub unique_id: String,
+    pub name: String,
+}
+
+impl User {
+    /// 表示用の ID。ログイン ID → nulabAccount.uniqueId の順で使い、
+    /// どちらもなければ数値 ID を出す
+    pub fn display_id(&self) -> String {
+        self.user_id
+            .clone()
+            .or_else(|| self.nulab_account.as_ref().map(|a| a.unique_id.clone()))
+            .unwrap_or_else(|| self.id.to_string())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,12 +403,55 @@ pub fn sanitize_single_line(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Nulab アカウント統合済みスペースでは userId が null で返る(実測)
+    #[test]
+    fn user_deserializes_with_null_user_id_and_nulab_account() {
+        let json = r#"{
+            "id": 100,
+            "userId": null,
+            "name": "山田太郎",
+            "mailAddress": null,
+            "nulabAccount": {
+                "nulabId": "abc123",
+                "name": "山田太郎",
+                "uniqueId": "taro_yamada"
+            }
+        }"#;
+        let user: User = serde_json::from_str(json).unwrap();
+        assert_eq!(user.user_id, None);
+        assert_eq!(
+            user.nulab_account.as_ref().map(|a| a.unique_id.as_str()),
+            Some("taro_yamada")
+        );
+        assert_eq!(user.display_id(), "taro_yamada");
+    }
+
+    #[test]
+    fn user_display_id_prefers_user_id_then_unique_id_then_numeric() {
+        let mut user = User {
+            id: 100,
+            user_id: Some("yamada".to_string()),
+            name: "山田太郎".to_string(),
+            mail_address: None,
+            nulab_account: Some(NulabAccount {
+                unique_id: "taro_yamada".to_string(),
+                name: "山田太郎".to_string(),
+            }),
+        };
+        assert_eq!(user.display_id(), "yamada");
+        user.user_id = None;
+        assert_eq!(user.display_id(), "taro_yamada");
+        user.nulab_account = None;
+        assert_eq!(user.display_id(), "100");
+    }
+
     fn sample_user(id: u64, user_id: &str, name: &str) -> User {
         User {
             id,
-            user_id: user_id.to_string(),
+            user_id: Some(user_id.to_string()),
             name: name.to_string(),
             mail_address: None,
+            nulab_account: None,
         }
     }
 

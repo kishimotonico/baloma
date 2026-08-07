@@ -18,8 +18,13 @@ const CACHE_FILE_NAME: &str = "resolver.json";
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CachedUser {
     id: u64,
-    user_id: String,
+    /// ログイン ID。Nulab アカウント統合済みスペースでは null になりうる
+    #[serde(default)]
+    user_id: Option<String>,
     name: String,
+    /// Nulab アカウントの uniqueId。クラシックアカウントでは null
+    #[serde(default)]
+    unique_id: Option<String>,
 }
 
 impl From<&User> for CachedUser {
@@ -28,7 +33,19 @@ impl From<&User> for CachedUser {
             id: user.id,
             user_id: user.user_id.clone(),
             name: user.name.clone(),
+            unique_id: user.nulab_account.as_ref().map(|a| a.unique_id.clone()),
         }
+    }
+}
+
+impl CachedUser {
+    /// 候補一覧やエラーメッセージでの表示用。ログイン ID → uniqueId の順で使い、
+    /// どちらもなければ数値 ID を出す
+    fn display_id(&self) -> String {
+        self.user_id
+            .clone()
+            .or_else(|| self.unique_id.clone())
+            .unwrap_or_else(|| self.id.to_string())
     }
 }
 
@@ -203,7 +220,11 @@ impl ResolverCache {
         entry
             .users
             .iter()
-            .filter(|u| u.name == query || u.user_id == query)
+            .filter(|u| {
+                u.name == query
+                    || u.user_id.as_deref() == Some(query)
+                    || u.unique_id.as_deref() == Some(query)
+            })
             .cloned()
             .collect()
     }
@@ -437,7 +458,7 @@ impl Resolver {
             }
             1 => Ok(matches[0].id),
             _ => {
-                let login_ids: Vec<String> = matches.iter().map(|u| u.user_id.clone()).collect();
+                let login_ids: Vec<String> = matches.iter().map(CachedUser::display_id).collect();
                 Err(BalomaError::resolver_ambiguous(
                     ResolverKind::Assignee,
                     assignee,
@@ -661,8 +682,9 @@ mod tests {
 
         let users = vec![CachedUser {
             id: 2,
-            user_id: "yamada".to_string(),
+            user_id: Some("yamada".to_string()),
             name: "山田太郎".to_string(),
+            unique_id: Some("taro_yamada".to_string()),
         }];
         cache.set_project("PROJ", 1, vec![], users, vec![], vec![]);
 
@@ -672,6 +694,10 @@ mod tests {
 
         let matches = cache.find_user_matches("PROJ", "yamada");
         assert_eq!(matches.len(), 1);
+
+        let matches = cache.find_user_matches("PROJ", "taro_yamada");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, 2);
 
         assert!(cache.find_user_matches("PROJ", "不明").is_empty());
 
@@ -686,13 +712,15 @@ mod tests {
         let users = vec![
             CachedUser {
                 id: 2,
-                user_id: "yamada".to_string(),
+                user_id: Some("yamada".to_string()),
                 name: "山田".to_string(),
+                unique_id: None,
             },
             CachedUser {
                 id: 3,
-                user_id: "yamada2".to_string(),
+                user_id: Some("yamada2".to_string()),
                 name: "山田".to_string(),
+                unique_id: None,
             },
         ];
         cache.set_project("PROJ", 1, vec![], users, vec![], vec![]);

@@ -412,9 +412,10 @@ mod tests {
             },
             assignee: Some(User {
                 id: 2,
-                user_id: "yamada".to_string(),
+                user_id: Some("yamada".to_string()),
                 name: "山田太郎".to_string(),
                 mail_address: None,
+                nulab_account: None,
             }),
             category: vec![],
             versions: vec![],
@@ -427,16 +428,18 @@ mod tests {
             resolution: None,
             created_user: User {
                 id: 1,
-                user_id: "admin".to_string(),
+                user_id: Some("admin".to_string()),
                 name: "admin".to_string(),
                 mail_address: None,
+                nulab_account: None,
             },
             created: "2026-07-23T06:10:15Z".to_string(),
             updated_user: User {
                 id: 1,
-                user_id: "admin".to_string(),
+                user_id: Some("admin".to_string()),
                 name: "admin".to_string(),
                 mail_address: None,
+                nulab_account: None,
             },
             updated: "2026-07-30T08:09:49Z".to_string(),
             custom_fields: vec![],
@@ -531,9 +534,10 @@ mod tests {
 
         let user = User {
             id: 2,
-            user_id: "sato".to_string(),
+            user_id: Some("sato".to_string()),
             name: "佐藤花子".to_string(),
             mail_address: None,
+            nulab_account: None,
         };
         let comments = vec![
             Comment {
