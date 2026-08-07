@@ -59,6 +59,7 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
         space_url: Some(space_url),
         api_key: Some(api_key),
         default_project: service.loaded().config.default_project.clone(),
+        done_statuses: None,
     };
 
     let path = config::save(&to_save)?;

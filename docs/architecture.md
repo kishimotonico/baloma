@@ -139,6 +139,11 @@ baloma/
 - 日付は `yyyy-MM-dd`、数値は数値文字列。空文字を渡すと値がクリアされる
 - 項目 ID はカスタム属性ごとの連番で、属性をまたいで一意ではない
 
+状態
+
+- 状態オブジェクト(`/projects/:key/statuses`)に完了扱いを示すフラグはない(`id` / `name` / `color` / `displayOrder` / `projectId` のみ)。完了扱いの判別は名前で行う(設定 `done_statuses`)
+- プロジェクト設定「「処理済み」以降を「完了」とみなす」は GET `/projects/:key` の `useResolvedForChart` として返る(リファレンス未記載)。バーンダウンチャート向けの設定であり、baloma は自動追従しない
+
 ユーザー
 
 - Nulab アカウント統合済みスペースでは、ユーザーの `userId` が null になりうる(同一スペース内でもユーザーごとに null かどうかが異なる)。ログイン ID に相当する安定した文字列は `nulabAccount.uniqueId` が担う。クラシックアカウントでは逆に `nulabAccount` が null になるため、両方を Option として扱う
