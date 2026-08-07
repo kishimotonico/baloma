@@ -51,6 +51,7 @@ pub struct IssueListInput {
     pub keyword: Option<String>,
     pub count: u32,
     pub all: bool,
+    pub include_done: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -197,13 +198,19 @@ impl Service {
         space_url: String,
         api_key: ApiKey,
         default_project: Option<String>,
+        done_statuses: Option<Vec<String>>,
     ) -> Result<Self, BalomaError> {
+        let resolved_done_statuses = done_statuses
+            .clone()
+            .unwrap_or_else(config::default_done_statuses);
         let loaded = LoadedConfig {
             config: Config {
                 space_url: Some(space_url),
                 api_key: Some(api_key),
                 default_project,
+                done_statuses,
             },
+            done_statuses: resolved_done_statuses,
             space_url_source: None,
             api_key_source: None,
             default_project_source: None,
@@ -255,12 +262,29 @@ impl Service {
 
         let mut params: Vec<Param> = vec![Param::new("projectId[]", project_id.to_string())];
 
-        for status_name in &input.statuses {
-            let status_id = self
+        if input.statuses.is_empty() && !input.include_done {
+            let status_ids = self
                 .resolver
-                .resolve_status_id(&project_key, status_name)
+                .status_ids_excluding(&project_key, &self.loaded.done_statuses)
                 .await?;
-            params.push(Param::new("statusId[]", status_id.to_string()));
+            if status_ids.is_empty() {
+                return Ok(IssueListResult {
+                    issues: vec![],
+                    count: 0,
+                    has_more: false,
+                });
+            }
+            for status_id in status_ids {
+                params.push(Param::new("statusId[]", status_id.to_string()));
+            }
+        } else {
+            for status_name in &input.statuses {
+                let status_id = self
+                    .resolver
+                    .resolve_status_id(&project_key, status_name)
+                    .await?;
+                params.push(Param::new("statusId[]", status_id.to_string()));
+            }
         }
 
         for assignee in &input.assignees {
@@ -1091,6 +1115,7 @@ mod tests {
             server.base_url(),
             ApiKey::new("test-key"),
             Some("PROJ".to_string()),
+            None,
         )
         .unwrap()
     }
@@ -1129,6 +1154,7 @@ mod tests {
                 .query_param("apiKey", "test-key");
             then.status(200).json_body(json!([
                 {"id": 1, "projectId": 1, "name": "未対応"},
+                {"id": 2, "projectId": 1, "name": "完了"},
             ]));
         });
         server.mock(|when, then| {
@@ -1428,6 +1454,7 @@ mod tests {
                 .path("/api/v2/issues")
                 .query_param("apiKey", "test-key")
                 .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
                 .query_param("count", "21")
                 .query_param("offset", "0");
             then.status(200).json_body(json!(issues));
@@ -1441,6 +1468,7 @@ mod tests {
                 keyword: None,
                 count: 20,
                 all: false,
+                include_done: false,
             })
             .await
             .unwrap();
@@ -1467,6 +1495,7 @@ mod tests {
                 .path("/api/v2/issues")
                 .query_param("apiKey", "test-key")
                 .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
                 .query_param("count", "21")
                 .query_param("offset", "0");
             then.status(200).json_body(json!(issues));
@@ -1480,6 +1509,7 @@ mod tests {
                 keyword: None,
                 count: 20,
                 all: false,
+                include_done: false,
             })
             .await
             .unwrap();
@@ -1487,6 +1517,133 @@ mod tests {
         assert_eq!(result.count, 5);
         assert!(!result.has_more);
         assert_eq!(result.issues.len(), 5);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn list_issues_include_done_does_not_filter_by_status() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("count", "21")
+                .query_param("offset", "0")
+                .is_false(|req| {
+                    req.uri()
+                        .query()
+                        .is_some_and(|q| q.contains("statusId%5B%5D") || q.contains("statusId[]"))
+                });
+            then.status(200).json_body(json!([]));
+        });
+
+        service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec![],
+                assignees: vec![],
+                keyword: None,
+                count: 20,
+                all: false,
+                include_done: true,
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn list_issues_returns_empty_when_all_statuses_are_done() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/statuses")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 3, "projectId": 1, "name": "完了"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/users")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/issueTypes")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/customFields")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let result = service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec![],
+                assignees: vec![],
+                keyword: None,
+                count: 20,
+                all: false,
+                include_done: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 0);
+        assert!(!result.has_more);
+        assert!(result.issues.is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_issues_explicit_status_ignores_done_filter() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "2")
+                .query_param("count", "21")
+                .query_param("offset", "0");
+            then.status(200).json_body(json!([]));
+        });
+
+        service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec!["完了".to_string()],
+                assignees: vec![],
+                keyword: None,
+                count: 20,
+                all: false,
+                include_done: false,
+            })
+            .await
+            .unwrap();
+
         mock.assert();
     }
 
@@ -1694,6 +1851,7 @@ mod tests {
                 .query_param("apiKey", "test-key");
             then.status(200).json_body(json!([
                 {"id": 1, "projectId": 1, "name": "未対応"},
+                {"id": 2, "projectId": 1, "name": "完了"},
             ]));
         });
         server.mock(|when, then| {

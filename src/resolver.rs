@@ -199,6 +199,13 @@ impl ResolverCache {
             .unwrap_or_default()
     }
 
+    pub fn project_statuses(&self, project_key: &str) -> Vec<CachedStatus> {
+        match self.data.projects.get(project_key) {
+            Some(entry) if !is_expired(entry.last_updated) => entry.statuses.clone(),
+            _ => vec![],
+        }
+    }
+
     pub fn issue_type_names(&self, project_key: &str) -> Vec<String> {
         self.data
             .projects
@@ -367,6 +374,27 @@ impl Resolver {
             status_name,
             &candidates,
         ))
+    }
+
+    pub async fn status_ids_excluding(
+        &self,
+        project_key: &str,
+        excluded_names: &[String],
+    ) -> Result<Vec<u64>, BalomaError> {
+        let key = project_key.to_uppercase();
+        let excluded: std::collections::HashSet<&str> =
+            excluded_names.iter().map(String::as_str).collect();
+
+        if self.cache.lock().unwrap().project_statuses(&key).is_empty() {
+            self.refresh_project(&key).await?;
+        }
+
+        let statuses = self.cache.lock().unwrap().project_statuses(&key);
+        Ok(statuses
+            .iter()
+            .filter(|status| !excluded.contains(status.name.as_str()))
+            .map(|status| status.id)
+            .collect())
     }
 
     pub async fn resolve_issue_type_id(
@@ -824,6 +852,34 @@ mod tests {
         assert_eq!(a_field.items[0].name, "本番");
         let b_field = cache.get_custom_field("B", "環境").unwrap();
         assert_eq!(b_field.items[0].name, "ステージング");
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn status_ids_excluding_ignores_unknown_done_statuses() {
+        let path = temp_cache_path("status-exclude");
+        let mut cache = ResolverCache::with_path(path.clone());
+        cache.set_project(
+            "PROJ",
+            1,
+            statuses(&[("未対応", 1), ("処理中", 2), ("完了", 3)]),
+            vec![],
+            vec![],
+            vec![],
+        );
+
+        let statuses = cache.project_statuses("PROJ");
+        let excluded = ["完了".to_string(), "存在しない状態".to_string()];
+        let excluded_set: std::collections::HashSet<&str> =
+            excluded.iter().map(String::as_str).collect();
+        let ids: Vec<u64> = statuses
+            .iter()
+            .filter(|status| !excluded_set.contains(status.name.as_str()))
+            .map(|status| status.id)
+            .collect();
+
+        assert_eq!(ids, vec![1, 2]);
 
         let _ = fs::remove_file(&path);
     }

@@ -39,9 +39,9 @@ pub struct IssueArgs {
 
 #[derive(Subcommand)]
 pub enum IssueCommand {
-    /// 課題の一覧・検索(単一プロジェクト内)
+    /// 課題の一覧・検索(単一プロジェクト内)。既定では完了扱いの課題を除く
     #[command(long_about = long_about_with_name_resolver_note!(
-        "課題の一覧・検索(単一プロジェクト内)"
+        "課題の一覧・検索(単一プロジェクト内)。既定では完了扱いの課題を除く"
     ))]
     List(ListArgs),
     /// 課題の詳細表示
@@ -71,9 +71,13 @@ pub struct ListArgs {
     #[arg(long)]
     pub project: Option<String>,
 
-    /// 状態名(繰り返し指定可、OR 条件)
-    #[arg(long)]
+    /// 状態名(繰り返し指定可、OR 条件)。指定時は完了扱いの既定フィルタは適用されない
+    #[arg(long, conflicts_with = "include_done")]
     pub status: Vec<String>,
+
+    /// 完了扱いの状態の課題も含める(既定では除外)
+    #[arg(long, conflicts_with = "status")]
+    pub include_done: bool,
 
     /// 担当者(`@me`、表示名、またはログイン ID)
     #[arg(long)]
@@ -429,6 +433,7 @@ async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
             keyword: args.keyword,
             count: args.count,
             all: args.all,
+            include_done: args.include_done,
         })
         .await?;
 
@@ -771,6 +776,22 @@ mod tests {
             "b.md",
         ]);
         assert!(result.is_err(), "--body と --body-file は排他であるべき");
+    }
+
+    #[test]
+    fn include_done_conflicts_with_status() {
+        let result = parse(&[
+            "baloma",
+            "issue",
+            "list",
+            "--include-done",
+            "--status",
+            "未対応",
+        ]);
+        assert!(
+            result.is_err(),
+            "--include-done と --status は排他であるべき"
+        );
     }
 
     #[test]

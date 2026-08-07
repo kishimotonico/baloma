@@ -52,14 +52,11 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
         space_url.clone(),
         api_key.clone(),
         file_config.default_project,
+        file_config.done_statuses,
     )?;
     let user = service.current_user().await?;
 
-    let to_save = Config {
-        space_url: Some(space_url),
-        api_key: Some(api_key),
-        default_project: service.loaded().config.default_project.clone(),
-    };
+    let to_save = login_save_config(service.loaded(), space_url, api_key);
 
     let path = config::save(&to_save)?;
     output.note(format!("設定を保存しました: {}", path.display()));
@@ -82,6 +79,15 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     }
 
     Ok(())
+}
+
+fn login_save_config(loaded: &LoadedConfig, space_url: String, api_key: ApiKey) -> Config {
+    Config {
+        space_url: Some(space_url),
+        api_key: Some(api_key),
+        default_project: loaded.config.default_project.clone(),
+        done_statuses: loaded.config.done_statuses.clone(),
+    }
 }
 
 async fn logout(output: &Output) -> Result<(), BalomaError> {
@@ -259,4 +265,51 @@ struct StatusResult {
     user: UserSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_project: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::Service;
+
+    #[test]
+    fn login_save_config_preserves_done_statuses_from_file() {
+        let service = Service::with_credentials(
+            "https://example.backlog.com".to_string(),
+            ApiKey::new("new-key"),
+            Some("MYAPP".to_string()),
+            Some(vec!["処理済み".to_string(), "完了".to_string()]),
+        )
+        .unwrap();
+
+        let to_save = login_save_config(
+            service.loaded(),
+            "https://example.backlog.com".to_string(),
+            ApiKey::new("new-key"),
+        );
+
+        assert_eq!(
+            to_save.done_statuses,
+            Some(vec!["処理済み".to_string(), "完了".to_string()])
+        );
+    }
+
+    #[test]
+    fn login_save_config_omits_done_statuses_when_not_in_file() {
+        let service = Service::with_credentials(
+            "https://example.backlog.com".to_string(),
+            ApiKey::new("new-key"),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let to_save = login_save_config(
+            service.loaded(),
+            "https://example.backlog.com".to_string(),
+            ApiKey::new("new-key"),
+        );
+
+        assert_eq!(to_save.done_statuses, None);
+    }
 }
