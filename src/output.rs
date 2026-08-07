@@ -2,7 +2,7 @@ use serde::Serialize;
 
 use crate::error::{ApiSubError, BalomaError};
 use crate::models::{Attachment, Comment, Issue, sanitize_single_line};
-use crate::service::{AttachedFile, DownloadedAttachment};
+use crate::service::{ApiResponse, AttachedFile, DownloadedAttachment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -47,6 +47,21 @@ fn write_stdout_line(line: &str) -> Result<(), BalomaError> {
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
     match writeln!(handle, "{line}") {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) => Err(BalomaError::internal_error(format!(
+            "標準出力への書き込みに失敗しました: {e}"
+        ))),
+    }
+}
+
+/// stdout へバイト列を書き出す。BrokenPipe は静かに終了する。
+fn write_stdout_bytes(bytes: &[u8]) -> Result<(), BalomaError> {
+    use std::io::Write;
+
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    match handle.write_all(bytes) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
         Err(e) => Err(BalomaError::internal_error(format!(
@@ -167,6 +182,36 @@ impl Output {
 
     pub fn write_attach_added_text(&self, files: &[AttachedFile]) -> Result<(), BalomaError> {
         self.write_text_lines(&format_attach_added_lines(files))
+    }
+
+    /// api コマンドのレスポンス出力。JSON なら整形して、それ以外は生バイトのまま stdout へ。
+    pub fn write_api_response(&self, response: &ApiResponse) -> Result<(), BalomaError> {
+        use std::io::IsTerminal;
+
+        if response.body.is_empty() {
+            return Ok(());
+        }
+
+        if response.is_json
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body)
+        {
+            let json = serde_json::to_string_pretty(&value).map_err(|e| {
+                BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}"))
+            })?;
+            return write_stdout_line(&json);
+        }
+
+        if std::io::stdout().is_terminal() {
+            return Err(BalomaError::invalid_request(
+                "JSON ではないレスポンスを端末に出力しようとしました",
+                Some(
+                    "ファイルへリダイレクトしてください(例: baloma api /users/1/icon > icon.png)"
+                        .to_string(),
+                ),
+            ));
+        }
+
+        write_stdout_bytes(&response.body)
     }
 }
 

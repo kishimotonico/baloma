@@ -1,3 +1,4 @@
+mod api;
 mod auth;
 mod issue;
 
@@ -51,6 +52,8 @@ pub enum Command {
     Auth(auth::AuthArgs),
     /// 課題の読み書き
     Issue(Box<issue::IssueArgs>),
+    /// 任意の API エンドポイントを直接叩く
+    Api(api::ApiArgs),
 }
 
 impl Cli {
@@ -64,6 +67,7 @@ pub async fn run(cli: Cli) -> Result<i32, crate::error::BalomaError> {
     match cli.command {
         Command::Auth(args) => auth::run(args, format).await,
         Command::Issue(args) => issue::run(*args, format).await,
+        Command::Api(args) => api::run(args, format).await,
     }
 }
 
