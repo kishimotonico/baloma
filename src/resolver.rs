@@ -856,32 +856,49 @@ mod tests {
         let _ = fs::remove_file(&path);
     }
 
-    #[test]
-    fn status_ids_excluding_ignores_unknown_done_statuses() {
-        let path = temp_cache_path("status-exclude");
-        let mut cache = ResolverCache::with_path(path.clone());
-        cache.set_project(
-            "PROJ",
-            1,
-            statuses(&[("未対応", 1), ("処理中", 2), ("完了", 3)]),
-            vec![],
-            vec![],
-            vec![],
-        );
+    #[tokio::test]
+    async fn status_ids_excluding_ignores_unknown_done_statuses() {
+        use httpmock::prelude::*;
+        use serde_json::json;
 
-        let statuses = cache.project_statuses("PROJ");
-        let excluded = ["完了".to_string(), "存在しない状態".to_string()];
-        let excluded_set: std::collections::HashSet<&str> =
-            excluded.iter().map(String::as_str).collect();
-        let ids: Vec<u64> = statuses
-            .iter()
-            .filter(|status| !excluded_set.contains(status.name.as_str()))
-            .map(|status| status.id)
-            .collect();
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/statuses")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 1, "projectId": 1, "name": "未対応"},
+                {"id": 2, "projectId": 1, "name": "処理中"},
+                {"id": 3, "projectId": 1, "name": "完了"},
+            ]));
+        });
+        for path in ["users", "issueTypes", "customFields"] {
+            server.mock(|when, then| {
+                when.method(GET)
+                    .path(format!("/api/v2/projects/PROJ/{path}"))
+                    .query_param("apiKey", "test-key");
+                then.status(200).json_body(json!([]));
+            });
+        }
 
+        let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
+        let cache_path = temp_cache_path("status-exclude");
+        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+
+        let ids = resolver
+            .status_ids_excluding("PROJ", &["完了".to_string(), "存在しない状態".to_string()])
+            .await
+            .unwrap();
         assert_eq!(ids, vec![1, 2]);
 
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&cache_path);
     }
 
     #[tokio::test]

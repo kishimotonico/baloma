@@ -9,7 +9,7 @@
 space_url = "https://example.backlog.com"
 api_key = "xxxx"
 default_project = "MYAPP"        # 任意
-done_statuses = ["完了"]         # 任意(既定は ["完了"])
+done_statuses = ["完了"]         # 任意(既定値)
 ```
 
 ```bash
@@ -23,7 +23,7 @@ BALOMA_DEFAULT_PROJECT="MYAPP"
 
 ### 完了扱いの状態(done_statuses)
 
-`issue list` の既定フィルタ(完了扱いの課題を除く)が参照する状態名のリストです。Backlog のプロジェクト設定「「処理済み」以降を「完了」とみなす」(`useResolvedForChart`)はバーンダウンチャート向けの設定のため自動追従はせず、運用に合わせたい場合は作業フォルダ直下の `.baloma.toml`(コミット可)で上書きします。
+`issue list` の既定フィルタ(完了扱いの課題を除く)が参照する状態名のリストです。Backlog のプロジェクト設定「「処理済み」以降を「完了」とみなす」には自動追従しません([architecture.md](architecture.md) の実測仕様を参照)。運用に合わせたい場合は作業フォルダ直下の `.baloma.toml`(コミット可)で上書きします。
 
 ```toml
 # .baloma.toml
