@@ -196,6 +196,90 @@ impl BalomaError {
         )
     }
 
+    pub fn invalid_request(message: impl Into<String>, hint: Option<String>) -> Self {
+        Self::new("invalid_request", message, hint, 2)
+    }
+
+    pub fn body_file_read_error(path: &std::path::Path, cause: &std::io::Error) -> Self {
+        Self::invalid_request(
+            format!("ファイルを読み込めません: {} ({cause})", path.display()),
+            Some("パスが正しいか、読み取り権限があるかを確認してください".to_string()),
+        )
+    }
+
+    pub fn field_format_error() -> Self {
+        Self::invalid_request(
+            "カスタム属性の書式が不正です",
+            Some(r#"--field "名前=値" の形式で指定してください"#.to_string()),
+        )
+    }
+
+    pub fn custom_field_multiple_values(field_name: &str) -> Self {
+        Self::invalid_request(
+            format!("カスタム属性「{field_name}」は複数の値を持てません"),
+            None,
+        )
+    }
+
+    pub fn custom_field_invalid_numeric(field_name: &str, value: &str) -> Self {
+        Self::invalid_request(
+            format!("カスタム属性「{field_name}」の値が数値ではありません: {value}"),
+            Some("整数または小数(例: 42、42.5)で指定してください".to_string()),
+        )
+    }
+
+    pub fn custom_field_invalid_date(field_name: &str, value: &str) -> Self {
+        Self::invalid_request(
+            format!("カスタム属性「{field_name}」の日付の書式が不正です: {value}"),
+            Some("yyyy-MM-dd 形式で指定してください(例: 2026-09-30)".to_string()),
+        )
+    }
+
+    pub fn custom_field_unsupported_type(field_name: &str, type_id: u64) -> Self {
+        Self::invalid_request(
+            format!("カスタム属性「{field_name}」の型に対応していません (typeId: {type_id})"),
+            Some("この属性の更新は baloma api コマンドを使ってください".to_string()),
+        )
+    }
+
+    pub fn no_changes_specified() -> Self {
+        Self::invalid_request(
+            "変更する属性が指定されていません",
+            Some(
+                "--summary、--status、--field など、更新したい属性を1つ以上指定してください"
+                    .to_string(),
+            ),
+        )
+    }
+
+    pub fn file_empty(path: &std::path::Path) -> Self {
+        Self::invalid_request(
+            format!("空のファイルは添付できません: {}", path.display()),
+            None,
+        )
+    }
+
+    pub fn file_too_large(path: &std::path::Path, size: u64) -> Self {
+        Self::invalid_request(
+            format!(
+                "ファイルサイズが上限(50MiB)を超えています: {} ({} バイト)",
+                path.display(),
+                size
+            ),
+            Some("ファイルを分割するか圧縮してから再実行してください".to_string()),
+        )
+    }
+
+    pub fn attachment_not_registered(expected: usize, actual: usize) -> Self {
+        Self::invalid_request(
+            format!("添付ファイルの登録に失敗しました(送信: {expected} 件、登録: {actual} 件)"),
+            Some(
+                "アップロードから時間が経ちすぎた可能性があります。ファイルを添付し直してください"
+                    .to_string(),
+            ),
+        )
+    }
+
     pub fn from_api_response(status: u16, body: &str) -> Self {
         if let Ok(parsed) = serde_json::from_str::<BacklogErrorResponse>(body)
             && !parsed.errors.is_empty()

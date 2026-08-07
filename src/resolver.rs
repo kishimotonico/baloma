@@ -284,6 +284,16 @@ impl Resolver {
         }
     }
 
+    /// キャッシュの置き場所を指定して作る。テストが開発者の
+    /// `~/.cache/baloma/` を読み書きしないようにするため。
+    #[cfg(test)]
+    fn with_cache_path(client: BacklogClient, path: PathBuf) -> Self {
+        Self {
+            client,
+            cache: Mutex::new(ResolverCache::with_path(path)),
+        }
+    }
+
     pub async fn resolve_project_id(&self, project_key: &str) -> Result<u64, BalomaError> {
         let key = project_key.to_uppercase();
         if let Some(id) = self.cache.lock().unwrap().get_project_id(&key) {
@@ -586,12 +596,17 @@ mod tests {
             .collect()
     }
 
+    /// テスト専用のキャッシュファイルのパス。開発者の `~/.cache/baloma/` を
+    /// 読み書きしないよう、Resolver を作るテストは必ずこれを使う。
+    /// 前回の実行で同じ PID が割り当てられても影響が出ないよう、先に消しておく。
     fn temp_cache_path(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "baloma-resolver-test-{}-{}",
             std::process::id(),
             label
-        ))
+        ));
+        let _ = fs::remove_file(&path);
+        path
     }
 
     #[test]
@@ -759,7 +774,8 @@ mod tests {
         project_refresh_mocks(&server);
 
         let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
-        let resolver = Resolver::new(client);
+        let cache_path = temp_cache_path("issue-type-resolve");
+        let resolver = Resolver::with_cache_path(client, cache_path.clone());
 
         let id = resolver
             .resolve_issue_type_id("PROJ", "タスク")
@@ -796,7 +812,8 @@ mod tests {
         });
 
         let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
-        let resolver = Resolver::new(client);
+        let cache_path = temp_cache_path("priority-resolve");
+        let resolver = Resolver::with_cache_path(client, cache_path.clone());
 
         let id = resolver.resolve_priority_id("中").await.unwrap();
         assert_eq!(id, 3);
@@ -814,7 +831,8 @@ mod tests {
         project_refresh_mocks(&server);
 
         let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
-        let resolver = Resolver::new(client);
+        let cache_path = temp_cache_path("custom-field-resolve");
+        let resolver = Resolver::with_cache_path(client, cache_path.clone());
 
         let field = resolver.resolve_custom_field("PROJ", "環境").await.unwrap();
         assert_eq!(field.id, 10);
