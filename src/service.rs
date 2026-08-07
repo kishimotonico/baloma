@@ -872,8 +872,6 @@ pub fn default_count() -> u32 {
     DEFAULT_COUNT
 }
 
-const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定してください。例: /users";
-
 fn validate_api_path(path: &str) -> Result<(), BalomaError> {
     let trimmed = path.trim();
     if trimmed.is_empty() || trimmed == "/" {
@@ -881,20 +879,6 @@ fn validate_api_path(path: &str) -> Result<(), BalomaError> {
             "API のパスが空です",
             Some("例: baloma api /users".to_string()),
         ));
-    }
-    if path.contains("://") || path.starts_with("//") {
-        return Err(BalomaError::invalid_request(
-            format!("API のパスに URL は指定できません: {path}"),
-            Some(API_PATH_HINT.to_string()),
-        ));
-    }
-    for segment in path.split('/') {
-        if segment == ".." {
-            return Err(BalomaError::invalid_request(
-                format!("API のパスに .. は指定できません: {path}"),
-                Some(API_PATH_HINT.to_string()),
-            ));
-        }
     }
     Ok(())
 }
@@ -2170,21 +2154,6 @@ mod tests {
 
         let err = validate_api_path("/").unwrap_err();
         assert_eq!(err.message, "API のパスが空です");
-    }
-
-    #[test]
-    fn validate_api_path_rejects_url() {
-        let err = validate_api_path("https://evil.example/users").unwrap_err();
-        assert!(err.message.contains("URL は指定できません"));
-
-        let err = validate_api_path("//evil.example/users").unwrap_err();
-        assert!(err.message.contains("URL は指定できません"));
-    }
-
-    #[test]
-    fn validate_api_path_rejects_dot_dot() {
-        let err = validate_api_path("/users/../admin").unwrap_err();
-        assert!(err.message.contains(".. は指定できません"));
     }
 
     #[test]

@@ -15,6 +15,9 @@ const CONNECT_TIMEOUT_SECS: u64 = 10;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_RATE_LIMIT_WAIT_SECS: u64 = 90;
 
+/// api コマンドのパス指定に関するヒント文言。
+pub const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定してください。例: /users";
+
 static REQUEST_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_REQUESTS);
 
 /// クエリ文字列とフォームボディの両方で使う HTTP パラメータ。
@@ -161,6 +164,7 @@ impl BacklogClient {
         } else {
             self.build_url(path, &[])?
         };
+        self.ensure_api_url_within_base(&url, path)?;
 
         let response = self
             .send_with_retry(|| {
@@ -285,6 +289,24 @@ impl BacklogClient {
         Ok(url)
     }
 
+    fn ensure_api_url_within_base(&self, url: &Url, path: &str) -> Result<(), BalomaError> {
+        // build_url は先頭の / をすべて取り除くため、// や絶対 URL は join 後に
+        // 同一オリジン配下へ正規化されて見える。join 前の入力形もここで弾く。
+        if path.contains("://") || path.starts_with("//") {
+            return Err(api_path_outside_error(path));
+        }
+
+        if url.origin() != self.base_url.origin() {
+            return Err(api_path_outside_error(path));
+        }
+
+        if !url_path_is_within_base(url.path(), self.base_url.path()) {
+            return Err(api_path_outside_error(path));
+        }
+
+        Ok(())
+    }
+
     async fn send_with_retry(
         &self,
         build_request: impl Fn() -> Result<reqwest::RequestBuilder, BalomaError>,
@@ -392,6 +414,22 @@ fn seconds_until(reset_timestamp: u64) -> u64 {
     reset_timestamp.saturating_sub(now).max(1)
 }
 
+fn url_path_is_within_base(url_path: &str, base_path: &str) -> bool {
+    let base = base_path.trim_end_matches('/');
+    if base.is_empty() || base == "/" {
+        return true;
+    }
+    let path = url_path.trim_end_matches('/');
+    path == base || path.starts_with(&format!("{base}/"))
+}
+
+fn api_path_outside_error(path: &str) -> BalomaError {
+    BalomaError::invalid_request(
+        format!("API のパスが /api/v2/ の外を指しています: {path}"),
+        Some(API_PATH_HINT.to_string()),
+    )
+}
+
 /// Content-Disposition ヘッダからファイル名を取り出す。取れなければ None。
 /// `content_disposition` の `filename_full()` は `filename` と `filename*` が併存すると
 /// RFC 6266 とは逆に `filename` を優先するが、Backlog は `filename*` のみを返すことを
@@ -424,6 +462,10 @@ mod tests {
 
     fn client_for(server: &MockServer) -> BacklogClient {
         BacklogClient::new(&server.base_url(), "test-api-key").unwrap()
+    }
+
+    fn client_for_base(base_url: &str) -> BacklogClient {
+        BacklogClient::new(base_url, "test-api-key").unwrap()
     }
 
     #[tokio::test]
@@ -777,5 +819,66 @@ mod tests {
             .await
             .unwrap();
         mock.assert();
+    }
+
+    #[tokio::test]
+    async fn request_raw_rejects_path_outside_api_v2() {
+        let client = client_for_base("http://127.0.0.1:1");
+
+        for path in [
+            "/%2e%2e/%2e%2e/evil",
+            "\\..\\..\\evil",
+            "https://evil.example/users",
+            "//evil.example/users",
+        ] {
+            let err = client
+                .request_raw(reqwest::Method::GET, path, &[])
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code, "invalid_request",
+                "path {path:?} returned {}",
+                err.code
+            );
+            assert!(
+                err.message
+                    .contains("API のパスが /api/v2/ の外を指しています")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn request_raw_accepts_percent_encoded_path_within_base() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/files/metadata/%E8%A8%AD%E8%A8%88")
+                .query_param("apiKey", "test-api-key");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body("[]");
+        });
+
+        let client = client_for(&server);
+        let response = client
+            .request_raw(
+                reqwest::Method::GET,
+                "/projects/PROJ/files/metadata/設計",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn request_raw_does_not_reject_valid_path_before_network() {
+        let client = client_for_base("http://127.0.0.1:1");
+        let err = client
+            .request_raw(reqwest::Method::GET, "/users", &[])
+            .await
+            .unwrap_err();
+        assert_ne!(err.code, "invalid_request");
     }
 }
