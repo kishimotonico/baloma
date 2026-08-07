@@ -2,13 +2,14 @@
 
 ## 設定
 
-当面の設定は認証情報と既定プロジェクトだけです。グローバル設定ファイルと環境変数の二つの経路があり、環境変数が優先されます。
+設定は認証情報・既定プロジェクト・完了扱いの状態です。グローバル設定ファイルと環境変数の二つの経路があり、環境変数が優先されます。
 
 ```toml
 # ~/.config/baloma/config.toml
 space_url = "https://example.backlog.com"
 api_key = "xxxx"
-default_project = "MYAPP"  # 任意
+default_project = "MYAPP"        # 任意
+done_statuses = ["完了"]         # 任意(既定は ["完了"])
 ```
 
 ```bash
@@ -19,6 +20,17 @@ BALOMA_DEFAULT_PROJECT="MYAPP"
 ```
 
 このほか `BALOMA_LOG` でログレベルを変更できます(既定は `info`。詳細は [cli-design.md](cli-design.md) のログを参照)。
+
+### 完了扱いの状態(done_statuses)
+
+`issue list` の既定フィルタ(完了扱いの課題を除く)が参照する状態名のリストです。Backlog のプロジェクト設定「「処理済み」以降を「完了」とみなす」は API から取得できないため、運用に合わせたい場合は作業フォルダ直下の `.baloma.toml`(コミット可)で上書きします。
+
+```toml
+# .baloma.toml
+done_statuses = ["処理済み", "完了"]
+```
+
+解決順は「組み込みの既定 `["完了"]` → グローバル設定 → `.baloma.toml`」で、後のものが丸ごと置き換えます。リスト中にプロジェクトに存在しない状態名があっても無視します(グローバル設定を複数プロジェクトで共有できるようにするため)。
 
 ## 権限制御(将来構想)
 

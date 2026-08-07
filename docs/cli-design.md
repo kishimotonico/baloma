@@ -54,8 +54,9 @@ export BALOMA_API_KEY="xxxx"
 ## 課題を読む
 
 ```bash
-# 一覧・検索(単一プロジェクト内)
+# 一覧・検索(単一プロジェクト内)。既定では完了扱いの課題を除く
 baloma issue list --project PROJ
+baloma issue list --project PROJ --include-done  # 完了扱いの課題も含める
 baloma issue list --project PROJ --status 未対応 --assignee @me
 baloma issue list --project PROJ --keyword "ログイン" --json
 baloma issue list --project PROJ --all  # 自動ページングで全件取得
@@ -67,6 +68,8 @@ baloma issue view PROJ-123 --json
 # コメント
 baloma issue comment list PROJ-123
 ```
+
+一覧の既定は「完了扱い以外」です。「未完了の課題」という最頻の問いをオプションなしで表現できるようにするためで、完了扱いとみなす状態は設定 `done_statuses`(既定 `["完了"]`、[config.md](config.md) を参照)で決まります。`--include-done` で全状態を対象にし、`--status` を明示した場合はその指定だけが適用されます(`--include-done` との併用はエラー)。
 
 一覧の既定は20件で、`--count` で1〜100件(API の上限)を指定できます。`--all` は内部でページングを繰り返して全件を取得します(`--count` と排他)。続きがある場合は JSON では `meta.hasMore`、テキストでは stderr の注記で伝え、エージェントが「全件見た」と誤解しないようにします。
 
