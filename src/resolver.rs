@@ -13,13 +13,19 @@ use crate::models::{CustomFieldDefinition, User};
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const CACHE_FILE_NAME: &str = "resolver.json";
+/// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
+/// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
+const CACHE_FORMAT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CachedUser {
     id: u64,
-    user_id: String,
+    /// ログイン ID。Nulab アカウント統合済みスペースでは null になりうる
+    user_id: Option<String>,
     name: String,
+    /// Nulab アカウントの uniqueId。クラシックアカウントでは null
+    unique_id: Option<String>,
 }
 
 impl From<&User> for CachedUser {
@@ -28,7 +34,19 @@ impl From<&User> for CachedUser {
             id: user.id,
             user_id: user.user_id.clone(),
             name: user.name.clone(),
+            unique_id: user.nulab_account.as_ref().map(|a| a.unique_id.clone()),
         }
+    }
+}
+
+impl CachedUser {
+    /// 候補一覧やエラーメッセージでの表示用。ログイン ID → uniqueId の順で使い、
+    /// どちらもなければ数値 ID を出す
+    fn display_id(&self) -> String {
+        self.user_id
+            .clone()
+            .or_else(|| self.unique_id.clone())
+            .unwrap_or_else(|| self.id.to_string())
     }
 }
 
@@ -59,7 +77,6 @@ pub(crate) struct CachedCustomField {
     id: u64,
     type_id: u64,
     name: String,
-    #[serde(default)]
     items: Vec<CachedCustomFieldItem>,
 }
 
@@ -77,22 +94,34 @@ struct ProjectCacheEntry {
     /// API の表示順を保つ。候補一覧のエラーメッセージが毎回同じ順で出るようにするため
     statuses: Vec<CachedStatus>,
     users: Vec<CachedUser>,
-    #[serde(default)]
     issue_types: Vec<CachedIssueType>,
-    #[serde(default)]
     custom_fields: Vec<CachedCustomField>,
     last_updated: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ResolverCacheData {
+    /// フィールド欠落時はパース失敗となり、キャッシュ全体が破棄される
+    version: u32,
     myself_id: Option<u64>,
     myself_last_updated: Option<u64>,
-    #[serde(default)]
     priorities: Vec<CachedPriority>,
     priorities_last_updated: Option<u64>,
     projects: HashMap<String, ProjectCacheEntry>,
+}
+
+impl Default for ResolverCacheData {
+    fn default() -> Self {
+        Self {
+            version: CACHE_FORMAT_VERSION,
+            myself_id: None,
+            myself_last_updated: None,
+            priorities: vec![],
+            priorities_last_updated: None,
+            projects: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -203,7 +232,11 @@ impl ResolverCache {
         entry
             .users
             .iter()
-            .filter(|u| u.name == query || u.user_id == query)
+            .filter(|u| {
+                u.name == query
+                    || u.user_id.as_deref() == Some(query)
+                    || u.unique_id.as_deref() == Some(query)
+            })
             .cloned()
             .collect()
     }
@@ -437,7 +470,7 @@ impl Resolver {
             }
             1 => Ok(matches[0].id),
             _ => {
-                let login_ids: Vec<String> = matches.iter().map(|u| u.user_id.clone()).collect();
+                let login_ids: Vec<String> = matches.iter().map(CachedUser::display_id).collect();
                 Err(BalomaError::resolver_ambiguous(
                     ResolverKind::Assignee,
                     assignee,
@@ -568,7 +601,10 @@ fn load_from_file(path: &Path) -> ResolverCacheData {
     if content.trim().is_empty() {
         return ResolverCacheData::default();
     }
-    serde_json::from_str(&content).unwrap_or_default()
+    match serde_json::from_str::<ResolverCacheData>(&content) {
+        Ok(data) if data.version == CACHE_FORMAT_VERSION => data,
+        _ => ResolverCacheData::default(),
+    }
 }
 
 fn is_expired(last_updated: u64) -> bool {
@@ -654,15 +690,34 @@ mod tests {
         let _ = fs::remove_file(&path);
     }
 
+    /// version が一致しないキャッシュは TTL 内でも全体が破棄される
     #[test]
-    fn user_matches_by_name_or_login_id() {
+    fn cache_with_version_mismatch_is_discarded() {
+        let path = temp_cache_path("version-mismatch");
+        let mut cache = ResolverCache::with_path(path.clone());
+        cache.set_project("PROJ", 1, vec![], vec![], vec![], vec![]);
+        assert_eq!(cache.get_project_id("PROJ"), Some(1));
+
+        let mut data = load_from_file(&path);
+        data.version = CACHE_FORMAT_VERSION + 1;
+        fs::write(&path, serde_json::to_string(&data).unwrap()).unwrap();
+
+        let cache = ResolverCache::with_path(path.clone());
+        assert_eq!(cache.get_project_id("PROJ"), None);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn user_matches_by_name_login_id_or_unique_id() {
         let path = temp_cache_path("user-match");
         let mut cache = ResolverCache::with_path(path.clone());
 
         let users = vec![CachedUser {
             id: 2,
-            user_id: "yamada".to_string(),
+            user_id: Some("yamada".to_string()),
             name: "山田太郎".to_string(),
+            unique_id: Some("taro_yamada".to_string()),
         }];
         cache.set_project("PROJ", 1, vec![], users, vec![], vec![]);
 
@@ -672,6 +727,10 @@ mod tests {
 
         let matches = cache.find_user_matches("PROJ", "yamada");
         assert_eq!(matches.len(), 1);
+
+        let matches = cache.find_user_matches("PROJ", "taro_yamada");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, 2);
 
         assert!(cache.find_user_matches("PROJ", "不明").is_empty());
 
@@ -686,13 +745,15 @@ mod tests {
         let users = vec![
             CachedUser {
                 id: 2,
-                user_id: "yamada".to_string(),
+                user_id: Some("yamada".to_string()),
                 name: "山田".to_string(),
+                unique_id: None,
             },
             CachedUser {
                 id: 3,
-                user_id: "yamada2".to_string(),
+                user_id: Some("yamada2".to_string()),
                 name: "山田".to_string(),
+                unique_id: None,
             },
         ];
         cache.set_project("PROJ", 1, vec![], users, vec![], vec![]);

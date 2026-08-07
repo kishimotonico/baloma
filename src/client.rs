@@ -563,7 +563,7 @@ mod tests {
         let client = client_for(&server);
         let user = client.get_myself().await.unwrap();
         assert_eq!(user.id, 1);
-        assert_eq!(user.user_id, "yamada");
+        assert_eq!(user.user_id.as_deref(), Some("yamada"));
         assert_eq!(user.name, "山田太郎");
         mock.assert();
     }
@@ -641,7 +641,7 @@ mod tests {
 
         let client = client_for(&server);
         let user = client.get_myself().await.unwrap();
-        assert_eq!(user.user_id, "retry");
+        assert_eq!(user.user_id.as_deref(), Some("retry"));
         assert_eq!(call_count.load(Ordering::SeqCst), 2);
         mock.assert_calls(2);
     }

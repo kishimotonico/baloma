@@ -66,8 +66,11 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
 
     match output.format() {
         OutputFormat::Text => {
-            output
-                .write_text_lines(&[format!("認証しました: {} ({})", user.name, user.user_id)])?;
+            output.write_text_lines(&[format!(
+                "認証しました: {} ({})",
+                user.name,
+                user.display_id()
+            )])?;
         }
         OutputFormat::Json => {
             let data = LoginResult {
@@ -179,7 +182,7 @@ fn status_text_lines(loaded: &LoadedConfig, user: &User) -> Vec<String> {
         None => "",
     };
     lines.push(format!("APIキー: 設定済み{source}"));
-    lines.push(format!("ユーザー: {} ({})", user.name, user.user_id));
+    lines.push(format!("ユーザー: {} ({})", user.name, user.display_id()));
 
     match &loaded.config.default_project {
         Some(project) => lines.push(format!("既定プロジェクト: {project}")),
@@ -209,8 +212,11 @@ fn source_label(source: ConfigSource) -> &'static str {
 #[serde(rename_all = "camelCase")]
 struct UserSummary {
     id: u64,
-    user_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_id: Option<String>,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unique_id: Option<String>,
 }
 
 impl From<&User> for UserSummary {
@@ -219,17 +225,14 @@ impl From<&User> for UserSummary {
             id: user.id,
             user_id: user.user_id.clone(),
             name: user.name.clone(),
+            unique_id: user.nulab_account.as_ref().map(|a| a.unique_id.clone()),
         }
     }
 }
 
 impl From<User> for UserSummary {
     fn from(user: User) -> Self {
-        Self {
-            id: user.id,
-            user_id: user.user_id,
-            name: user.name,
-        }
+        Self::from(&user)
     }
 }
 
