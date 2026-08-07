@@ -198,15 +198,19 @@ impl Service {
         space_url: String,
         api_key: ApiKey,
         default_project: Option<String>,
+        done_statuses: Option<Vec<String>>,
     ) -> Result<Self, BalomaError> {
+        let resolved_done_statuses = done_statuses
+            .clone()
+            .unwrap_or_else(config::default_done_statuses);
         let loaded = LoadedConfig {
             config: Config {
                 space_url: Some(space_url),
                 api_key: Some(api_key),
                 default_project,
-                done_statuses: None,
+                done_statuses,
             },
-            done_statuses: config::default_done_statuses(),
+            done_statuses: resolved_done_statuses,
             space_url_source: None,
             api_key_source: None,
             default_project_source: None,
@@ -1111,6 +1115,7 @@ mod tests {
             server.base_url(),
             ApiKey::new("test-key"),
             Some("PROJ".to_string()),
+            None,
         )
         .unwrap()
     }
