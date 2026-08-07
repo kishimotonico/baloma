@@ -1,20 +1,16 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
 
 use directories::ProjectDirs;
 use futures::future::try_join_all;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Serialize;
-use tokio::io::AsyncWriteExt;
-use tokio::sync::Mutex;
 
-use crate::client::{BacklogClient, filename_from_content_disposition, sanitize_download_filename};
 use crate::error::BalomaError;
-use crate::models::{Attachment, ChangeLogEntry, Comment, Issue, issue_url};
-use crate::service::Service;
+use crate::models::{ChangeLogEntry, Comment, Issue, issue_url};
+use crate::service::{AttachmentNaming, Service};
 
 #[derive(Debug, Clone)]
 pub struct ExportInput {
@@ -92,30 +88,51 @@ pub async fn export_issues(
     {
         Ok(results) => results,
         Err(err) => {
-            // 一時ディレクトリは drop で削除される
+            if keys.len() > 1 {
+                return Err(BalomaError::export_fetch_failed(&keys, err));
+            }
             return Err(err);
         }
     };
 
     // 全件成功したときだけ出力先へ置換
+    let all_keys: Vec<String> = export_results.iter().map(|e| e.key.clone()).collect();
+    let mut replaced_keys: Vec<String> = Vec::new();
+
     for exported in &export_results {
         let dest = output_dir.join(&exported.key);
         if dest.exists() {
             tokio::fs::remove_dir_all(&dest).await.map_err(|e| {
-                BalomaError::internal_error(format!(
-                    "既存の出力を削除できません: {} ({e})",
-                    dest.display()
-                ))
+                let pending_keys: Vec<String> = all_keys
+                    .iter()
+                    .filter(|k| !replaced_keys.contains(k))
+                    .cloned()
+                    .collect();
+                BalomaError::export_replace_failed(
+                    format!("既存の出力を削除できません: {} ({e})", dest.display()),
+                    &replaced_keys,
+                    &pending_keys,
+                )
             })?;
         }
         let src = temp_path.join(&exported.key);
-        tokio::fs::rename(&src, &dest).await.map_err(|e| {
-            BalomaError::internal_error(format!(
-                "出力の配置に失敗しました: {} → {} ({e})",
-                src.display(),
-                dest.display()
-            ))
-        })?;
+        if let Err(e) = tokio::fs::rename(&src, &dest).await {
+            let pending_keys: Vec<String> = all_keys
+                .iter()
+                .filter(|k| !replaced_keys.contains(k))
+                .cloned()
+                .collect();
+            return Err(BalomaError::export_replace_failed(
+                format!(
+                    "出力の配置に失敗しました: {} → {} ({e})",
+                    src.display(),
+                    dest.display()
+                ),
+                &replaced_keys,
+                &pending_keys,
+            ));
+        }
+        replaced_keys.push(exported.key.clone());
     }
 
     let count = export_results.len();
@@ -166,51 +183,26 @@ async fn export_one_issue(
     let mut files = vec!["issue.md".to_string()];
 
     if !no_attachments {
-        let attachments = service
-            .client()
-            .get_issue_attachments(issue_key)
-            .await
-            .map_err(|err| service.with_issue_context(err, issue_key))?;
+        let attachments = service.fetch_issue_attachments(issue_key).await?;
 
         // 添付が無いときに空の attachments/ を残さない
         if !attachments.is_empty() {
-            tokio::fs::create_dir_all(&attachments_dir)
-                .await
-                .map_err(|e| {
-                    BalomaError::internal_error(format!(
-                        "ディレクトリを作成できません: {} ({e})",
-                        attachments_dir.display()
-                    ))
-                })?;
-        }
-
-        let claimed = Arc::new(Mutex::new(HashSet::<String>::new()));
-        let client = service.client().clone();
-
-        let downloaded = try_join_all(attachments.iter().map(|attachment| {
-            let issue_key = issue_key.to_string();
-            let attachments_dir = attachments_dir.clone();
-            let client = client.clone();
-            let claimed = claimed.clone();
-            let attachment = attachment.clone();
-            async move {
-                download_export_attachment(
-                    &client,
-                    &issue_key,
+            let downloaded = service
+                .download_issue_attachments(
+                    issue_key,
                     &attachments_dir,
-                    attachment,
-                    claimed,
+                    &attachments,
+                    AttachmentNaming::PrefixedWithId,
                 )
-                .await
-            }
-        }))
-        .await?;
+                .await?;
 
-        for (rel_path, id) in downloaded {
-            id_to_rel_path.insert(id, rel_path.clone());
-            files.push(rel_path);
+            for file in downloaded {
+                let rel_path = format!("attachments/{}", file.name);
+                id_to_rel_path.insert(file.id, rel_path.clone());
+                files.push(rel_path);
+            }
+            files.sort();
         }
-        files.sort();
     }
 
     let issue_md = render_issue_md(
@@ -238,61 +230,6 @@ async fn export_one_issue(
         dir: issue_dir,
         files,
     })
-}
-
-async fn download_export_attachment(
-    client: &BacklogClient,
-    issue_key: &str,
-    attachments_dir: &Path,
-    attachment: Attachment,
-    claimed: Arc<Mutex<HashSet<String>>>,
-) -> Result<(String, u64), BalomaError> {
-    let response = client
-        .download_issue_attachment(issue_key, attachment.id)
-        .await?;
-
-    let content_disposition = response
-        .headers()
-        .get("content-disposition")
-        .and_then(|v| v.to_str().ok());
-
-    let raw_filename = content_disposition
-        .and_then(filename_from_content_disposition)
-        .unwrap_or_else(|| attachment.name.clone());
-    let sanitized = sanitize_download_filename(&raw_filename, attachment.id);
-    let filename = format!("{}_{}", attachment.id, sanitized);
-    let rel_path = format!("attachments/{filename}");
-    let path = attachments_dir.join(&filename);
-
-    {
-        let mut names = claimed.lock().await;
-        if !names.insert(filename.clone()) {
-            return Err(BalomaError::internal_error(format!(
-                "添付ファイル名が重複しました: {filename}"
-            )));
-        }
-    }
-
-    let mut file = tokio::fs::File::create(&path).await.map_err(|e| {
-        BalomaError::internal_error(format!(
-            "ファイルを作成できません: {} ({e})",
-            path.display()
-        ))
-    })?;
-
-    let mut response = response;
-    while let Some(chunk) = response.chunk().await.map_err(|e| {
-        BalomaError::network_error(format!("添付ファイルのダウンロードに失敗しました: {e}"))
-    })? {
-        file.write_all(&chunk).await.map_err(|e| {
-            BalomaError::internal_error(format!(
-                "ファイルへの書き込みに失敗しました: {} ({e})",
-                path.display()
-            ))
-        })?;
-    }
-
-    Ok((rel_path, attachment.id))
 }
 
 #[derive(Serialize)]

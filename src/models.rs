@@ -71,6 +71,33 @@ pub struct Attachment {
     pub created: Option<String>,
 }
 
+/// 添付アップロード API が返す一時 ID。課題に紐付く前のもので、
+/// 課題添付一覧の `Attachment.id` とは別物(紐付け後に消費される)。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadedAttachment {
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomFieldDefinition {
+    pub id: u64,
+    pub type_id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub items: Vec<CustomFieldItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomFieldItem {
+    pub id: u64,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomField {
@@ -227,6 +254,47 @@ pub struct CommentItem {
 
 pub fn issue_url(space_url: &str, issue_key: &str) -> String {
     format!("{}/view/{}", space_url.trim_end_matches('/'), issue_key)
+}
+
+pub fn comment_url(space_url: &str, issue_key: &str, comment_id: u64) -> String {
+    format!(
+        "{}/view/{}#comment-{}",
+        space_url.trim_end_matches('/'),
+        issue_key,
+        comment_id
+    )
+}
+
+/// コメント追加の JSON 出力
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentAddedItem {
+    pub id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    pub created_user: User,
+    pub created: String,
+    pub updated: String,
+    pub permalink: String,
+}
+
+/// 課題への添付追加の JSON 出力
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachedFileItem {
+    pub id: u64,
+    pub name: String,
+}
+
+pub fn comment_added_item(comment: &Comment, space_url: &str, issue_key: &str) -> CommentAddedItem {
+    CommentAddedItem {
+        id: comment.id,
+        content: comment.content.clone(),
+        created_user: comment.created_user.clone(),
+        created: comment.created.clone(),
+        updated: comment.updated.clone(),
+        permalink: comment_url(space_url, issue_key, comment.id),
+    }
 }
 
 pub fn issue_list_item(issue: &Issue, space_url: &str) -> IssueListItem {

@@ -50,7 +50,7 @@ pub enum Command {
     /// 認証の設定と確認
     Auth(auth::AuthArgs),
     /// 課題の読み書き
-    Issue(issue::IssueArgs),
+    Issue(Box<issue::IssueArgs>),
 }
 
 impl Cli {
@@ -63,7 +63,7 @@ pub async fn run(cli: Cli) -> Result<i32, crate::error::BalomaError> {
     let format = cli.output_format();
     match cli.command {
         Command::Auth(args) => auth::run(args, format).await,
-        Command::Issue(args) => issue::run(args, format).await,
+        Command::Issue(args) => issue::run(*args, format).await,
     }
 }
 

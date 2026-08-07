@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,16 +7,18 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::client::{
-    BacklogClient, QueryParam, filename_from_content_disposition, sanitize_download_filename,
+    BacklogClient, Param, filename_from_content_disposition, sanitize_download_filename,
 };
 use crate::config::{self, Config, LoadedConfig};
 use crate::error::BalomaError;
-use crate::models::{Attachment, Comment, Issue, User};
-use crate::resolver::Resolver;
+use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
+use crate::resolver::{Resolver, custom_field_item_id};
 
 const PAGE_SIZE: u32 = 100;
 const MAX_COUNT: u32 = 100;
 const DEFAULT_COUNT: u32 = 20;
+const MAX_ATTACHMENT_SIZE: u64 = 52_428_800;
+const DEFAULT_PRIORITY: &str = "中";
 
 const ISSUE_NOT_FOUND_HINT: &str =
     "課題キーを確認するか、baloma issue list で一覧を確認してください";
@@ -105,6 +107,68 @@ pub struct AttachmentDownloadResult {
     pub count: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct IssueCreateInput {
+    pub project: Option<String>,
+    pub issue_type: String,
+    pub summary: String,
+    pub description: Option<String>,
+    pub priority: Option<String>,
+    pub assignee: Option<String>,
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IssueUpdateInput {
+    pub issue_key: String,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub issue_type: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub assignee: Option<String>,
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommentAddInput {
+    pub issue_key: String,
+    pub content: String,
+    pub attachment_paths: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommentAddResult {
+    pub comment: Comment,
+    pub issue_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachAddInput {
+    pub issue_key: String,
+    pub file_paths: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachedFile {
+    pub id: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachAddResult {
+    pub files: Vec<AttachedFile>,
+}
+
+/// 保存ファイル名の付け方。呼び出し側の用途で切り替える。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentNaming {
+    /// 元のファイル名そのまま(attach download 用)
+    Plain,
+    /// `<添付ID>_<元の名前>`(export 用。同名衝突を防ぐ)
+    PrefixedWithId,
+}
+
 impl Service {
     pub fn from_config() -> Result<Self, BalomaError> {
         let loaded = config::load()?;
@@ -175,15 +239,14 @@ impl Service {
         let project_key = self.resolve_project_key(input.project)?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
-        let mut params: Vec<QueryParam> =
-            vec![QueryParam::new("projectId[]", project_id.to_string())];
+        let mut params: Vec<Param> = vec![Param::new("projectId[]", project_id.to_string())];
 
         for status_name in &input.statuses {
             let status_id = self
                 .resolver
                 .resolve_status_id(&project_key, status_name)
                 .await?;
-            params.push(QueryParam::new("statusId[]", status_id.to_string()));
+            params.push(Param::new("statusId[]", status_id.to_string()));
         }
 
         for assignee in &input.assignees {
@@ -191,11 +254,11 @@ impl Service {
                 .resolver
                 .resolve_assignee_id(&project_key, assignee)
                 .await?;
-            params.push(QueryParam::new("assigneeId[]", assignee_id.to_string()));
+            params.push(Param::new("assigneeId[]", assignee_id.to_string()));
         }
 
         if let Some(keyword) = &input.keyword {
-            params.push(QueryParam::new("keyword", keyword.clone()));
+            params.push(Param::new("keyword", keyword.clone()));
         }
 
         let count = clamp_count(input.count);
@@ -211,8 +274,8 @@ impl Service {
         }
 
         let request_count = count + 1;
-        params.push(QueryParam::new("count", request_count.to_string()));
-        params.push(QueryParam::new("offset", "0"));
+        params.push(Param::new("count", request_count.to_string()));
+        params.push(Param::new("offset", "0"));
 
         let fetched = self.client.get_issues(&params).await?;
         let has_more = fetched.len() > count as usize;
@@ -226,17 +289,14 @@ impl Service {
         })
     }
 
-    async fn fetch_all_issues(
-        &self,
-        base_params: &[QueryParam],
-    ) -> Result<Vec<Issue>, BalomaError> {
+    async fn fetch_all_issues(&self, base_params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
         let mut all = Vec::new();
         let mut offset = 0u32;
 
         loop {
             let mut params = base_params.to_vec();
-            params.push(QueryParam::new("count", PAGE_SIZE.to_string()));
-            params.push(QueryParam::new("offset", offset.to_string()));
+            params.push(Param::new("count", PAGE_SIZE.to_string()));
+            params.push(Param::new("offset", offset.to_string()));
 
             let batch = self.client.get_issues(&params).await?;
             let batch_len = batch.len();
@@ -258,14 +318,6 @@ impl Service {
             .map_err(|err| with_issue_context(err, issue_key))
     }
 
-    pub fn client(&self) -> &BacklogClient {
-        &self.client
-    }
-
-    pub(crate) fn with_issue_context(&self, err: BalomaError, issue_key: &str) -> BalomaError {
-        with_issue_context(err, issue_key)
-    }
-
     pub async fn list_comments(
         &self,
         input: CommentListInput,
@@ -285,8 +337,8 @@ impl Service {
 
         let request_count = count + 1;
         let params = vec![
-            QueryParam::new("order", "asc"),
-            QueryParam::new("count", request_count.to_string()),
+            Param::new("order", "asc"),
+            Param::new("count", request_count.to_string()),
         ];
 
         let fetched = self
@@ -311,11 +363,11 @@ impl Service {
 
         loop {
             let mut params = vec![
-                QueryParam::new("order", "asc"),
-                QueryParam::new("count", PAGE_SIZE.to_string()),
+                Param::new("order", "asc"),
+                Param::new("count", PAGE_SIZE.to_string()),
             ];
             if let Some(id) = min_id {
-                params.push(QueryParam::new("minId", id.to_string()));
+                params.push(Param::new("minId", id.to_string()));
             }
 
             let batch = self
@@ -354,14 +406,62 @@ impl Service {
         &self,
         input: AttachmentListInput,
     ) -> Result<AttachmentListResult, BalomaError> {
-        let issue_key = input.issue_key.clone();
-        let attachments = self
-            .client
-            .get_issue_attachments(&issue_key)
-            .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+        let attachments = self.fetch_issue_attachments(&input.issue_key).await?;
         let count = attachments.len();
         Ok(AttachmentListResult { attachments, count })
+    }
+
+    pub(crate) async fn fetch_issue_attachments(
+        &self,
+        issue_key: &str,
+    ) -> Result<Vec<Attachment>, BalomaError> {
+        self.client
+            .get_issue_attachments(issue_key)
+            .await
+            .map_err(|err| with_issue_context(err, issue_key))
+    }
+
+    pub(crate) async fn download_issue_attachments(
+        &self,
+        issue_key: &str,
+        output_dir: &Path,
+        attachments: &[Attachment],
+        naming: AttachmentNaming,
+    ) -> Result<Vec<DownloadedAttachment>, BalomaError> {
+        if attachments.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        tokio::fs::create_dir_all(output_dir).await.map_err(|e| {
+            BalomaError::internal_error(format!(
+                "保存先ディレクトリを作成できません: {} ({e})",
+                output_dir.display()
+            ))
+        })?;
+
+        let claimed = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let output_dir = output_dir.to_path_buf();
+        let client = self.client.clone();
+        let issue_key = issue_key.to_string();
+
+        try_join_all(attachments.iter().cloned().map(|attachment| {
+            let issue_key = issue_key.clone();
+            let output_dir = output_dir.clone();
+            let client = client.clone();
+            let claimed = claimed.clone();
+            async move {
+                download_attachment(
+                    &client,
+                    &issue_key,
+                    &output_dir,
+                    attachment,
+                    naming,
+                    claimed,
+                )
+                .await
+            }
+        }))
+        .await
     }
 
     pub async fn download_attachments(
@@ -369,11 +469,7 @@ impl Service {
         input: AttachmentDownloadInput,
     ) -> Result<AttachmentDownloadResult, BalomaError> {
         let issue_key = input.issue_key.clone();
-        let all_attachments = self
-            .client
-            .get_issue_attachments(&issue_key)
-            .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+        let all_attachments = self.fetch_issue_attachments(&issue_key).await?;
 
         let selected = select_attachments(&all_attachments, &input)?;
         if selected.is_empty() {
@@ -383,32 +479,221 @@ impl Service {
             });
         }
 
-        tokio::fs::create_dir_all(&input.output_dir)
-            .await
-            .map_err(|e| {
-                BalomaError::internal_error(format!(
-                    "保存先ディレクトリを作成できません: {} ({e})",
-                    input.output_dir.display()
-                ))
-            })?;
-
-        let claimed = Arc::new(Mutex::new(HashSet::<String>::new()));
-        let output_dir = input.output_dir.clone();
-        let client = self.client.clone();
-
-        let files = try_join_all(selected.into_iter().map(|attachment| {
-            let issue_key = issue_key.clone();
-            let output_dir = output_dir.clone();
-            let client = client.clone();
-            let claimed = claimed.clone();
-            async move {
-                download_one_attachment(&client, &issue_key, &output_dir, attachment, claimed).await
-            }
-        }))
-        .await?;
+        let files = self
+            .download_issue_attachments(
+                &issue_key,
+                &input.output_dir,
+                &selected,
+                AttachmentNaming::Plain,
+            )
+            .await?;
 
         let count = files.len();
         Ok(AttachmentDownloadResult { files, count })
+    }
+
+    pub async fn create_issue(&self, input: IssueCreateInput) -> Result<Issue, BalomaError> {
+        let project_key = self.resolve_project_key(input.project)?;
+        let project_id = self.resolver.resolve_project_id(&project_key).await?;
+
+        let issue_type_id = self
+            .resolver
+            .resolve_issue_type_id(&project_key, &input.issue_type)
+            .await?;
+
+        let priority_name = input.priority.as_deref().unwrap_or(DEFAULT_PRIORITY);
+        let priority_id = self.resolver.resolve_priority_id(priority_name).await?;
+
+        let mut params = vec![
+            Param::new("projectId", project_id.to_string()),
+            Param::new("summary", input.summary),
+            Param::new("issueTypeId", issue_type_id.to_string()),
+            Param::new("priorityId", priority_id.to_string()),
+        ];
+
+        if let Some(description) = input.description {
+            params.push(Param::new("description", description));
+        }
+
+        if let Some(assignee) = &input.assignee {
+            let assignee_id = self
+                .resolver
+                .resolve_assignee_id(&project_key, assignee)
+                .await?;
+            params.push(Param::new("assigneeId", assignee_id.to_string()));
+        }
+
+        params.extend(
+            self.resolve_custom_field_params(&project_key, &input.fields)
+                .await?,
+        );
+
+        // 作成時の not_found はプロジェクトや種別に対するものなので、
+        // 課題キー向けのメッセージ(with_issue_context)には差し替えない
+        self.client.create_issue(&params).await
+    }
+
+    pub async fn update_issue(&self, input: IssueUpdateInput) -> Result<Issue, BalomaError> {
+        let issue_key = input.issue_key.clone();
+        let project_key = project_key_from_issue_key(&issue_key)?;
+
+        let mut params = Vec::new();
+
+        if let Some(summary) = input.summary {
+            params.push(Param::new("summary", summary));
+        }
+
+        if let Some(description) = input.description {
+            params.push(Param::new("description", description));
+        }
+
+        if let Some(issue_type) = &input.issue_type {
+            let issue_type_id = self
+                .resolver
+                .resolve_issue_type_id(&project_key, issue_type)
+                .await?;
+            params.push(Param::new("issueTypeId", issue_type_id.to_string()));
+        }
+
+        if let Some(status) = &input.status {
+            let status_id = self
+                .resolver
+                .resolve_status_id(&project_key, status)
+                .await?;
+            params.push(Param::new("statusId", status_id.to_string()));
+        }
+
+        if let Some(priority) = &input.priority {
+            let priority_id = self.resolver.resolve_priority_id(priority).await?;
+            params.push(Param::new("priorityId", priority_id.to_string()));
+        }
+
+        if let Some(assignee) = &input.assignee {
+            let assignee_id = self
+                .resolver
+                .resolve_assignee_id(&project_key, assignee)
+                .await?;
+            params.push(Param::new("assigneeId", assignee_id.to_string()));
+        }
+
+        params.extend(
+            self.resolve_custom_field_params(&project_key, &input.fields)
+                .await?,
+        );
+
+        if params.is_empty() {
+            return Err(BalomaError::no_changes_specified());
+        }
+
+        self.client
+            .update_issue(&issue_key, &params)
+            .await
+            .map_err(|err| with_issue_context(err, &issue_key))
+    }
+
+    pub async fn add_comment(
+        &self,
+        input: CommentAddInput,
+    ) -> Result<CommentAddResult, BalomaError> {
+        let issue_key = input.issue_key.clone();
+        validate_attachment_files(&input.attachment_paths).await?;
+
+        let uploaded = self.upload_files(&input.attachment_paths).await?;
+
+        let mut params = vec![Param::new("content", input.content)];
+        for attachment in &uploaded {
+            params.push(Param::new("attachmentId[]", attachment.id.to_string()));
+        }
+
+        let comment = self
+            .client
+            .add_comment(&issue_key, &params)
+            .await
+            .map_err(|err| with_issue_context(err, &issue_key))?;
+
+        let registered = count_attachment_change_logs(&comment);
+        if registered != uploaded.len() {
+            return Err(BalomaError::attachment_not_registered(
+                uploaded.len(),
+                registered,
+            ));
+        }
+
+        Ok(CommentAddResult { comment, issue_key })
+    }
+
+    pub async fn add_attachments(
+        &self,
+        input: AttachAddInput,
+    ) -> Result<AttachAddResult, BalomaError> {
+        let issue_key = input.issue_key.clone();
+        validate_attachment_files(&input.file_paths).await?;
+
+        let existing = self.fetch_issue_attachments(&issue_key).await?;
+        let before_ids: HashSet<u64> = existing.iter().map(|a| a.id).collect();
+
+        let uploaded = self.upload_files(&input.file_paths).await?;
+
+        let mut params = Vec::new();
+        for attachment in &uploaded {
+            params.push(Param::new("attachmentId[]", attachment.id.to_string()));
+        }
+
+        let updated = self
+            .client
+            .update_issue(&issue_key, &params)
+            .await
+            .map_err(|err| with_issue_context(err, &issue_key))?;
+
+        let appeared: Vec<Attachment> = updated
+            .attachments
+            .into_iter()
+            .filter(|a| !before_ids.contains(&a.id))
+            .collect();
+
+        let files = match_uploaded_attachments(&uploaded, appeared)?;
+
+        Ok(AttachAddResult { files })
+    }
+
+    async fn resolve_custom_field_params(
+        &self,
+        project_key: &str,
+        fields: &[String],
+    ) -> Result<Vec<Param>, BalomaError> {
+        let grouped = group_custom_fields(fields)?;
+        let mut params = Vec::new();
+
+        for (name, values) in grouped {
+            let definition = self
+                .resolver
+                .resolve_custom_field(project_key, &name)
+                .await?;
+            if !custom_field_allows_multiple(definition.type_id) && values.len() > 1 {
+                return Err(BalomaError::custom_field_multiple_values(&name));
+            }
+
+            for value in values {
+                let key = format!("customField_{}", definition.id);
+                let resolved = resolve_custom_field_value(&definition, &name, &value)?;
+                params.push(Param::new(key, resolved));
+            }
+        }
+
+        Ok(params)
+    }
+
+    async fn upload_files(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<Vec<UploadedAttachment>, BalomaError> {
+        let mut uploaded = Vec::with_capacity(paths.len());
+        for path in paths {
+            let (file_name, bytes) = read_file_to_upload(path).await?;
+            let attachment = self.client.upload_attachment(&file_name, bytes).await?;
+            uploaded.push(attachment);
+        }
+        Ok(uploaded)
     }
 }
 
@@ -460,11 +745,12 @@ pub(crate) fn select_attachments(
     Ok(selected)
 }
 
-async fn download_one_attachment(
+async fn download_attachment(
     client: &BacklogClient,
     issue_key: &str,
     output_dir: &Path,
     attachment: Attachment,
+    naming: AttachmentNaming,
     claimed: Arc<Mutex<HashSet<String>>>,
 ) -> Result<DownloadedAttachment, BalomaError> {
     let response = client
@@ -479,13 +765,27 @@ async fn download_one_attachment(
     let raw_filename = content_disposition
         .and_then(filename_from_content_disposition)
         .unwrap_or_else(|| attachment.name.clone());
-    let filename = sanitize_download_filename(&raw_filename, attachment.id);
+    let sanitized = sanitize_download_filename(&raw_filename, attachment.id);
+    let filename = match naming {
+        AttachmentNaming::Plain => sanitized,
+        AttachmentNaming::PrefixedWithId => format!("{}_{}", attachment.id, sanitized),
+    };
     let path = output_dir.join(&filename);
 
     {
         let mut names = claimed.lock().await;
-        if path.exists() || !names.insert(filename.clone()) {
-            return Err(BalomaError::file_already_exists(&path));
+        // 並行ダウンロードで同じ名前になると、あとから書いたほうが前を静かに潰す
+        let taken_in_batch = !names.insert(filename.clone());
+        // attach download は保存先の既存ファイルも上書きしない
+        let overwrites_existing = naming == AttachmentNaming::Plain && path.exists();
+        if taken_in_batch || overwrites_existing {
+            return Err(match naming {
+                AttachmentNaming::Plain => BalomaError::file_already_exists(&path),
+                // export は <添付ID>_<名前> なので本来は起こらず、起きたら baloma 側の不整合
+                AttachmentNaming::PrefixedWithId => {
+                    BalomaError::internal_error(format!("添付ファイル名が重複しました: {filename}"))
+                }
+            });
         }
     }
 
@@ -510,6 +810,15 @@ async fn download_one_attachment(
         })?;
     }
 
+    // tokio::fs::File は内部にバッファを持ち、drop では書き込みの完了を待たない。
+    // flush しないと中身が欠けたファイルが成功として残る
+    file.flush().await.map_err(|e| {
+        BalomaError::internal_error(format!(
+            "ファイルへの書き込みを完了できませんでした: {} ({e})",
+            path.display()
+        ))
+    })?;
+
     Ok(DownloadedAttachment {
         id: attachment.id,
         name: filename,
@@ -520,6 +829,178 @@ async fn download_one_attachment(
 
 pub fn default_count() -> u32 {
     DEFAULT_COUNT
+}
+
+fn project_key_from_issue_key(issue_key: &str) -> Result<String, BalomaError> {
+    let (project, number) = issue_key.rsplit_once('-').ok_or_else(|| {
+        BalomaError::invalid_request(
+            format!("課題キーの書式が不正です: {issue_key}"),
+            Some("PROJ-123 のような形式で指定してください".to_string()),
+        )
+    })?;
+    if number.parse::<u64>().is_err() {
+        return Err(BalomaError::invalid_request(
+            format!("課題キーの書式が不正です: {issue_key}"),
+            Some("PROJ-123 のような形式で指定してください".to_string()),
+        ));
+    }
+    Ok(project.to_uppercase())
+}
+
+/// 送ったファイルを、課題に増えた添付と名前・サイズで1対1に対応付ける。
+///
+/// 増えた件数を数えるだけだと、添付一覧を取ってから更新するまでの間に
+/// 別の利用者が添付したものを自分の登録結果と取り違える。全部登録できたのに
+/// 件数超過で失敗したり、逆に登録漏れが同時追加分で埋まって見逃されたりする。
+/// アップロード API は元のファイル名とサイズをそのまま返すので、これで絞れる。
+fn match_uploaded_attachments(
+    uploaded: &[UploadedAttachment],
+    mut appeared: Vec<Attachment>,
+) -> Result<Vec<AttachedFile>, BalomaError> {
+    let mut matched = Vec::with_capacity(uploaded.len());
+
+    for file in uploaded {
+        // 同名同サイズを複数送ることもあるので、対応付けた分は候補から取り除く
+        let found = appeared
+            .iter()
+            .position(|a| a.name == file.name && a.size == file.size);
+        if let Some(index) = found {
+            let attachment = appeared.remove(index);
+            matched.push(AttachedFile {
+                id: attachment.id,
+                name: attachment.name,
+            });
+        }
+    }
+
+    if matched.len() != uploaded.len() {
+        return Err(BalomaError::attachment_not_registered(
+            uploaded.len(),
+            matched.len(),
+        ));
+    }
+
+    Ok(matched)
+}
+
+fn count_attachment_change_logs(comment: &Comment) -> usize {
+    comment
+        .change_log
+        .as_ref()
+        .map(|logs| logs.iter().filter(|e| e.field == "attachment").count())
+        .unwrap_or(0)
+}
+
+/// `--field` の繰り返し指定を属性名ごとにまとめる。出現順を保つ。
+fn group_custom_fields(fields: &[String]) -> Result<Vec<(String, Vec<String>)>, BalomaError> {
+    let mut order = Vec::new();
+    let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
+
+    for field in fields {
+        let (name, value) = field
+            .split_once('=')
+            .ok_or_else(BalomaError::field_format_error)?;
+        if !grouped.contains_key(name) {
+            order.push(name.to_string());
+            grouped.insert(name.to_string(), vec![value.to_string()]);
+        } else {
+            grouped.get_mut(name).unwrap().push(value.to_string());
+        }
+    }
+
+    Ok(order
+        .into_iter()
+        .map(|name| {
+            let values = grouped.remove(&name).unwrap();
+            (name, values)
+        })
+        .collect())
+}
+
+fn custom_field_allows_multiple(type_id: u64) -> bool {
+    matches!(type_id, 6 | 7)
+}
+
+fn resolve_custom_field_value(
+    field: &CustomFieldDefinition,
+    field_name: &str,
+    value: &str,
+) -> Result<String, BalomaError> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+
+    match field.type_id {
+        1 | 2 => Ok(value.to_string()),
+        3 => {
+            if !is_valid_numeric(value) {
+                return Err(BalomaError::custom_field_invalid_numeric(field_name, value));
+            }
+            Ok(value.to_string())
+        }
+        4 => {
+            if !is_valid_date(value) {
+                return Err(BalomaError::custom_field_invalid_date(field_name, value));
+            }
+            Ok(value.to_string())
+        }
+        5..=8 => {
+            let item_id = custom_field_item_id(field, value)?;
+            Ok(item_id.to_string())
+        }
+        // Backlog が型を増やした場合。値の書式が分からないまま送ると
+        // 読めない英語のエラーになるので、ここで止めて api コマンドに逃がす
+        unknown => Err(BalomaError::custom_field_unsupported_type(
+            field_name, unknown,
+        )),
+    }
+}
+
+fn is_valid_numeric(value: &str) -> bool {
+    !value.is_empty() && value.parse::<f64>().is_ok()
+}
+
+/// API は yyyy-MM-dd の桁数どおりを要求する。strptime は `2026-9-30` のような
+/// ゼロ埋めなしも通すため、長さで先に弾く。
+fn is_valid_date(value: &str) -> bool {
+    value.len() == 10 && jiff::civil::Date::strptime("%Y-%m-%d", value).is_ok()
+}
+
+/// 送るファイルを1件も転送しないうちに検査する。1件目を送ったあとに
+/// 2件目が上限超過で弾かれると、宙に浮いた添付が1時間残るため。
+async fn validate_attachment_files(paths: &[PathBuf]) -> Result<(), BalomaError> {
+    for path in paths {
+        validate_attachment_file(path).await?;
+    }
+    Ok(())
+}
+
+async fn validate_attachment_file(path: &Path) -> Result<(), BalomaError> {
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .map_err(|e| BalomaError::body_file_read_error(path, &e))?;
+    let size = metadata.len();
+    if size == 0 {
+        return Err(BalomaError::file_empty(path));
+    }
+    if size > MAX_ATTACHMENT_SIZE {
+        return Err(BalomaError::file_too_large(path, size));
+    }
+    Ok(())
+}
+
+async fn read_file_to_upload(path: &Path) -> Result<(String, Vec<u8>), BalomaError> {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            BalomaError::invalid_request(format!("ファイル名が不正です: {}", path.display()), None)
+        })?
+        .to_string();
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|e| BalomaError::body_file_read_error(path, &e))?;
+    Ok((file_name, bytes))
 }
 
 #[cfg(test)]
@@ -584,6 +1065,20 @@ mod tests {
             then.status(200).json_body(json!([
                 {"id": 2, "userId": "yamada", "name": "山田太郎"},
             ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/issueTypes")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 1, "name": "タスク"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/customFields")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
         });
     }
 
@@ -1110,5 +1605,472 @@ mod tests {
         let err = select_attachments(&all, &input).unwrap_err();
         assert_eq!(err.code, "not_found");
         assert!(err.message.contains("複数一致"));
+    }
+
+    fn write_project_mocks(server: &MockServer) {
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/statuses")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 1, "projectId": 1, "name": "未対応"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/users")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 2, "userId": "yamada", "name": "山田太郎"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/issueTypes")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 1, "name": "タスク"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/customFields")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {
+                    "id": 10,
+                    "typeId": 5,
+                    "name": "環境",
+                    "items": [
+                        {"id": 1, "name": "本番"},
+                        {"id": 2, "name": "ステージング"},
+                    ]
+                },
+                {
+                    "id": 11,
+                    "typeId": 6,
+                    "name": "影響範囲",
+                    "items": [
+                        {"id": 1, "name": "全体"},
+                        {"id": 2, "name": "一部"},
+                    ]
+                },
+                {
+                    "id": 12,
+                    "typeId": 1,
+                    "name": "メモ",
+                    "items": [],
+                },
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/priorities")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 2, "name": "高"},
+                {"id": 3, "name": "中"},
+                {"id": 4, "name": "低"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/users/myself")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!({
+                "id": 2, "userId": "yamada", "name": "山田太郎"
+            }));
+        });
+    }
+
+    fn created_issue_json() -> serde_json::Value {
+        json!({
+            "id": 99,
+            "projectId": 1,
+            "issueKey": "PROJ-99",
+            "summary": "新機能",
+            "description": "本文",
+            "issueType": { "id": 1, "name": "タスク" },
+            "status": { "id": 1, "projectId": 1, "name": "未対応" },
+            "priority": { "id": 3, "name": "中" },
+            "assignee": { "id": 2, "userId": "yamada", "name": "山田太郎" },
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "created": "2026-07-23T06:10:15Z",
+            "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "updated": "2026-07-30T08:09:49Z",
+        })
+    }
+
+    #[tokio::test]
+    async fn create_issue_defaults_priority_to_medium() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .form_urlencoded_tuple("projectId", "1")
+                .form_urlencoded_tuple("summary", "新機能")
+                .form_urlencoded_tuple("issueTypeId", "1")
+                .form_urlencoded_tuple("priorityId", "3");
+            then.status(200)
+                .header("content-type", "application/json")
+                .json_body(created_issue_json());
+        });
+
+        let issue = service
+            .create_issue(IssueCreateInput {
+                project: Some("PROJ".to_string()),
+                issue_type: "タスク".to_string(),
+                summary: "新機能".to_string(),
+                description: None,
+                priority: None,
+                assignee: None,
+                fields: vec![],
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(issue.issue_key, "PROJ-99");
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_resolves_type_priority_and_assignee() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("issueTypeId", "1")
+                .form_urlencoded_tuple("priorityId", "2")
+                .form_urlencoded_tuple("assigneeId", "2");
+            then.status(200)
+                .header("content-type", "application/json")
+                .json_body(created_issue_json());
+        });
+
+        service
+            .create_issue(IssueCreateInput {
+                project: Some("PROJ".to_string()),
+                issue_type: "タスク".to_string(),
+                summary: "新機能".to_string(),
+                description: None,
+                priority: Some("高".to_string()),
+                assignee: Some("@me".to_string()),
+                fields: vec![],
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_sends_custom_fields_by_type() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("projectId", "1")
+                .form_urlencoded_tuple("summary", "新機能")
+                .form_urlencoded_tuple("issueTypeId", "1")
+                .form_urlencoded_tuple("priorityId", "3")
+                .form_urlencoded_tuple("customField_10", "1")
+                .form_urlencoded_tuple("customField_11", "1")
+                .form_urlencoded_tuple("customField_11", "2")
+                .form_urlencoded_tuple("customField_12", "メモ本文");
+            then.status(200)
+                .header("content-type", "application/json")
+                .json_body(created_issue_json());
+        });
+
+        service
+            .create_issue(IssueCreateInput {
+                project: Some("PROJ".to_string()),
+                issue_type: "タスク".to_string(),
+                summary: "新機能".to_string(),
+                description: None,
+                priority: None,
+                assignee: None,
+                fields: vec![
+                    "環境=本番".to_string(),
+                    "影響範囲=全体".to_string(),
+                    "影響範囲=一部".to_string(),
+                    "メモ=メモ本文".to_string(),
+                ],
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_rejects_multiple_values_for_single_field() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let err = service
+            .create_issue(IssueCreateInput {
+                project: Some("PROJ".to_string()),
+                issue_type: "タスク".to_string(),
+                summary: "新機能".to_string(),
+                description: None,
+                priority: None,
+                assignee: None,
+                fields: vec!["環境=本番".to_string(), "環境=ステージング".to_string()],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(
+            err.message
+                .contains("カスタム属性「環境」は複数の値を持てません")
+        );
+    }
+
+    #[tokio::test]
+    async fn add_comment_rejects_silent_attachment_failure() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("shot.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        });
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("content", "添付します")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(json!({
+                "id": 67890,
+                "content": "添付します",
+                "changeLog": [],
+                "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+                "created": "2026-07-29T10:15:06Z",
+                "updated": "2026-07-29T10:15:06Z",
+            }));
+        });
+
+        let err = service
+            .add_comment(CommentAddInput {
+                issue_key: "PROJ-123".to_string(),
+                content: "添付します".to_string(),
+                attachment_paths: vec![file_path],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+    }
+
+    #[tokio::test]
+    async fn add_attachments_rejects_silent_attachment_failure() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("shot.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/attachments")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        });
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(issue_json("PROJ-123", 123));
+        });
+
+        let err = service
+            .add_attachments(AttachAddInput {
+                issue_key: "PROJ-123".to_string(),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+    }
+
+    #[tokio::test]
+    async fn add_attachments_ignores_concurrently_added_attachment() {
+        // 添付一覧の取得から更新までの間に別の利用者が添付しても、
+        // 自分が送ったファイルだけを名前とサイズで見分ける
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("shot.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/attachments")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        });
+
+        let mut issue = issue_json("PROJ-123", 123);
+        issue["attachments"] = json!([
+            {"id": 501, "name": "shot.png", "size": 3},
+            {"id": 502, "name": "他人の資料.pdf", "size": 4096},
+        ]);
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(issue);
+        });
+
+        let result = service
+            .add_attachments(AttachAddInput {
+                issue_key: "PROJ-123".to_string(),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].id, 501);
+        assert_eq!(result.files[0].name, "shot.png");
+    }
+
+    #[tokio::test]
+    async fn add_attachments_detects_drop_masked_by_concurrent_addition() {
+        // 自分の添付が黙って無視され、代わりに別の利用者の添付が増えた場合。
+        // 件数だけを見ていると成功と誤判定するケース
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("shot.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/attachments")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        });
+
+        let mut issue = issue_json("PROJ-123", 123);
+        issue["attachments"] = json!([{"id": 502, "name": "他人の資料.pdf", "size": 4096}]);
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(issue);
+        });
+
+        let err = service
+            .add_attachments(AttachAddInput {
+                issue_key: "PROJ-123".to_string(),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+    }
+
+    #[tokio::test]
+    async fn upload_rejects_empty_file() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("empty.txt");
+        std::fs::write(&file_path, b"").unwrap();
+
+        let err = service
+            .add_attachments(AttachAddInput {
+                issue_key: "PROJ-123".to_string(),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("空のファイルは添付できません"));
+    }
+
+    #[tokio::test]
+    async fn upload_rejects_oversized_file() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("large.bin");
+        std::fs::write(&file_path, vec![0u8; (MAX_ATTACHMENT_SIZE + 1) as usize]).unwrap();
+
+        let err = service
+            .add_attachments(AttachAddInput {
+                issue_key: "PROJ-123".to_string(),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(
+            err.message
+                .contains("ファイルサイズが上限(50MiB)を超えています")
+        );
     }
 }

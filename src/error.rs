@@ -14,6 +14,10 @@ pub struct BalomaError {
     pub hint: Option<String>,
     pub exit_code: i32,
     pub errors: Option<Vec<ApiSubError>>,
+    /// エラー固有の構造化情報。`--json` の `error.details` にそのまま出す。
+    /// テキスト出力には出さないので、人間が読む必要のある内容は message にも含める。
+    /// Box で包むのは BalomaError を Result のエラー型として持ち回るときのサイズを抑えるため。
+    pub details: Option<Box<serde_json::Value>>,
 }
 
 const MAX_HINT_CANDIDATES: usize = 20;
@@ -31,6 +35,7 @@ impl BalomaError {
             hint,
             exit_code,
             errors: None,
+            details: None,
         }
     }
 
@@ -42,6 +47,52 @@ impl BalomaError {
         self.message = message.into();
         self.hint = hint;
         self
+    }
+
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(Box::new(details));
+        self
+    }
+
+    /// 複数課題のエクスポートで、一部だけ出力先へ置換した状態で失敗したときのエラー。
+    /// 置換済みと未置換の内訳は message にも含める(テキスト出力では details を出さないため)。
+    pub fn export_replace_failed(
+        message: impl Into<String>,
+        replaced_keys: &[String],
+        pending_keys: &[String],
+    ) -> Self {
+        let message = format!(
+            "{}(置換済み: {}、未置換: {})",
+            message.into(),
+            format_key_list(replaced_keys),
+            format_key_list(pending_keys),
+        );
+        Self::new(
+            "internal_error",
+            message,
+            Some(
+                "未置換の課題を再エクスポートし、置換済みの課題が意図どおりか確認してください"
+                    .to_string(),
+            ),
+            1,
+        )
+        .with_details(serde_json::json!({
+            "replacedIssueKeys": replaced_keys,
+            "pendingIssueKeys": pending_keys,
+        }))
+    }
+
+    /// 出力先へ置換する前に失敗したときのエラー。原因のエラーに「置換済みは無い」ことを補う。
+    pub fn export_fetch_failed(issue_keys: &[String], mut cause: BalomaError) -> Self {
+        cause.message = format!(
+            "エクスポートに失敗しました(出力先はまだ置き換えていません): {}",
+            cause.message
+        );
+        cause.details = Some(Box::new(serde_json::json!({
+            "replacedIssueKeys": [],
+            "pendingIssueKeys": issue_keys,
+        })));
+        cause
     }
 
     pub fn config_missing() -> Self {
@@ -145,6 +196,90 @@ impl BalomaError {
         )
     }
 
+    pub fn invalid_request(message: impl Into<String>, hint: Option<String>) -> Self {
+        Self::new("invalid_request", message, hint, 2)
+    }
+
+    pub fn body_file_read_error(path: &std::path::Path, cause: &std::io::Error) -> Self {
+        Self::invalid_request(
+            format!("ファイルを読み込めません: {} ({cause})", path.display()),
+            Some("パスが正しいか、読み取り権限があるかを確認してください".to_string()),
+        )
+    }
+
+    pub fn field_format_error() -> Self {
+        Self::invalid_request(
+            "カスタム属性の書式が不正です",
+            Some(r#"--field "名前=値" の形式で指定してください"#.to_string()),
+        )
+    }
+
+    pub fn custom_field_multiple_values(field_name: &str) -> Self {
+        Self::invalid_request(
+            format!("カスタム属性「{field_name}」は複数の値を持てません"),
+            None,
+        )
+    }
+
+    pub fn custom_field_invalid_numeric(field_name: &str, value: &str) -> Self {
+        Self::invalid_request(
+            format!("カスタム属性「{field_name}」の値が数値ではありません: {value}"),
+            Some("整数または小数(例: 42、42.5)で指定してください".to_string()),
+        )
+    }
+
+    pub fn custom_field_invalid_date(field_name: &str, value: &str) -> Self {
+        Self::invalid_request(
+            format!("カスタム属性「{field_name}」の日付の書式が不正です: {value}"),
+            Some("yyyy-MM-dd 形式で指定してください(例: 2026-09-30)".to_string()),
+        )
+    }
+
+    pub fn custom_field_unsupported_type(field_name: &str, type_id: u64) -> Self {
+        Self::invalid_request(
+            format!("カスタム属性「{field_name}」の型に対応していません (typeId: {type_id})"),
+            Some("この属性の更新は baloma api コマンドを使ってください".to_string()),
+        )
+    }
+
+    pub fn no_changes_specified() -> Self {
+        Self::invalid_request(
+            "変更する属性が指定されていません",
+            Some(
+                "--summary、--status、--field など、更新したい属性を1つ以上指定してください"
+                    .to_string(),
+            ),
+        )
+    }
+
+    pub fn file_empty(path: &std::path::Path) -> Self {
+        Self::invalid_request(
+            format!("空のファイルは添付できません: {}", path.display()),
+            None,
+        )
+    }
+
+    pub fn file_too_large(path: &std::path::Path, size: u64) -> Self {
+        Self::invalid_request(
+            format!(
+                "ファイルサイズが上限(50MiB)を超えています: {} ({} バイト)",
+                path.display(),
+                size
+            ),
+            Some("ファイルを分割するか圧縮してから再実行してください".to_string()),
+        )
+    }
+
+    pub fn attachment_not_registered(expected: usize, actual: usize) -> Self {
+        Self::invalid_request(
+            format!("添付ファイルの登録に失敗しました(送信: {expected} 件、登録: {actual} 件)"),
+            Some(
+                "アップロードから時間が経ちすぎた可能性があります。ファイルを添付し直してください"
+                    .to_string(),
+            ),
+        )
+    }
+
     pub fn from_api_response(status: u16, body: &str) -> Self {
         if let Ok(parsed) = serde_json::from_str::<BacklogErrorResponse>(body)
             && !parsed.errors.is_empty()
@@ -153,6 +288,14 @@ impl BalomaError {
         }
 
         map_http_status(status, body)
+    }
+}
+
+fn format_key_list(keys: &[String]) -> String {
+    if keys.is_empty() {
+        "なし".to_string()
+    } else {
+        keys.join(", ")
     }
 }
 
@@ -184,6 +327,10 @@ pub enum ResolverKind {
     Project,
     Status,
     Assignee,
+    IssueType,
+    Priority,
+    CustomField,
+    CustomFieldItem,
 }
 
 impl ResolverKind {
@@ -192,22 +339,39 @@ impl ResolverKind {
             Self::Project => "プロジェクト",
             Self::Status => "状態",
             Self::Assignee => "担当者",
+            Self::IssueType => "種別",
+            Self::Priority => "優先度",
+            Self::CustomField => "カスタム属性",
+            Self::CustomFieldItem => "カスタム属性の項目",
         }
     }
 
     fn not_found_hint(self, candidates: &[String]) -> Option<String> {
+        if candidates.is_empty() {
+            return match self {
+                Self::Project => Some(
+                    "プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください"
+                        .to_string(),
+                ),
+                _ => None,
+            };
+        }
+
         match self {
-            // プロジェクト一覧の取得には追加の API 呼び出しが要るので候補は出さない
             Self::Project => Some(
                 "プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください"
                     .to_string(),
             ),
-            Self::Status | Self::Assignee if !candidates.is_empty() => Some(format!(
+            Self::Priority => Some(format!("優先度: {}", format_candidates_list(candidates))),
+            Self::CustomFieldItem => Some(format!(
+                "この属性で指定できる値: {}",
+                format_candidates_list(candidates)
+            )),
+            Self::IssueType | Self::Status | Self::Assignee | Self::CustomField => Some(format!(
                 "このプロジェクトの{}: {}",
                 self.label(),
                 format_candidates_list(candidates)
             )),
-            _ => None,
         }
     }
 
@@ -354,6 +518,7 @@ fn map_backlog_errors(errors: &[BacklogApiError]) -> BalomaError {
         hint: mapped.hint.map(str::to_string),
         exit_code: mapped.exit_code,
         errors: Some(sub_errors),
+        details: None,
     }
 }
 
@@ -418,6 +583,7 @@ fn map_http_status(status: u16, body: &str) -> BalomaError {
         hint: hint.map(str::to_string),
         exit_code,
         errors,
+        details: None,
     }
 }
 

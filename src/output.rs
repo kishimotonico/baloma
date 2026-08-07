@@ -2,7 +2,7 @@ use serde::Serialize;
 
 use crate::error::{ApiSubError, BalomaError};
 use crate::models::{Attachment, Comment, Issue, sanitize_single_line};
-use crate::service::DownloadedAttachment;
+use crate::service::{AttachedFile, DownloadedAttachment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -35,6 +35,8 @@ struct ErrorBody<'a> {
     hint: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     errors: Option<&'a [ApiSubError]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<&'a serde_json::Value>,
 }
 
 /// stdout へ1行書き出す。`baloma issue list | head` のように読み手が先に閉じた場合、
@@ -108,6 +110,7 @@ impl Output {
                         message: &error.message,
                         hint: error.hint.as_deref(),
                         errors: error.errors.as_deref(),
+                        details: error.details.as_deref(),
                     },
                 };
                 let json = serde_json::to_string(&envelope).map_err(|e| {
@@ -152,6 +155,18 @@ impl Output {
     ) -> Result<(), BalomaError> {
         let lines: Vec<String> = files.iter().map(|f| f.path.display().to_string()).collect();
         self.write_text_lines(&lines)
+    }
+
+    pub fn write_issue_key_text(&self, issue_key: &str) -> Result<(), BalomaError> {
+        write_stdout_line(issue_key)
+    }
+
+    pub fn write_comment_added_text(&self, permalink: &str) -> Result<(), BalomaError> {
+        write_stdout_line(permalink)
+    }
+
+    pub fn write_attach_added_text(&self, files: &[AttachedFile]) -> Result<(), BalomaError> {
+        self.write_text_lines(&format_attach_added_lines(files))
     }
 }
 
@@ -283,6 +298,24 @@ pub fn export_json(exports: &[crate::export::ExportedIssue]) -> ExportJson {
             })
             .collect(),
     }
+}
+
+/// 課題への添付追加のテキスト表示。1行1件のタブ区切り。
+pub fn format_attach_added_lines(files: &[AttachedFile]) -> Vec<String> {
+    files
+        .iter()
+        .map(|file| format!("{}\t{}", file.id, sanitize_single_line(&file.name)))
+        .collect()
+}
+
+pub fn attach_added_json(files: &[AttachedFile]) -> Vec<crate::models::AttachedFileItem> {
+    files
+        .iter()
+        .map(|file| crate::models::AttachedFileItem {
+            id: file.id,
+            name: file.name.clone(),
+        })
+        .collect()
 }
 
 /// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。

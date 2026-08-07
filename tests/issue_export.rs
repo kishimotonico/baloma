@@ -376,3 +376,148 @@ fn export_json_manifest_format() {
     let files = exports[0]["files"].as_array().unwrap();
     assert!(files.iter().any(|f| f == "issue.md"));
 }
+
+#[test]
+fn export_replaces_previous_output_completely() {
+    let home = TestHome::new("export_replace");
+    let output_dir = home.0.join("export");
+
+    // 1回目: 添付2件
+    let server1 = MockServer::start();
+
+    server1.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body());
+    });
+
+    server1.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    server1.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(attachments_body());
+    });
+
+    server1.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header(
+                "content-disposition",
+                "attachment; filename=\"画面設計.png\"",
+            )
+            .body("png-data-1");
+    });
+
+    server1.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12347")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header("content-disposition", "attachment; filename=\"修正案.png\"")
+            .body("png-data-2");
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-123",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server1.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let issue_dir = output_dir.join("PROJ-123");
+    let att1 = issue_dir.join("attachments/12345_画面設計.png");
+    let att2 = issue_dir.join("attachments/12347_修正案.png");
+    assert!(att1.exists());
+    assert!(att2.exists());
+
+    // 2回目: 添付1件のみ(前回の残骸が残らないこと)
+    let server2 = MockServer::start();
+
+    server2.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body());
+    });
+
+    server2.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    server2.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([{
+            "id": 12345,
+            "name": "画面設計.png",
+            "size": 100,
+            "created": "2014-10-28T09:24:43Z",
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        }]));
+    });
+
+    server2.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header(
+                "content-disposition",
+                "attachment; filename=\"画面設計.png\"",
+            )
+            .body("png-data-updated");
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-123",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server2.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert!(att1.exists());
+    assert!(!att2.exists(), "1回目だけにあった添付が残っている");
+    assert_eq!(std::fs::read(&att1).unwrap(), b"png-data-updated");
+
+    let issue_md = std::fs::read_to_string(issue_dir.join("issue.md")).unwrap();
+    assert!(issue_md.contains("attachments/12345_画面設計.png"));
+    assert!(!issue_md.contains("12347_修正案.png"));
+}

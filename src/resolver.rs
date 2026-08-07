@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::BacklogClient;
 use crate::error::{BalomaError, ResolverKind};
-use crate::models::User;
+use crate::models::{CustomFieldDefinition, User};
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const CACHE_FILE_NAME: &str = "resolver.json";
@@ -39,6 +39,37 @@ pub(crate) struct CachedStatus {
     name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CachedIssueType {
+    id: u64,
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CachedCustomFieldItem {
+    id: u64,
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CachedCustomField {
+    id: u64,
+    type_id: u64,
+    name: String,
+    #[serde(default)]
+    items: Vec<CachedCustomFieldItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CachedPriority {
+    id: u64,
+    name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ProjectCacheEntry {
@@ -46,6 +77,10 @@ struct ProjectCacheEntry {
     /// API の表示順を保つ。候補一覧のエラーメッセージが毎回同じ順で出るようにするため
     statuses: Vec<CachedStatus>,
     users: Vec<CachedUser>,
+    #[serde(default)]
+    issue_types: Vec<CachedIssueType>,
+    #[serde(default)]
+    custom_fields: Vec<CachedCustomField>,
     last_updated: u64,
 }
 
@@ -54,6 +89,9 @@ struct ProjectCacheEntry {
 struct ResolverCacheData {
     myself_id: Option<u64>,
     myself_last_updated: Option<u64>,
+    #[serde(default)]
+    priorities: Vec<CachedPriority>,
+    priorities_last_updated: Option<u64>,
     projects: HashMap<String, ProjectCacheEntry>,
 }
 
@@ -92,12 +130,68 @@ impl ResolverCache {
         entry.statuses.iter().find(|s| s.name == name).map(|s| s.id)
     }
 
+    pub fn get_issue_type_id(&self, project_key: &str, name: &str) -> Option<u64> {
+        let entry = self.data.projects.get(project_key)?;
+        if is_expired(entry.last_updated) {
+            return None;
+        }
+        entry
+            .issue_types
+            .iter()
+            .find(|t| t.name == name)
+            .map(|t| t.id)
+    }
+
+    pub fn get_custom_field(&self, project_key: &str, name: &str) -> Option<CachedCustomField> {
+        let entry = self.data.projects.get(project_key)?;
+        if is_expired(entry.last_updated) {
+            return None;
+        }
+        entry.custom_fields.iter().find(|f| f.name == name).cloned()
+    }
+
+    pub fn get_priority_id(&self, name: &str) -> Option<u64> {
+        match self.data.priorities_last_updated {
+            Some(ts) if !is_expired(ts) => {}
+            _ => return None,
+        }
+        self.data
+            .priorities
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.id)
+    }
+
     pub fn status_names(&self, project_key: &str) -> Vec<String> {
         self.data
             .projects
             .get(project_key)
             .map(|entry| entry.statuses.iter().map(|s| s.name.clone()).collect())
             .unwrap_or_default()
+    }
+
+    pub fn issue_type_names(&self, project_key: &str) -> Vec<String> {
+        self.data
+            .projects
+            .get(project_key)
+            .map(|entry| entry.issue_types.iter().map(|t| t.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn custom_field_names(&self, project_key: &str) -> Vec<String> {
+        self.data
+            .projects
+            .get(project_key)
+            .map(|entry| entry.custom_fields.iter().map(|f| f.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn priority_names(&self) -> Vec<String> {
+        self.data
+            .priorities
+            .iter()
+            .map(|p| p.name.clone())
+            .collect()
     }
 
     pub fn find_user_matches(&self, project_key: &str, query: &str) -> Vec<CachedUser> {
@@ -135,6 +229,8 @@ impl ResolverCache {
         project_id: u64,
         statuses: Vec<CachedStatus>,
         users: Vec<CachedUser>,
+        issue_types: Vec<CachedIssueType>,
+        custom_fields: Vec<CachedCustomField>,
     ) {
         let now = now_secs();
         self.data.projects.insert(
@@ -143,9 +239,18 @@ impl ResolverCache {
                 id: project_id,
                 statuses,
                 users,
+                issue_types,
+                custom_fields,
                 last_updated: now,
             },
         );
+        self.save();
+    }
+
+    pub fn set_priorities(&mut self, priorities: Vec<CachedPriority>) {
+        let now = now_secs();
+        self.data.priorities = priorities;
+        self.data.priorities_last_updated = Some(now);
         self.save();
     }
 
@@ -176,6 +281,16 @@ impl Resolver {
         Self {
             client,
             cache: Mutex::new(ResolverCache::new()),
+        }
+    }
+
+    /// キャッシュの置き場所を指定して作る。テストが開発者の
+    /// `~/.cache/baloma/` を読み書きしないようにするため。
+    #[cfg(test)]
+    fn with_cache_path(client: BacklogClient, path: PathBuf) -> Self {
+        Self {
+            client,
+            cache: Mutex::new(ResolverCache::with_path(path)),
         }
     }
 
@@ -217,6 +332,78 @@ impl Resolver {
         Err(BalomaError::resolver_not_found(
             ResolverKind::Status,
             status_name,
+            &candidates,
+        ))
+    }
+
+    pub async fn resolve_issue_type_id(
+        &self,
+        project_key: &str,
+        name: &str,
+    ) -> Result<u64, BalomaError> {
+        let key = project_key.to_uppercase();
+
+        if let Some(id) = self.cache.lock().unwrap().get_issue_type_id(&key, name) {
+            return Ok(id);
+        }
+
+        self.refresh_project(&key).await?;
+
+        let cache = self.cache.lock().unwrap();
+        if let Some(id) = cache.get_issue_type_id(&key, name) {
+            return Ok(id);
+        }
+
+        let candidates = cache.issue_type_names(&key);
+        Err(BalomaError::resolver_not_found(
+            ResolverKind::IssueType,
+            name,
+            &candidates,
+        ))
+    }
+
+    pub async fn resolve_priority_id(&self, name: &str) -> Result<u64, BalomaError> {
+        if let Some(id) = self.cache.lock().unwrap().get_priority_id(name) {
+            return Ok(id);
+        }
+
+        self.refresh_priorities().await?;
+
+        let cache = self.cache.lock().unwrap();
+        if let Some(id) = cache.get_priority_id(name) {
+            return Ok(id);
+        }
+
+        let candidates = cache.priority_names();
+        Err(BalomaError::resolver_not_found(
+            ResolverKind::Priority,
+            name,
+            &candidates,
+        ))
+    }
+
+    pub async fn resolve_custom_field(
+        &self,
+        project_key: &str,
+        name: &str,
+    ) -> Result<CustomFieldDefinition, BalomaError> {
+        let key = project_key.to_uppercase();
+
+        if let Some(field) = self.cache.lock().unwrap().get_custom_field(&key, name) {
+            return Ok(to_custom_field_definition(field));
+        }
+
+        self.refresh_project(&key).await?;
+
+        let cache = self.cache.lock().unwrap();
+        if let Some(field) = cache.get_custom_field(&key, name) {
+            return Ok(to_custom_field_definition(field));
+        }
+
+        let candidates = cache.custom_field_names(&key);
+        Err(BalomaError::resolver_not_found(
+            ResolverKind::CustomField,
+            name,
             &candidates,
         ))
     }
@@ -274,6 +461,8 @@ impl Resolver {
         let project = self.client.get_project(project_key).await?;
         let statuses = self.client.get_project_statuses(project_key).await?;
         let users = self.client.get_project_users(project_key).await?;
+        let issue_types = self.client.get_project_issue_types(project_key).await?;
+        let custom_fields = self.client.get_project_custom_fields(project_key).await?;
 
         let cached_statuses: Vec<CachedStatus> = statuses
             .iter()
@@ -285,14 +474,88 @@ impl Resolver {
 
         let cached_users: Vec<CachedUser> = users.iter().map(CachedUser::from).collect();
 
+        let cached_issue_types: Vec<CachedIssueType> = issue_types
+            .iter()
+            .map(|t| CachedIssueType {
+                id: t.id,
+                name: t.name.clone(),
+            })
+            .collect();
+
+        let cached_custom_fields: Vec<CachedCustomField> = custom_fields
+            .iter()
+            .map(|f| CachedCustomField {
+                id: f.id,
+                type_id: f.type_id,
+                name: f.name.clone(),
+                items: f
+                    .items
+                    .iter()
+                    .map(|i| CachedCustomFieldItem {
+                        id: i.id,
+                        name: i.name.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+
         self.cache.lock().unwrap().set_project(
             project_key,
             project.id,
             cached_statuses,
             cached_users,
+            cached_issue_types,
+            cached_custom_fields,
         );
 
         Ok(())
+    }
+
+    async fn refresh_priorities(&self) -> Result<(), BalomaError> {
+        let priorities = self.client.get_priorities().await?;
+        let cached: Vec<CachedPriority> = priorities
+            .iter()
+            .map(|p| CachedPriority {
+                id: p.id,
+                name: p.name.clone(),
+            })
+            .collect();
+        self.cache.lock().unwrap().set_priorities(cached);
+        Ok(())
+    }
+}
+
+/// リスト属性の項目名を項目 ID に解決する。項目は属性の定義に含まれているので、
+/// `resolve_custom_field` で引いた定義があれば API もキャッシュも触らずに決まる。
+pub fn custom_field_item_id(
+    field: &CustomFieldDefinition,
+    item_name: &str,
+) -> Result<u64, BalomaError> {
+    if let Some(item) = field.items.iter().find(|i| i.name == item_name) {
+        return Ok(item.id);
+    }
+
+    let candidates: Vec<String> = field.items.iter().map(|i| i.name.clone()).collect();
+    Err(BalomaError::resolver_not_found(
+        ResolverKind::CustomFieldItem,
+        item_name,
+        &candidates,
+    ))
+}
+
+fn to_custom_field_definition(field: CachedCustomField) -> CustomFieldDefinition {
+    CustomFieldDefinition {
+        id: field.id,
+        type_id: field.type_id,
+        name: field.name,
+        items: field
+            .items
+            .into_iter()
+            .map(|i| crate::models::CustomFieldItem {
+                id: i.id,
+                name: i.name,
+            })
+            .collect(),
     }
 }
 
@@ -333,19 +596,31 @@ mod tests {
             .collect()
     }
 
+    /// テスト専用のキャッシュファイルのパス。開発者の `~/.cache/baloma/` を
+    /// 読み書きしないよう、Resolver を作るテストは必ずこれを使う。
+    /// 前回の実行で同じ PID が割り当てられても影響が出ないよう、先に消しておく。
     fn temp_cache_path(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "baloma-resolver-test-{}-{}",
             std::process::id(),
             label
-        ))
+        ));
+        let _ = fs::remove_file(&path);
+        path
     }
 
     #[test]
     fn cache_ttl_expires_after_24_hours() {
         let path = temp_cache_path("ttl");
         let mut cache = ResolverCache::with_path(path.clone());
-        cache.set_project("PROJ", 1, statuses(&[("未対応", 1)]), vec![]);
+        cache.set_project(
+            "PROJ",
+            1,
+            statuses(&[("未対応", 1)]),
+            vec![],
+            vec![],
+            vec![],
+        );
 
         assert_eq!(cache.get_project_id("PROJ"), Some(1));
         assert_eq!(cache.get_status_id("PROJ", "未対応"), Some(1));
@@ -368,8 +643,8 @@ mod tests {
         let path = temp_cache_path("isolated");
         let mut cache = ResolverCache::with_path(path.clone());
 
-        cache.set_project("A", 1, statuses(&[("未対応", 1)]), vec![]);
-        cache.set_project("B", 2, statuses(&[("Open", 10)]), vec![]);
+        cache.set_project("A", 1, statuses(&[("未対応", 1)]), vec![], vec![], vec![]);
+        cache.set_project("B", 2, statuses(&[("Open", 10)]), vec![], vec![], vec![]);
 
         assert_eq!(cache.get_status_id("A", "未対応"), Some(1));
         assert_eq!(cache.get_status_id("B", "Open"), Some(10));
@@ -388,7 +663,7 @@ mod tests {
             user_id: "yamada".to_string(),
             name: "山田太郎".to_string(),
         }];
-        cache.set_project("PROJ", 1, vec![], users);
+        cache.set_project("PROJ", 1, vec![], users, vec![], vec![]);
 
         let matches = cache.find_user_matches("PROJ", "山田太郎");
         assert_eq!(matches.len(), 1);
@@ -419,7 +694,7 @@ mod tests {
                 name: "山田".to_string(),
             },
         ];
-        cache.set_project("PROJ", 1, vec![], users);
+        cache.set_project("PROJ", 1, vec![], users, vec![], vec![]);
 
         let matches = cache.find_user_matches("PROJ", "山田");
         assert_eq!(matches.len(), 2);
@@ -440,12 +715,197 @@ mod tests {
     fn status_names_lists_candidates() {
         let path = temp_cache_path("status-names");
         let mut cache = ResolverCache::with_path(path.clone());
-        cache.set_project("PROJ", 1, statuses(&[("未対応", 1), ("処理中", 2)]), vec![]);
+        cache.set_project(
+            "PROJ",
+            1,
+            statuses(&[("未対応", 1), ("処理中", 2)]),
+            vec![],
+            vec![],
+            vec![],
+        );
 
         let names = cache.status_names("PROJ");
         assert!(names.contains(&"未対応".to_string()));
         assert!(names.contains(&"処理中".to_string()));
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn custom_field_caches_are_isolated_per_project() {
+        let path = temp_cache_path("custom-field-isolated");
+        let mut cache = ResolverCache::with_path(path.clone());
+
+        let a_fields = vec![CachedCustomField {
+            id: 1,
+            type_id: 5,
+            name: "環境".to_string(),
+            items: vec![CachedCustomFieldItem {
+                id: 1,
+                name: "本番".to_string(),
+            }],
+        }];
+        let b_fields = vec![CachedCustomField {
+            id: 2,
+            type_id: 5,
+            name: "環境".to_string(),
+            items: vec![CachedCustomFieldItem {
+                id: 1,
+                name: "ステージング".to_string(),
+            }],
+        }];
+
+        cache.set_project("A", 1, vec![], vec![], vec![], a_fields);
+        cache.set_project("B", 2, vec![], vec![], vec![], b_fields);
+
+        let a_field = cache.get_custom_field("A", "環境").unwrap();
+        assert_eq!(a_field.items[0].name, "本番");
+        let b_field = cache.get_custom_field("B", "環境").unwrap();
+        assert_eq!(b_field.items[0].name, "ステージング");
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn resolve_issue_type_id_hits_cache_and_reports_candidates() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        project_refresh_mocks(&server);
+
+        let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
+        let cache_path = temp_cache_path("issue-type-resolve");
+        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+
+        let id = resolver
+            .resolve_issue_type_id("PROJ", "タスク")
+            .await
+            .unwrap();
+        assert_eq!(id, 1);
+
+        let err = resolver
+            .resolve_issue_type_id("PROJ", "不明")
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "種別が見つかりません: 不明");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("このプロジェクトの種別: タスク, バグ")
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_priority_id_hits_cache_and_reports_candidates() {
+        use httpmock::prelude::*;
+        use serde_json::json;
+
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/priorities")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 2, "name": "高"},
+                {"id": 3, "name": "中"},
+                {"id": 4, "name": "低"},
+            ]));
+        });
+
+        let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
+        let cache_path = temp_cache_path("priority-resolve");
+        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+
+        let id = resolver.resolve_priority_id("中").await.unwrap();
+        assert_eq!(id, 3);
+
+        let err = resolver.resolve_priority_id("不明").await.unwrap_err();
+        assert_eq!(err.message, "優先度が見つかりません: 不明");
+        assert_eq!(err.hint.as_deref(), Some("優先度: 高, 中, 低"));
+    }
+
+    #[tokio::test]
+    async fn resolve_custom_field_and_item_id() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        project_refresh_mocks(&server);
+
+        let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
+        let cache_path = temp_cache_path("custom-field-resolve");
+        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+
+        let field = resolver.resolve_custom_field("PROJ", "環境").await.unwrap();
+        assert_eq!(field.id, 10);
+        assert_eq!(field.type_id, 5);
+
+        assert_eq!(custom_field_item_id(&field, "本番").unwrap(), 1);
+
+        let err = custom_field_item_id(&field, "不明").unwrap_err();
+        assert_eq!(err.message, "カスタム属性の項目が見つかりません: 不明");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("この属性で指定できる値: 本番, ステージング")
+        );
+
+        // 属性名そのものが無いときは候補付きで弾く(ここで再帰的にロックを取ると固まる)
+        let err = resolver
+            .resolve_custom_field("PROJ", "存在しない属性")
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "カスタム属性が見つかりません: 存在しない属性");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("このプロジェクトのカスタム属性: 環境")
+        );
+    }
+
+    fn project_refresh_mocks(server: &httpmock::MockServer) {
+        use httpmock::prelude::*;
+        use serde_json::json;
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/statuses")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/users")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/issueTypes")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 1, "name": "タスク"},
+                {"id": 2, "name": "バグ"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/customFields")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {
+                    "id": 10,
+                    "typeId": 5,
+                    "name": "環境",
+                    "items": [
+                        {"id": 1, "name": "本番"},
+                        {"id": 2, "name": "ステージング"},
+                    ]
+                }
+            ]));
+        });
     }
 }

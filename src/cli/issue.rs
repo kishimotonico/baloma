@@ -5,11 +5,13 @@ use super::CLI_HELP_TEMPLATE;
 use crate::error::BalomaError;
 use crate::export::ExportInput;
 use crate::export::{default_export_dir, export_issues};
-use crate::models::{comment_item, issue_detail, issue_list_item};
-use crate::output::{Output, OutputFormat, attachment_download_json, export_json};
+use crate::models::{comment_added_item, comment_item, issue_detail, issue_list_item};
+use crate::output::{
+    Output, OutputFormat, attach_added_json, attachment_download_json, export_json,
+};
 use crate::service::{
-    AttachmentDownloadInput, AttachmentListInput, CommentListInput, IssueListInput, Service,
-    default_count,
+    AttachAddInput, AttachmentDownloadInput, AttachmentListInput, CommentAddInput,
+    CommentListInput, IssueCreateInput, IssueListInput, IssueUpdateInput, Service, default_count,
 };
 
 #[derive(Args)]
@@ -30,6 +32,10 @@ pub enum IssueCommand {
     List(ListArgs),
     /// 課題の詳細表示
     View(ViewArgs),
+    /// 課題の作成
+    Create(CreateArgs),
+    /// 課題の更新
+    Update(UpdateArgs),
     /// コメント操作
     Comment(CommentArgs),
     /// 添付ファイル操作
@@ -74,7 +80,105 @@ pub struct ListArgs {
 #[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
 pub struct ViewArgs {
     /// 課題キー(例: PROJ-123)
+    #[arg(help_heading = "引数")]
     pub issue_key: String,
+}
+
+#[derive(Args)]
+#[command(
+    help_template = CLI_HELP_TEMPLATE,
+    disable_help_flag = true,
+    next_help_heading = "オプション"
+)]
+pub struct CreateArgs {
+    /// プロジェクトキー(省略時は設定の default_project)
+    #[arg(long)]
+    pub project: Option<String>,
+
+    /// 種別名
+    #[arg(long = "type")]
+    pub issue_type: String,
+
+    /// 件名
+    #[arg(long)]
+    pub summary: String,
+
+    /// 本文
+    #[arg(long, conflicts_with = "body_file")]
+    pub body: Option<String>,
+
+    /// 本文ファイル
+    #[arg(long, conflicts_with = "body")]
+    pub body_file: Option<std::path::PathBuf>,
+
+    /// 優先度名(省略時は「中」)
+    #[arg(long)]
+    pub priority: Option<String>,
+
+    /// 担当者(`@me`、表示名、またはログイン ID)
+    #[arg(long)]
+    pub assignee: Option<String>,
+
+    /// カスタム属性(`名前=値`、繰り返し指定可)
+    #[arg(long = "field")]
+    pub fields: Vec<String>,
+}
+
+#[derive(Args)]
+#[command(
+    help_template = CLI_HELP_TEMPLATE,
+    disable_help_flag = true,
+    next_help_heading = "オプション"
+)]
+pub struct UpdateArgs {
+    /// 課題キー(例: PROJ-123)
+    #[arg(help_heading = "引数")]
+    pub issue_key: String,
+
+    /// 件名
+    #[arg(long)]
+    pub summary: Option<String>,
+
+    /// 本文
+    #[arg(long, conflicts_with = "body_file")]
+    pub body: Option<String>,
+
+    /// 本文ファイル
+    #[arg(long, conflicts_with = "body")]
+    pub body_file: Option<std::path::PathBuf>,
+
+    /// 種別名
+    #[arg(long = "type")]
+    pub issue_type: Option<String>,
+
+    /// 状態名
+    #[arg(long)]
+    pub status: Option<String>,
+
+    /// 優先度名
+    #[arg(long)]
+    pub priority: Option<String>,
+
+    /// 担当者(`@me`、表示名、またはログイン ID)
+    #[arg(long)]
+    pub assignee: Option<String>,
+
+    /// カスタム属性(`名前=値`、繰り返し指定可)
+    #[arg(long = "field")]
+    pub fields: Vec<String>,
+}
+
+impl UpdateArgs {
+    fn has_changes(&self) -> bool {
+        self.summary.is_some()
+            || self.body.is_some()
+            || self.body_file.is_some()
+            || self.issue_type.is_some()
+            || self.status.is_some()
+            || self.priority.is_some()
+            || self.assignee.is_some()
+            || !self.fields.is_empty()
+    }
 }
 
 #[derive(Args)]
@@ -93,6 +197,32 @@ pub struct CommentArgs {
 pub enum CommentCommand {
     /// コメント一覧
     List(CommentListArgs),
+    /// コメント追加
+    Add(CommentAddArgs),
+}
+
+#[derive(Args)]
+#[command(
+    help_template = CLI_HELP_TEMPLATE,
+    disable_help_flag = true,
+    next_help_heading = "オプション"
+)]
+pub struct CommentAddArgs {
+    /// 課題キー(例: PROJ-123)
+    #[arg(help_heading = "引数")]
+    pub issue_key: String,
+
+    /// 本文
+    #[arg(long, conflicts_with = "body_file")]
+    pub body: Option<String>,
+
+    /// 本文ファイル
+    #[arg(long, conflicts_with = "body")]
+    pub body_file: Option<std::path::PathBuf>,
+
+    /// 添付ファイル(繰り返し指定可)
+    #[arg(long)]
+    pub attach: Vec<std::path::PathBuf>,
 }
 
 #[derive(Args)]
@@ -100,6 +230,7 @@ pub enum CommentCommand {
     disable_help_flag = true, next_help_heading = "オプション")]
 pub struct CommentListArgs {
     /// 課題キー(例: PROJ-123)
+    #[arg(help_heading = "引数")]
     pub issue_key: String,
 
     /// 取得件数(1〜100、既定 20)
@@ -129,12 +260,27 @@ pub enum AttachCommand {
     List(AttachListArgs),
     /// 添付ファイルのダウンロード
     Download(AttachDownloadArgs),
+    /// 添付ファイルの追加
+    Add(AttachAddArgs),
+}
+
+#[derive(Args)]
+#[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
+pub struct AttachAddArgs {
+    /// 課題キー(例: PROJ-123)
+    #[arg(help_heading = "引数")]
+    pub issue_key: String,
+
+    /// 添付するファイル(1つ以上)
+    #[arg(required = true, help_heading = "引数")]
+    pub files: Vec<std::path::PathBuf>,
 }
 
 #[derive(Args)]
 #[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
 pub struct AttachListArgs {
     /// 課題キー(例: PROJ-123)
+    #[arg(help_heading = "引数")]
     pub issue_key: String,
 }
 
@@ -149,6 +295,7 @@ pub struct AttachListArgs {
 )]
 pub struct AttachDownloadArgs {
     /// 課題キー(例: PROJ-123)
+    #[arg(help_heading = "引数")]
     pub issue_key: String,
 
     /// すべての添付ファイルをダウンロードする(`--id` / `--name` と併用不可)
@@ -176,7 +323,7 @@ pub struct AttachDownloadArgs {
 )]
 pub struct ExportArgs {
     /// 課題キー(例: PROJ-123、複数指定可)
-    #[arg(required = true)]
+    #[arg(required = true, help_heading = "引数")]
     pub issue_keys: Vec<String>,
 
     /// 出力先ディレクトリ(既定は ~/.cache/baloma/export/)
@@ -197,16 +344,37 @@ pub async fn run(args: IssueArgs, format: OutputFormat) -> Result<i32, BalomaErr
     match args.command {
         IssueCommand::List(list_args) => list(list_args, &output).await.map(|_| 0),
         IssueCommand::View(view_args) => view(view_args, &output).await.map(|_| 0),
+        IssueCommand::Create(create_args) => issue_create(create_args, &output).await.map(|_| 0),
+        IssueCommand::Update(update_args) => issue_update(update_args, &output).await.map(|_| 0),
         IssueCommand::Comment(comment_args) => match comment_args.command {
             CommentCommand::List(list_args) => comment_list(list_args, &output).await.map(|_| 0),
+            CommentCommand::Add(add_args) => comment_add(add_args, &output).await.map(|_| 0),
         },
         IssueCommand::Attach(attach_args) => match attach_args.command {
             AttachCommand::List(list_args) => attach_list(list_args, &output).await.map(|_| 0),
             AttachCommand::Download(download_args) => {
                 attach_download(download_args, &output).await.map(|_| 0)
             }
+            AttachCommand::Add(add_args) => attach_add(add_args, &output).await.map(|_| 0),
         },
         IssueCommand::Export(export_args) => issue_export(export_args, &output).await.map(|_| 0),
+    }
+}
+
+async fn resolve_body_content(
+    body: Option<String>,
+    body_file: Option<std::path::PathBuf>,
+) -> Result<Option<String>, BalomaError> {
+    match (body, body_file) {
+        (Some(content), None) => Ok(Some(content)),
+        (None, Some(path)) => {
+            let content = tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|e| BalomaError::body_file_read_error(&path, &e))?;
+            Ok(Some(content))
+        }
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => unreachable!("clap の conflicts_with で排他される"),
     }
 }
 
@@ -268,6 +436,67 @@ async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
     Ok(())
 }
 
+async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaError> {
+    let service = Service::from_config()?;
+    let description = resolve_body_content(args.body, args.body_file).await?;
+
+    let issue = service
+        .create_issue(IssueCreateInput {
+            project: args.project,
+            issue_type: args.issue_type,
+            summary: args.summary,
+            description,
+            priority: args.priority,
+            assignee: args.assignee,
+            fields: args.fields,
+        })
+        .await?;
+
+    let space_url = service.space_url();
+    match output.format() {
+        OutputFormat::Text => output.write_issue_key_text(&issue.issue_key)?,
+        OutputFormat::Json => {
+            let detail = issue_detail(&issue, space_url);
+            output.write_json_data(&detail)?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaError> {
+    if !args.has_changes() {
+        return Err(BalomaError::no_changes_specified());
+    }
+
+    let service = Service::from_config()?;
+    let description = resolve_body_content(args.body, args.body_file).await?;
+
+    let issue = service
+        .update_issue(IssueUpdateInput {
+            issue_key: args.issue_key,
+            summary: args.summary,
+            description,
+            issue_type: args.issue_type,
+            status: args.status,
+            priority: args.priority,
+            assignee: args.assignee,
+            fields: args.fields,
+        })
+        .await?;
+
+    let space_url = service.space_url();
+    match output.format() {
+        OutputFormat::Text => output.write_issue_key_text(&issue.issue_key)?,
+        OutputFormat::Json => {
+            let detail = issue_detail(&issue, space_url);
+            output.write_json_data(&detail)?;
+        }
+    }
+
+    Ok(())
+}
+
 async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), BalomaError> {
     let service = Service::from_config()?;
     let result = service
@@ -302,6 +531,35 @@ async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), Balo
     Ok(())
 }
 
+async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), BalomaError> {
+    let content = resolve_body_content(args.body, args.body_file).await?;
+    let content = content.ok_or_else(|| {
+        BalomaError::invalid_request(
+            "コメント本文が指定されていません",
+            Some("--body または --body-file を指定してください".to_string()),
+        )
+    })?;
+
+    let service = Service::from_config()?;
+    let result = service
+        .add_comment(CommentAddInput {
+            issue_key: args.issue_key,
+            content,
+            attachment_paths: args.attach,
+        })
+        .await?;
+
+    let space_url = service.space_url();
+    let item = comment_added_item(&result.comment, space_url, &result.issue_key);
+
+    match output.format() {
+        OutputFormat::Text => output.write_comment_added_text(&item.permalink)?,
+        OutputFormat::Json => output.write_json_data(&item)?,
+    }
+
+    Ok(())
+}
+
 async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), BalomaError> {
     let service = Service::from_config()?;
     let result = service
@@ -318,6 +576,26 @@ async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), Baloma
         OutputFormat::Text => output.write_attachment_list_text(&result.attachments)?,
         OutputFormat::Json => {
             output.write_json_data_with_meta(&result.attachments, &meta)?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn attach_add(args: AttachAddArgs, output: &Output) -> Result<(), BalomaError> {
+    let service = Service::from_config()?;
+    let result = service
+        .add_attachments(AttachAddInput {
+            issue_key: args.issue_key,
+            file_paths: args.files,
+        })
+        .await?;
+
+    match output.format() {
+        OutputFormat::Text => output.write_attach_added_text(&result.files)?,
+        OutputFormat::Json => {
+            let data = attach_added_json(&result.files);
+            output.write_json_data(&data)?;
         }
     }
 
@@ -418,5 +696,56 @@ mod tests {
             "baloma", "issue", "attach", "download", "PROJ-1", "--all", "--id", "1",
         ]);
         assert!(result.is_err(), "--all と --id は排他であるべき");
+    }
+
+    #[test]
+    fn body_and_body_file_are_exclusive_on_create() {
+        let result = parse(&[
+            "baloma",
+            "issue",
+            "create",
+            "--type",
+            "タスク",
+            "--summary",
+            "件名",
+            "--body",
+            "a",
+            "--body-file",
+            "b.md",
+        ]);
+        assert!(result.is_err(), "--body と --body-file は排他であるべき");
+    }
+
+    #[test]
+    fn body_and_body_file_are_exclusive_on_comment_add() {
+        let result = parse(&[
+            "baloma",
+            "issue",
+            "comment",
+            "add",
+            "PROJ-1",
+            "--body",
+            "a",
+            "--body-file",
+            "b.md",
+        ]);
+        assert!(result.is_err(), "--body と --body-file は排他であるべき");
+    }
+
+    #[test]
+    fn update_without_changes_is_rejected_at_runtime() {
+        // clap では検出できないため、ハンドラで no_changes_specified を返す
+        let args = super::UpdateArgs {
+            issue_key: "PROJ-1".to_string(),
+            summary: None,
+            body: None,
+            body_file: None,
+            issue_type: None,
+            status: None,
+            priority: None,
+            assignee: None,
+            fields: vec![],
+        };
+        assert!(!args.has_changes());
     }
 }
