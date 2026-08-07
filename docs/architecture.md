@@ -25,6 +25,7 @@ baloma/
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
     ├── config.rs       # 設定の読込とマージ
     ├── client.rs       # Backlog API クライアント
+    ├── secrets.rs      # API キーの保持型とマスク処理
     ├── models.rs       # Issue / Comment / Attachment などの型定義
     ├── output.rs       # テキストと --json の出し分け
     └── export.rs       # エクスポート処理
@@ -83,9 +84,15 @@ baloma/
 ### client
 
 - reqwest の薄いラッパー。認証(API キーのクエリパラメータ付与)とエラーレスポンスの型付け
+- API キーの漏洩防止: キーは `ApiKey` 型(Debug は伏せ字、Display 非実装)で保持し、生の値は URL 組み立て時のみ取り出す。reqwest のエラー文字列は API キー入り URL を含むことがあるため、エラーメッセージへ埋め込む前に必ず `mask_secrets` で `apiKey=` の値を伏せる
 - レートリミット対応: 429 時は `X-RateLimit-Reset` ヘッダを基に待機して再試行する。同時リクエスト数はセマフォで制限する(公式は同時リクエストを避けるよう推奨しており、並行実行はその範囲内で行う)
 - 提供するエンドポイントは課題・コメント・添付ファイル関連の10個前後のみ。それ以外は汎用リクエストメソッド(`api` コマンド用)で叩く
 - 添付ファイルのダウンロードでは Content-Disposition の RFC 5987 形式をパースし、パストラバーサルを防いだファイル名で保存する
+
+### secrets
+
+- `ApiKey` 型: API キーを包む newtype。`Debug` は `***` を出力し `Display` は実装しない。生の値は `expose()` でのみ取り出せる。設定・クライアントなどキーを保持する型はすべてこの型を使い、`{:?}` 経由の漏洩を構造的に防ぐ
+- `mask_secrets(text)`: 文字列中の `apiKey=<値>` を `apiKey=***` に置換する。値の終端は `&` `#` 空白・引用符などで判定し、percent-encoded 値や空値も扱う。エラーメッセージやログなど、外部由来の文字列を出力する直前の補助防御として使う
 
 ### models
 

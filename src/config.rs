@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::error::BalomaError;
+use crate::secrets::ApiKey;
 
 const ENV_SPACE_URL: &str = "BALOMA_SPACE_URL";
 pub const ENV_API_KEY: &str = "BALOMA_API_KEY";
@@ -27,7 +28,7 @@ fn non_empty(value: &str) -> Option<String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     pub space_url: Option<String>,
-    pub api_key: Option<String>,
+    pub api_key: Option<ApiKey>,
     pub default_project: Option<String>,
 }
 
@@ -100,7 +101,10 @@ pub fn save_to_path(config: &Config, path: &Path) -> Result<PathBuf, BalomaError
         );
     }
     if let Some(api_key) = &config.api_key {
-        data.insert("api_key".to_string(), toml::Value::String(api_key.clone()));
+        data.insert(
+            "api_key".to_string(),
+            toml::Value::String(api_key.expose().to_string()),
+        );
     }
     if let Some(default_project) = &config.default_project {
         data.insert(
@@ -185,7 +189,7 @@ pub fn merge_config(
         loaded.space_url_source = Some(ConfigSource::Env);
     }
     if let Some(api_key) = env.get(ENV_API_KEY).and_then(|v| non_empty(v)) {
-        loaded.config.api_key = Some(api_key);
+        loaded.config.api_key = Some(ApiKey::new(api_key));
         loaded.api_key_source = Some(ConfigSource::Env);
     }
     if let Some(project) = env.get(ENV_DEFAULT_PROJECT).and_then(|v| non_empty(v)) {
@@ -204,7 +208,11 @@ fn parse_file_config(content: &str) -> Result<Config, BalomaError> {
     if let Some(url) = raw.space_url.as_deref().and_then(non_empty) {
         config.space_url = Some(normalize_space_url(&url)?);
     }
-    config.api_key = raw.api_key.as_deref().and_then(non_empty);
+    config.api_key = raw
+        .api_key
+        .as_ref()
+        .and_then(|key| non_empty(key.expose()))
+        .map(ApiKey::new);
     config.default_project = raw.default_project.as_deref().and_then(non_empty);
 
     Ok(config)
@@ -345,7 +353,10 @@ default_project = "FILE"
             loaded.config.space_url.as_deref(),
             Some("https://env.backlog.com")
         );
-        assert_eq!(loaded.config.api_key.as_deref(), Some("env-key"));
+        assert_eq!(
+            loaded.config.api_key.as_ref().map(ApiKey::expose),
+            Some("env-key")
+        );
         assert_eq!(loaded.config.default_project.as_deref(), Some("ENV"));
         assert_eq!(loaded.space_url_source, Some(ConfigSource::Env));
         assert_eq!(loaded.api_key_source, Some(ConfigSource::Env));
@@ -363,7 +374,10 @@ api_key = "file-key"
             loaded.config.space_url.as_deref(),
             Some("https://file.backlog.com")
         );
-        assert_eq!(loaded.config.api_key.as_deref(), Some("file-key"));
+        assert_eq!(
+            loaded.config.api_key.as_ref().map(ApiKey::expose),
+            Some("file-key")
+        );
         assert_eq!(loaded.space_url_source, Some(ConfigSource::File));
         assert_eq!(loaded.api_key_source, Some(ConfigSource::File));
     }
@@ -376,7 +390,10 @@ api_key = "file-key"
 "#;
         let env = env(&[(ENV_API_KEY, ""), (ENV_SPACE_URL, "   ")]);
         let loaded = merge_config(Some(file), &env).unwrap();
-        assert_eq!(loaded.config.api_key.as_deref(), Some("file-key"));
+        assert_eq!(
+            loaded.config.api_key.as_ref().map(ApiKey::expose),
+            Some("file-key")
+        );
         assert_eq!(loaded.api_key_source, Some(ConfigSource::File));
         assert_eq!(
             loaded.config.space_url.as_deref(),
@@ -396,7 +413,10 @@ api_key = "file-key"
             loaded.config.space_url.as_deref(),
             Some("https://file.backlog.com")
         );
-        assert_eq!(loaded.config.api_key.as_deref(), Some("env-key"));
+        assert_eq!(
+            loaded.config.api_key.as_ref().map(ApiKey::expose),
+            Some("env-key")
+        );
         assert_eq!(loaded.space_url_source, Some(ConfigSource::File));
         assert_eq!(loaded.api_key_source, Some(ConfigSource::Env));
     }

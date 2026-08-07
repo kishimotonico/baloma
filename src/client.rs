@@ -9,6 +9,7 @@ use crate::models::{
     Attachment, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project, Status,
     UploadedAttachment, User,
 };
+use crate::secrets::{ApiKey, mask_secrets};
 
 const MAX_CONCURRENT_REQUESTS: usize = 4;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
@@ -40,11 +41,11 @@ impl Param {
 pub struct BacklogClient {
     http: Client,
     base_url: Url,
-    api_key: String,
+    api_key: ApiKey,
 }
 
 impl BacklogClient {
-    pub fn new(space_url: &str, api_key: &str) -> Result<Self, BalomaError> {
+    pub fn new(space_url: &str, api_key: &ApiKey) -> Result<Self, BalomaError> {
         let base = format!("{}/api/v2/", space_url.trim_end_matches('/'));
         let base_url = Url::parse(&base)
             .map_err(|e| BalomaError::config_invalid(format!("スペース URL が不正です: {e}")))?;
@@ -61,7 +62,7 @@ impl BacklogClient {
         Ok(Self {
             http,
             base_url,
-            api_key: api_key.to_string(),
+            api_key: api_key.clone(),
         })
     }
 
@@ -281,7 +282,7 @@ impl BacklogClient {
             .join(path)
             .map_err(|e| BalomaError::internal_error(format!("URL の構築に失敗: {e}")))?;
         let mut pairs = url.query_pairs_mut();
-        pairs.append_pair("apiKey", &self.api_key);
+        pairs.append_pair("apiKey", self.api_key.expose());
         for param in params {
             pairs.append_pair(&param.key, &param.value);
         }
@@ -317,11 +318,12 @@ impl BacklogClient {
             .map_err(|_| BalomaError::internal_error("リクエストの同時実行制限で失敗しました"))?;
 
         let response = build_request()?.send().await.map_err(|e| {
-            if e.is_timeout() || e.is_connect() {
-                BalomaError::network_error(format!("Backlog API に接続できません: {e}"))
+            let prefix = if e.is_timeout() || e.is_connect() {
+                "Backlog API に接続できません"
             } else {
-                BalomaError::network_error(format!("リクエストに失敗しました: {e}"))
-            }
+                "リクエストに失敗しました"
+            };
+            BalomaError::network_error(describe_reqwest_error(prefix, &e))
         })?;
 
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
@@ -366,7 +368,7 @@ impl BacklogClient {
         tokio::time::sleep(Duration::from_secs(wait_secs)).await;
 
         let retry_response = build_request()?.send().await.map_err(|e| {
-            BalomaError::network_error(format!("再試行リクエストに失敗しました: {e}"))
+            BalomaError::network_error(describe_reqwest_error("再試行リクエストに失敗しました", &e))
         })?;
 
         if retry_response.status() == StatusCode::TOO_MANY_REQUESTS {
@@ -397,13 +399,20 @@ impl BacklogClient {
         let status = response.status();
         if status.is_success() {
             return response.json::<T>().await.map_err(|e| {
-                BalomaError::internal_error(format!("レスポンスの解析に失敗しました: {e}"))
+                BalomaError::internal_error(describe_reqwest_error(
+                    "レスポンスの解析に失敗しました",
+                    &e,
+                ))
             });
         }
 
         let body = response.text().await.unwrap_or_default();
         Err(BalomaError::from_api_response(status.as_u16(), &body))
     }
+}
+
+fn describe_reqwest_error(prefix: &str, e: &reqwest::Error) -> String {
+    mask_secrets(&format!("{prefix}: {e}"))
 }
 
 fn seconds_until(reset_timestamp: u64) -> u64 {
@@ -461,11 +470,15 @@ mod tests {
     use httpmock::prelude::*;
 
     fn client_for(server: &MockServer) -> BacklogClient {
-        BacklogClient::new(&server.base_url(), "test-api-key").unwrap()
+        BacklogClient::new(&server.base_url(), &ApiKey::new("test-api-key")).unwrap()
     }
 
     fn client_for_base(base_url: &str) -> BacklogClient {
-        BacklogClient::new(base_url, "test-api-key").unwrap()
+        BacklogClient::new(base_url, &ApiKey::new("test-api-key")).unwrap()
+    }
+
+    fn client_with_key(base_url: &str, api_key: &str) -> BacklogClient {
+        BacklogClient::new(base_url, &ApiKey::new(api_key)).unwrap()
     }
 
     #[tokio::test]
@@ -683,6 +696,34 @@ mod tests {
         assert_eq!(uploaded.id, 999);
         assert_eq!(uploaded.name, "画面.png");
         mock.assert();
+    }
+
+    #[tokio::test]
+    async fn parse_response_error_does_not_leak_api_key() {
+        let secret = "parse-error-secret-key";
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/users/myself")
+                .query_param("apiKey", secret);
+            then.status(200)
+                .header("content-type", "text/html")
+                .body("<html>not json</html>");
+        });
+
+        let client = client_with_key(&server.base_url(), secret);
+        let err = client.get_myself().await.unwrap_err();
+        assert!(!err.message.contains(secret));
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn network_error_does_not_leak_api_key() {
+        let secret = "network-error-secret-key";
+        let client = client_with_key("http://127.0.0.1:1", secret);
+        let err = client.get_myself().await.unwrap_err();
+        assert_eq!(err.code, "network_error");
+        assert!(!err.message.contains(secret));
     }
 
     #[test]

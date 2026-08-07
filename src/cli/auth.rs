@@ -7,6 +7,7 @@ use crate::config::{self, Config, ConfigSource, LoadedConfig};
 use crate::error::BalomaError;
 use crate::models::User;
 use crate::output::{Output, OutputFormat};
+use crate::secrets::ApiKey;
 use crate::service::Service;
 
 #[derive(Args)]
@@ -44,7 +45,7 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     let file_config = config::load_file_only()?;
 
     let space_url = prompt_space_url(file_config.space_url.as_deref())?;
-    let api_key = prompt_api_key(file_config.api_key.as_deref())?;
+    let api_key = prompt_api_key(file_config.api_key.as_ref())?;
 
     // 保存する前に、入力された認証情報が実際に通るかを確かめる
     let service = Service::with_credentials(
@@ -148,7 +149,7 @@ fn prompt_space_url(existing: Option<&str>) -> Result<String, BalomaError> {
     }
 }
 
-fn prompt_api_key(existing: Option<&str>) -> Result<String, BalomaError> {
+fn prompt_api_key(existing: Option<&ApiKey>) -> Result<ApiKey, BalomaError> {
     let prompt = if existing.is_some() {
         "API キー (空入力で変更なし): "
     } else {
@@ -159,11 +160,9 @@ fn prompt_api_key(existing: Option<&str>) -> Result<String, BalomaError> {
         .map_err(|e| BalomaError::internal_error(format!("API キーの入力に失敗: {e}")))?;
 
     if input.is_empty() {
-        existing
-            .map(str::to_string)
-            .ok_or_else(BalomaError::config_missing)
+        existing.cloned().ok_or_else(BalomaError::config_missing)
     } else {
-        Ok(input)
+        Ok(ApiKey::new(input))
     }
 }
 

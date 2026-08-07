@@ -6,4 +6,5 @@ pub mod export;
 pub mod models;
 pub mod output;
 pub mod resolver;
+pub mod secrets;
 pub mod service;

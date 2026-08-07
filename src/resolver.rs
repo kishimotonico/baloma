@@ -585,6 +585,7 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secrets::ApiKey;
 
     fn statuses(items: &[(&str, u64)]) -> Vec<CachedStatus> {
         items
@@ -773,7 +774,7 @@ mod tests {
         let server = MockServer::start();
         project_refresh_mocks(&server);
 
-        let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
+        let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
         let cache_path = temp_cache_path("issue-type-resolve");
         let resolver = Resolver::with_cache_path(client, cache_path.clone());
 
@@ -811,7 +812,7 @@ mod tests {
             ]));
         });
 
-        let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
+        let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
         let cache_path = temp_cache_path("priority-resolve");
         let resolver = Resolver::with_cache_path(client, cache_path.clone());
 
@@ -830,7 +831,7 @@ mod tests {
         let server = MockServer::start();
         project_refresh_mocks(&server);
 
-        let client = BacklogClient::new(&server.base_url(), "test-key").unwrap();
+        let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
         let cache_path = temp_cache_path("custom-field-resolve");
         let resolver = Resolver::with_cache_path(client, cache_path.clone());
 

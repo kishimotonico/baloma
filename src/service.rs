@@ -13,6 +13,7 @@ use crate::config::{self, Config, LoadedConfig};
 use crate::error::BalomaError;
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
 use crate::resolver::{Resolver, custom_field_item_id};
+use crate::secrets::ApiKey;
 
 const PAGE_SIZE: u32 = 100;
 const MAX_COUNT: u32 = 100;
@@ -194,7 +195,7 @@ impl Service {
 
     pub fn with_credentials(
         space_url: String,
-        api_key: String,
+        api_key: ApiKey,
         default_project: Option<String>,
     ) -> Result<Self, BalomaError> {
         let loaded = LoadedConfig {
@@ -212,7 +213,7 @@ impl Service {
 
     fn from_loaded(loaded: LoadedConfig) -> Result<Self, BalomaError> {
         let space_url = loaded.config.space_url.as_deref().unwrap();
-        let api_key = loaded.config.api_key.as_deref().unwrap();
+        let api_key = loaded.config.api_key.as_ref().unwrap();
         let client = BacklogClient::new(space_url, api_key)?;
         let resolver = Resolver::new(client.clone());
 
@@ -1088,7 +1089,7 @@ mod tests {
     fn service_for(server: &MockServer) -> Service {
         Service::with_credentials(
             server.base_url(),
-            "test-key".to_string(),
+            ApiKey::new("test-key"),
             Some("PROJ".to_string()),
         )
         .unwrap()
