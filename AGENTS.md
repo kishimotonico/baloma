@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Backlog の課題を読み書きする Rust 製 CLI。仕様は docs/ 配下(requirements → cli-design → architecture → config の順に読む)。`docs/references/backlog-api/` に API リファレンスあり。
+Backlog の課題を読み書きする Rust 製 CLI。仕様は docs/ 配下(requirements → cli-design → architecture → config の順に読む)。意思決定の経緯は `docs/decisions/`、API リファレンスは `docs/references/backlog-api/` にあり。
 
 ## ルール
 
@@ -19,9 +19,9 @@ Backlog の課題を読み書きする Rust 製 CLI。仕様は docs/ 配下(req
 
 ## 開発フロー
 
-- requirements.md の実装順(5フェーズ)に従う。フェーズごとに `feat/<名前>` ブランチを切り、master にローカルでマージする(GitHub の PR は使わない)
+- 機能単位で `feat/<名前>` ブランチを切り、master にローカルでマージする(GitHub の PR は使わない)
 - コミットメッセージは日本語+プレフィックス(`feat:` `docs:` など)
-- 仕様書で「実装時に詰める」とされた項目は案を作って進めてよい。architecture.md の「実装時の検証事項」は実際の Backlog 環境が必要なので、検証のタイミングをユーザーに相談する
+- 仕様書で「実装時に詰める」とされた項目は案を作って進めてよい。実機検証が必要な事項は検証のタイミングをユーザーに相談し、確定した挙動は architecture.md の「API リファレンスにない実測仕様」に記録する
 - 実機検証はテスト用スペースで行う。認証情報はリポジトリ直下の `.env`(gitignore 済み)にあり、`set -a && source .env && set +a` で読み込んで使う。自動テスト(cargo test)からは使わないこと
 
 ## 参考

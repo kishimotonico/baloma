@@ -1,6 +1,6 @@
 # CLI 設計と使用イメージ
 
-コマンド名は `baloma` です。ここに載せるコマンド体系は仕様検討用のイメージであり、実装時に細部は変わり得ます。
+コマンド名は `baloma` です。
 
 ## コマンド体系
 
@@ -67,7 +67,7 @@ baloma issue view PROJ-123 --json
 baloma issue comment list PROJ-123
 ```
 
-一覧が一度に取得できる件数には API の上限(100件)があるため、`--all` は内部でページングを繰り返します。既定の件数や総件数の見せ方は、エージェントが「全件見た」と誤解しない形を実装時に詰めます。
+一覧の既定は20件で、`--count` で1〜100件(API の上限)を指定できます。`--all` は内部でページングを繰り返して全件を取得します(`--count` と排他)。続きがある場合は JSON では `meta.hasMore`、テキストでは stderr の注記で伝え、エージェントが「全件見た」と誤解しないようにします。
 
 ## 課題を書く
 
@@ -219,6 +219,17 @@ baloma api /issues -f "projectId[]=123" -f "statusId[]=1" -f "statusId[]=2"
 
 将来の権限制御では `api` コマンドも対象にする構想です([config.md](config.md) の検討事項を参照)。
 
+## JSON 出力の構造
+
+`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。一覧系では `meta` に件数情報が入ります。
+
+```json
+{
+  "data": [ { "key": "PROJ-123", "summary": "..." } ],
+  "meta": { "count": 20, "hasMore": true }
+}
+```
+
 ## エラー出力
 
 エラーは何が起きて、どうすれば直るかを1行で伝えます。診断情報なので stderr に出します。
@@ -240,4 +251,13 @@ $ baloma issue view PROJ-999
 }
 ```
 
-Backlog API の数値エラーコード(1〜13)は baloma の文字列コードに変換します(対応表は実装時に定義)。API が複数エラーを返した場合は先頭を `code` に使い、全件を JSON に含めます。
+Backlog API の数値エラーコード(1〜13)は `not_found` のような文字列コードに変換し、API が複数エラーを返した場合は先頭を `code` に使って全件を JSON に含めます。終了コードはエラー種別ごとに次のとおりです。
+
+| 終了コード | 意味 | 主な code |
+|---|---|---|
+| 2 | 入力や設定の誤り | invalid_request |
+| 3 | 認証エラー | authentication_error, mfa_required |
+| 4 | 対象が見つからない | not_found |
+| 5 | 権限・契約の制限 | forbidden, access_denied, licence_error |
+| 6 | レートリミット | rate_limited |
+| 7 | API・ネットワークの障害 | api_error, too_large_file, internal_error |
