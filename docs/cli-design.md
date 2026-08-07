@@ -208,12 +208,14 @@ baloma api /projects/PROJ/categories
 # POST(-f でフォームパラメータ)
 baloma api -X POST /projects/PROJ/versions -f name="v1.1.0"
 
-# 同一キーの複数指定は配列パラメータ(key[]=v1&key[]=v2)として送る
+# 配列パラメータはキーに [] を書いて繰り返し指定する
 baloma api /issues -f "projectId[]=123" -f "statusId[]=1" -f "statusId[]=2"
-
-# ページネーションの補助(検討中)
-baloma api /projects/PROJ/issues --paginate
 ```
+
+出力は API のレスポンスをそのまま返します。
+
+- 成功時は `--json` の有無にかかわらずレスポンスを stdout に出す(JSON なら整形する)。`--json` はエラー出力の形式にのみ影響する
+- JSON でないレスポンス(画像など)は生バイトのまま出す。端末へ直接出そうとした場合はエラーにし、リダイレクトを促す
 
 将来の権限制御では `api` コマンドも対象にする構想です([config.md](config.md) の検討事項を参照)。
 

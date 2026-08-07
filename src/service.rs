@@ -160,6 +160,19 @@ pub struct AttachAddResult {
     pub files: Vec<AttachedFile>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ApiRequestInput {
+    pub method: String,
+    pub path: String,
+    pub params: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApiResponse {
+    pub is_json: bool,
+    pub body: Vec<u8>,
+}
+
 /// 保存ファイル名の付け方。呼び出し側の用途で切り替える。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentNaming {
@@ -656,6 +669,34 @@ impl Service {
         Ok(AttachAddResult { files })
     }
 
+    pub async fn api_request(&self, input: ApiRequestInput) -> Result<ApiResponse, BalomaError> {
+        let path = input.path.trim().to_string();
+        validate_api_path(&path)?;
+        let params = parse_api_params(&input.params)?;
+
+        let method = reqwest::Method::from_bytes(input.method.as_bytes()).map_err(|_| {
+            BalomaError::internal_error(format!("不正な HTTP メソッド: {}", input.method))
+        })?;
+
+        let response = self.client.request_raw(method, &path, &params).await?;
+
+        let is_json = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("application/json"));
+
+        let body = response
+            .bytes()
+            .await
+            .map_err(|e| {
+                BalomaError::network_error(format!("レスポンスの読み取りに失敗しました: {e}"))
+            })?
+            .to_vec();
+
+        Ok(ApiResponse { is_json, body })
+    }
+
     async fn resolve_custom_field_params(
         &self,
         project_key: &str,
@@ -829,6 +870,53 @@ async fn download_attachment(
 
 pub fn default_count() -> u32 {
     DEFAULT_COUNT
+}
+
+const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定してください。例: /users";
+
+fn validate_api_path(path: &str) -> Result<(), BalomaError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return Err(BalomaError::invalid_request(
+            "API のパスが空です",
+            Some("例: baloma api /users".to_string()),
+        ));
+    }
+    if path.contains("://") || path.starts_with("//") {
+        return Err(BalomaError::invalid_request(
+            format!("API のパスに URL は指定できません: {path}"),
+            Some(API_PATH_HINT.to_string()),
+        ));
+    }
+    for segment in path.split('/') {
+        if segment == ".." {
+            return Err(BalomaError::invalid_request(
+                format!("API のパスに .. は指定できません: {path}"),
+                Some(API_PATH_HINT.to_string()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_api_params(params: &[String]) -> Result<Vec<Param>, BalomaError> {
+    let mut result = Vec::with_capacity(params.len());
+    for param in params {
+        let (key, value) = param.split_once('=').ok_or_else(|| {
+            BalomaError::invalid_request(
+                format!("パラメータの書式が不正です: {param}"),
+                Some("-f \"名前=値\" の形式で指定してください".to_string()),
+            )
+        })?;
+        if key.is_empty() {
+            return Err(BalomaError::invalid_request(
+                format!("パラメータの書式が不正です: {param}"),
+                Some("-f \"名前=値\" の形式で指定してください".to_string()),
+            ));
+        }
+        result.push(Param::new(key, value));
+    }
+    Ok(result)
 }
 
 fn project_key_from_issue_key(issue_key: &str) -> Result<String, BalomaError> {
@@ -2072,5 +2160,44 @@ mod tests {
             err.message
                 .contains("ファイルサイズが上限(50MiB)を超えています")
         );
+    }
+
+    #[test]
+    fn validate_api_path_rejects_empty() {
+        let err = validate_api_path("").unwrap_err();
+        assert_eq!(err.message, "API のパスが空です");
+        assert_eq!(err.hint.as_deref(), Some("例: baloma api /users"));
+
+        let err = validate_api_path("/").unwrap_err();
+        assert_eq!(err.message, "API のパスが空です");
+    }
+
+    #[test]
+    fn validate_api_path_rejects_url() {
+        let err = validate_api_path("https://evil.example/users").unwrap_err();
+        assert!(err.message.contains("URL は指定できません"));
+
+        let err = validate_api_path("//evil.example/users").unwrap_err();
+        assert!(err.message.contains("URL は指定できません"));
+    }
+
+    #[test]
+    fn validate_api_path_rejects_dot_dot() {
+        let err = validate_api_path("/users/../admin").unwrap_err();
+        assert!(err.message.contains(".. は指定できません"));
+    }
+
+    #[test]
+    fn parse_api_params_rejects_missing_equals() {
+        let err = parse_api_params(&["badparam".to_string()]).unwrap_err();
+        assert!(err.message.contains("パラメータの書式が不正です: badparam"));
+    }
+
+    #[test]
+    fn parse_api_params_allows_empty_value() {
+        let params = parse_api_params(&["name=".to_string()]).unwrap();
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].key, "name");
+        assert_eq!(params[0].value, "");
     }
 }

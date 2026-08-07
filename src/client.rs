@@ -146,6 +146,34 @@ impl BacklogClient {
         self.ensure_success(response).await
     }
 
+    /// 汎用 api コマンド用。任意のパスとメソッドでリクエストする。
+    /// GET はパラメータをクエリ文字列に、それ以外はフォームボディ
+    /// (application/x-www-form-urlencoded)に載せる。
+    pub async fn request_raw(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        params: &[Param],
+    ) -> Result<reqwest::Response, BalomaError> {
+        let is_get = method == reqwest::Method::GET;
+        let url = if is_get {
+            self.build_url(path, params)?
+        } else {
+            self.build_url(path, &[])?
+        };
+
+        let response = self
+            .send_with_retry(|| {
+                if is_get {
+                    Ok(self.http.get(url.clone()))
+                } else {
+                    Ok(self.form_request(self.http.request(method.clone(), url.clone()), params))
+                }
+            })
+            .await?;
+        self.ensure_success(response).await
+    }
+
     pub async fn create_issue(&self, params: &[Param]) -> Result<Issue, BalomaError> {
         self.post_form("issues", params).await
     }
@@ -649,5 +677,105 @@ mod tests {
             filename_from_content_disposition(header).as_deref(),
             Some("画面設計.txt")
         );
+    }
+
+    #[tokio::test]
+    async fn request_raw_get_puts_params_in_query() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-api-key")
+                .query_param("projectId[]", "123")
+                .query_param("statusId[]", "1")
+                .query_param("statusId[]", "2");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body("[]");
+        });
+
+        let client = client_for(&server);
+        let params = [
+            Param::new("projectId[]", "123"),
+            Param::new("statusId[]", "1"),
+            Param::new("statusId[]", "2"),
+        ];
+        let response = client
+            .request_raw(reqwest::Method::GET, "/issues", &params)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn request_raw_post_sends_form_urlencoded_body() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/projects/PROJ/versions")
+                .query_param("apiKey", "test-api-key")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .form_urlencoded_tuple("name", "v1.1.0");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"id":1,"name":"v1.1.0"}"#);
+        });
+
+        let client = client_for(&server);
+        let params = [Param::new("name", "v1.1.0")];
+        let response = client
+            .request_raw(reqwest::Method::POST, "/projects/PROJ/versions", &params)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn request_raw_delete_sends_form_urlencoded_body() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(DELETE)
+                .path("/api/v2/issues/PROJ-1")
+                .query_param("apiKey", "test-api-key")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .form_urlencoded_tuple("notify", "false");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"id":1}"#);
+        });
+
+        let client = client_for(&server);
+        let params = [Param::new("notify", "false")];
+        let response = client
+            .request_raw(reqwest::Method::DELETE, "/issues/PROJ-1", &params)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn request_raw_preserves_repeated_keys() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-api-key")
+                .query_param("statusId[]", "1")
+                .query_param("statusId[]", "2");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body("[]");
+        });
+
+        let client = client_for(&server);
+        let params = [Param::new("statusId[]", "1"), Param::new("statusId[]", "2")];
+        client
+            .request_raw(reqwest::Method::GET, "/issues", &params)
+            .await
+            .unwrap();
+        mock.assert();
     }
 }

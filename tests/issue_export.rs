@@ -29,11 +29,11 @@ fn baloma(home: &TestHome) -> std::process::Command {
     cmd
 }
 
-fn issue_body() -> serde_json::Value {
+fn issue_body_for(key: &str, id: u64) -> serde_json::Value {
     json!({
-        "id": 1,
+        "id": id,
         "projectId": 1,
-        "issueKey": "PROJ-123",
+        "issueKey": key,
         "summary": "ログイン画面のエラー",
         "description": "本番環境でログイン時に 500 エラーが発生する。",
         "issueType": { "id": 1, "name": "バグ" },
@@ -46,6 +46,10 @@ fn issue_body() -> serde_json::Value {
         "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
         "updated": "2026-07-30T08:09:49Z",
     })
+}
+
+fn issue_body() -> serde_json::Value {
+    issue_body_for("PROJ-123", 1)
 }
 
 fn comments_body() -> serde_json::Value {
@@ -520,4 +524,88 @@ fn export_replaces_previous_output_completely() {
     let issue_md = std::fs::read_to_string(issue_dir.join("issue.md")).unwrap();
     assert!(issue_md.contains("attachments/12345_画面設計.png"));
     assert!(!issue_md.contains("12347_修正案.png"));
+}
+
+#[test]
+fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
+    let home = TestHome::new("export_partial_replace_failure");
+    let server = MockServer::start();
+    let output_dir = home.0.join("export");
+    std::fs::create_dir_all(&output_dir).unwrap();
+
+    // export.rs は既存の出力先を remove_dir_all で消してから rename する。
+    // 課題キーと同名の通常ファイルがあると remove_dir_all が失敗し、
+    // その課題だけ置換されない(後続の課題も未置換として報告される)。
+    std::fs::write(output_dir.join("PROJ-2"), "blocking file").unwrap();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-1")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body_for("PROJ-1", 1));
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-1/comments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-2")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body_for("PROJ-2", 2));
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-2/comments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-1",
+            "PROJ-2",
+            "--no-attachments",
+            "--json",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let parsed: serde_json::Value = serde_json::from_str(stderr.trim()).unwrap();
+    assert_eq!(parsed["error"]["code"], "internal_error");
+    assert_eq!(
+        parsed["error"]["details"]["replacedIssueKeys"],
+        json!(["PROJ-1"])
+    );
+    assert_eq!(
+        parsed["error"]["details"]["pendingIssueKeys"],
+        json!(["PROJ-2"])
+    );
+
+    let proj1_dir = output_dir.join("PROJ-1");
+    assert!(proj1_dir.is_dir());
+    let proj1_issue_md = std::fs::read_to_string(proj1_dir.join("issue.md")).unwrap();
+    assert!(proj1_issue_md.contains("key: PROJ-1"));
+
+    let proj2_path = output_dir.join("PROJ-2");
+    assert!(proj2_path.is_file());
+    assert_eq!(
+        std::fs::read_to_string(&proj2_path).unwrap(),
+        "blocking file"
+    );
 }
