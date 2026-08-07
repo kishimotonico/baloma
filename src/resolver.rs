@@ -13,17 +13,18 @@ use crate::models::{CustomFieldDefinition, User};
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const CACHE_FILE_NAME: &str = "resolver.json";
+/// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
+/// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
+const CACHE_FORMAT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CachedUser {
     id: u64,
     /// ログイン ID。Nulab アカウント統合済みスペースでは null になりうる
-    #[serde(default)]
     user_id: Option<String>,
     name: String,
     /// Nulab アカウントの uniqueId。クラシックアカウントでは null
-    #[serde(default)]
     unique_id: Option<String>,
 }
 
@@ -76,7 +77,6 @@ pub(crate) struct CachedCustomField {
     id: u64,
     type_id: u64,
     name: String,
-    #[serde(default)]
     items: Vec<CachedCustomFieldItem>,
 }
 
@@ -94,22 +94,34 @@ struct ProjectCacheEntry {
     /// API の表示順を保つ。候補一覧のエラーメッセージが毎回同じ順で出るようにするため
     statuses: Vec<CachedStatus>,
     users: Vec<CachedUser>,
-    #[serde(default)]
     issue_types: Vec<CachedIssueType>,
-    #[serde(default)]
     custom_fields: Vec<CachedCustomField>,
     last_updated: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ResolverCacheData {
+    /// フィールド欠落時はパース失敗となり、キャッシュ全体が破棄される
+    version: u32,
     myself_id: Option<u64>,
     myself_last_updated: Option<u64>,
-    #[serde(default)]
     priorities: Vec<CachedPriority>,
     priorities_last_updated: Option<u64>,
     projects: HashMap<String, ProjectCacheEntry>,
+}
+
+impl Default for ResolverCacheData {
+    fn default() -> Self {
+        Self {
+            version: CACHE_FORMAT_VERSION,
+            myself_id: None,
+            myself_last_updated: None,
+            priorities: vec![],
+            priorities_last_updated: None,
+            projects: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -589,7 +601,10 @@ fn load_from_file(path: &Path) -> ResolverCacheData {
     if content.trim().is_empty() {
         return ResolverCacheData::default();
     }
-    serde_json::from_str(&content).unwrap_or_default()
+    match serde_json::from_str::<ResolverCacheData>(&content) {
+        Ok(data) if data.version == CACHE_FORMAT_VERSION => data,
+        _ => ResolverCacheData::default(),
+    }
 }
 
 fn is_expired(last_updated: u64) -> bool {
@@ -671,6 +686,25 @@ mod tests {
         assert_eq!(cache.get_status_id("A", "未対応"), Some(1));
         assert_eq!(cache.get_status_id("B", "Open"), Some(10));
         assert_eq!(cache.get_status_id("A", "Open"), None);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    /// version を持たない旧形式のキャッシュは、TTL 内でもバージョン不一致で
+    /// 全体が破棄される(uniqueId が None に化けたまま名前一致でヒットすると
+    /// 別ユーザーの uniqueId との衝突を見落として誤解決しうるため)
+    #[test]
+    fn old_format_cache_without_version_is_discarded() {
+        let path = temp_cache_path("old-format");
+        let old_json = format!(
+            r#"{{"myselfId":null,"myselfLastUpdated":null,"priorities":[],"prioritiesLastUpdated":null,"projects":{{"PROJ":{{"id":1,"statuses":[],"users":[{{"id":2,"userId":"yamada","name":"山田太郎"}}],"issueTypes":[],"customFields":[],"lastUpdated":{}}}}}}}"#,
+            now_secs()
+        );
+        fs::write(&path, old_json).unwrap();
+
+        let cache = ResolverCache::with_path(path.clone());
+        assert_eq!(cache.get_project_id("PROJ"), None);
+        assert!(cache.find_user_matches("PROJ", "yamada").is_empty());
 
         let _ = fs::remove_file(&path);
     }
