@@ -339,6 +339,31 @@ pub struct ExportArgs {
     pub full: bool,
 }
 
+pub(crate) fn command_path(command: &IssueCommand) -> String {
+    match command {
+        IssueCommand::List(_) => "issue list".to_string(),
+        IssueCommand::View(_) => "issue view".to_string(),
+        IssueCommand::Create(_) => "issue create".to_string(),
+        IssueCommand::Update(_) => "issue update".to_string(),
+        IssueCommand::Export(_) => "issue export".to_string(),
+        IssueCommand::Comment(args) => {
+            let subcommand = match args.command {
+                CommentCommand::List(_) => "list",
+                CommentCommand::Add(_) => "add",
+            };
+            format!("issue comment {subcommand}")
+        }
+        IssueCommand::Attach(args) => {
+            let subcommand = match args.command {
+                AttachCommand::List(_) => "list",
+                AttachCommand::Download(_) => "download",
+                AttachCommand::Add(_) => "add",
+            };
+            format!("issue attach {subcommand}")
+        }
+    }
+}
+
 pub async fn run(args: IssueArgs, format: OutputFormat) -> Result<i32, BalomaError> {
     let output = Output::new(format);
     match args.command {

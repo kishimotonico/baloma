@@ -34,6 +34,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
+    /// 詳細な診断ログを stderr に出力する
+    #[arg(long, global = true)]
+    pub verbose: bool,
+
     /// ヘルプを表示する
     #[arg(short = 'h', long, global = true, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
@@ -59,6 +63,21 @@ pub enum Command {
 impl Cli {
     pub fn output_format(&self) -> OutputFormat {
         OutputFormat::from_json_flag(self.json)
+    }
+}
+
+pub fn command_path(cli: &Cli) -> String {
+    match &cli.command {
+        Command::Auth(args) => {
+            let subcommand = match args.command {
+                auth::AuthCommand::Login => "login",
+                auth::AuthCommand::Logout => "logout",
+                auth::AuthCommand::Status => "status",
+            };
+            format!("auth {subcommand}")
+        }
+        Command::Issue(args) => issue::command_path(&args.command),
+        Command::Api(_) => "api".to_string(),
     }
 }
 

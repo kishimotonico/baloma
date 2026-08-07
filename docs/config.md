@@ -18,6 +18,8 @@ BALOMA_API_KEY="xxxx"
 BALOMA_DEFAULT_PROJECT="MYAPP"
 ```
 
+このほか `BALOMA_LOG` でログレベルを変更できます(既定は `info`。詳細は [cli-design.md](cli-design.md) のログを参照)。
+
 ## 権限制御(将来構想)
 
 Backlog の API キーはユーザーの全権限を持ち、GitHub の fine-grained token のようなきめ細かいアクセス制御ができません。そこで「どのプロジェクトに対して何の操作を許可するか」を CLI 側で制御する仕組みを構想しています。ただし最初から作り込まず、v1 では実装しません。

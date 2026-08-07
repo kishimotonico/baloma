@@ -3,6 +3,7 @@ pub mod client;
 pub mod config;
 pub mod error;
 pub mod export;
+pub mod logging;
 pub mod models;
 pub mod output;
 pub mod resolver;

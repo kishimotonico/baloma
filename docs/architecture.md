@@ -26,6 +26,7 @@ baloma/
     ├── config.rs       # 設定の読込とマージ
     ├── client.rs       # Backlog API クライアント
     ├── secrets.rs      # API キーの保持型とマスク処理
+    ├── logging.rs      # ファイルログの初期化と古いログの削除
     ├── models.rs       # Issue / Comment / Attachment などの型定義
     ├── output.rs       # テキストと --json の出し分け
     └── export.rs       # エクスポート処理
@@ -54,7 +55,8 @@ baloma/
 | TOML | toml | 設定ファイルの読込 |
 | エラー | thiserror | 単一の `BalomaError`(コード・メッセージ・ヒント・終了コードを持つ)に `Error` を導出する。終了コードをエラーの型から決めるため anyhow は使わず、型付きのまま伝播させる |
 | URL | url | スペース URL の検証と正規化、クエリ文字列の組み立て |
-| 設定パス | directories | `~/.config/baloma/` と `~/.cache/baloma/` の解決 |
+| 設定パス | directories | `~/.config/baloma/` と `~/.cache/baloma/`、ログ置き場 `~/.local/state/baloma/` の解決 |
+| ログ | tracing + tracing-subscriber | 計装とファイルログ。tracing-appender は使わない(後述の logging を参照) |
 | 対話入力 | rpassword | `auth login` の API キー入力(エコーなし) |
 | Content-Disposition | content_disposition | RFC 5987 形式のファイル名のパース |
 | YAML | serde_yaml_ng | エクスポートの front matter 生成 |
@@ -93,6 +95,14 @@ baloma/
 
 - `ApiKey` 型: API キーを包む newtype。`Debug` は `***` を出力し `Display` は実装しない。生の値は `expose()` でのみ取り出せる。設定・クライアントなどキーを保持する型はすべてこの型を使い、`{:?}` 経由の漏洩を構造的に防ぐ
 - `mask_secrets(text)`: 文字列中の `apiKey=<値>` を `apiKey=***` に置換する。値の終端は `&` `#` 空白・引用符などで判定し、percent-encoded 値や空値も扱う。エラーメッセージやログなど、外部由来の文字列を出力する直前の補助防御として使う
+
+### logging
+
+- tracing-subscriber の初期化。ログファイル(仕様は [cli-design.md](cli-design.md) のログを参照)を起動時に日付名で開き、14日より古いログを削除する
+- 短命な CLI なのでプロセス内ローテーションはせず、書き込みも同期で行う。tracing-appender は使わない(non-blocking writer は `process::exit` で flush されない問題があり、ファイルパーミッションも制御できないため)。main は `ExitCode` を返す構成にし、exit 前にデストラクタが走ることを保証する
+- ディレクトリは 0700、ファイルは作成時から 0600 で開く(後から chmod しない)
+- reqwest のエラーや URL を生のまま tracing フィールドへ渡さない。URL はパス抽出(クエリ除去)、エラーメッセージは `mask_secrets` を通した文字列に変換してから記録する
+- 初期化に失敗してもログなしで続行し、CLI の本来動作を妨げない
 
 ### models
 

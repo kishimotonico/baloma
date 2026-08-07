@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, StatusCode, Url};
 use serde::de::DeserializeOwned;
@@ -144,8 +144,9 @@ impl BacklogClient {
     ) -> Result<reqwest::Response, BalomaError> {
         let path = format!("issues/{issue_key_or_id}/attachments/{attachment_id}");
         let url = self.build_url(&path, &[])?;
+        let log_path = url.path();
         let response = self
-            .send_with_retry(|| Ok(self.http.get(url.clone())))
+            .send_with_retry("GET", log_path, || Ok(self.http.get(url.clone())))
             .await?;
         self.ensure_success(response).await
     }
@@ -167,8 +168,9 @@ impl BacklogClient {
         };
         self.ensure_api_url_within_base(&url, path)?;
 
+        let log_path = url.path();
         let response = self
-            .send_with_retry(|| {
+            .send_with_retry(method.as_str(), log_path, || {
                 if is_get {
                     Ok(self.http.get(url.clone()))
                 } else {
@@ -207,8 +209,9 @@ impl BacklogClient {
         bytes: Vec<u8>,
     ) -> Result<UploadedAttachment, BalomaError> {
         let url = self.build_url("space/attachment", &[])?;
+        let log_path = url.path();
         let file_name = file_name.to_string();
-        self.request_with_retry(|| {
+        self.request_with_retry("POST", log_path, || {
             let part = reqwest::multipart::Part::bytes(bytes.clone())
                 .file_name(file_name.clone())
                 .mime_str("application/octet-stream")
@@ -225,7 +228,8 @@ impl BacklogClient {
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, BalomaError> {
         let url = self.build_url(path, &[])?;
-        self.request_with_retry(|| Ok(self.http.get(url.clone())))
+        let log_path = url.path();
+        self.request_with_retry("GET", log_path, || Ok(self.http.get(url.clone())))
             .await
     }
 
@@ -235,7 +239,8 @@ impl BacklogClient {
         params: &[Param],
     ) -> Result<T, BalomaError> {
         let url = self.build_url(path, params)?;
-        self.request_with_retry(|| Ok(self.http.get(url.clone())))
+        let log_path = url.path();
+        self.request_with_retry("GET", log_path, || Ok(self.http.get(url.clone())))
             .await
     }
 
@@ -245,8 +250,11 @@ impl BacklogClient {
         params: &[Param],
     ) -> Result<T, BalomaError> {
         let url = self.build_url(path, &[])?;
-        self.request_with_retry(|| Ok(self.form_request(self.http.post(url.clone()), params)))
-            .await
+        let log_path = url.path();
+        self.request_with_retry("POST", log_path, || {
+            Ok(self.form_request(self.http.post(url.clone()), params))
+        })
+        .await
     }
 
     async fn patch_form<T: DeserializeOwned>(
@@ -255,8 +263,11 @@ impl BacklogClient {
         params: &[Param],
     ) -> Result<T, BalomaError> {
         let url = self.build_url(path, &[])?;
-        self.request_with_retry(|| Ok(self.form_request(self.http.patch(url.clone()), params)))
-            .await
+        let log_path = url.path();
+        self.request_with_retry("PATCH", log_path, || {
+            Ok(self.form_request(self.http.patch(url.clone()), params))
+        })
+        .await
     }
 
     fn form_request(
@@ -310,6 +321,8 @@ impl BacklogClient {
 
     async fn send_with_retry(
         &self,
+        method: &str,
+        path: &str,
         build_request: impl Fn() -> Result<reqwest::RequestBuilder, BalomaError>,
     ) -> Result<reqwest::Response, BalomaError> {
         let _permit = REQUEST_SEMAPHORE
@@ -317,18 +330,21 @@ impl BacklogClient {
             .await
             .map_err(|_| BalomaError::internal_error("リクエストの同時実行制限で失敗しました"))?;
 
+        let started = Instant::now();
         let response = build_request()?.send().await.map_err(|e| {
             let prefix = if e.is_timeout() || e.is_connect() {
                 "Backlog API に接続できません"
             } else {
                 "リクエストに失敗しました"
             };
-            BalomaError::network_error(describe_reqwest_error(prefix, &e))
+            BalomaError::network_error(log_http_failure(method, path, started.elapsed(), prefix, e))
         })?;
+
+        log_http_response(method, path, response.status().as_u16(), started.elapsed());
 
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
             return self
-                .handle_rate_limit_and_retry_raw(build_request, response)
+                .handle_rate_limit_and_retry_raw(method, path, build_request, response)
                 .await;
         }
 
@@ -337,14 +353,18 @@ impl BacklogClient {
 
     async fn request_with_retry<T: DeserializeOwned>(
         &self,
+        method: &str,
+        path: &str,
         build_request: impl Fn() -> Result<reqwest::RequestBuilder, BalomaError>,
     ) -> Result<T, BalomaError> {
-        let response = self.send_with_retry(build_request).await?;
+        let response = self.send_with_retry(method, path, build_request).await?;
         self.parse_response(response).await
     }
 
     async fn handle_rate_limit_and_retry_raw(
         &self,
+        method: &str,
+        path: &str,
         build_request: impl Fn() -> Result<reqwest::RequestBuilder, BalomaError>,
         response: reqwest::Response,
     ) -> Result<reqwest::Response, BalomaError> {
@@ -365,11 +385,27 @@ impl BacklogClient {
         }
 
         eprintln!("レート制限に達しました。{wait_secs} 秒待機して再試行します…");
+        tracing::info!(wait_secs, "rate limit wait");
         tokio::time::sleep(Duration::from_secs(wait_secs)).await;
 
+        tracing::debug!(method, path, "retrying after rate limit");
+        let started = Instant::now();
         let retry_response = build_request()?.send().await.map_err(|e| {
-            BalomaError::network_error(describe_reqwest_error("再試行リクエストに失敗しました", &e))
+            BalomaError::network_error(log_http_failure(
+                method,
+                path,
+                started.elapsed(),
+                "再試行リクエストに失敗しました",
+                e,
+            ))
         })?;
+
+        log_http_response(
+            method,
+            path,
+            retry_response.status().as_u16(),
+            started.elapsed(),
+        );
 
         if retry_response.status() == StatusCode::TOO_MANY_REQUESTS {
             let body = retry_response.text().await.unwrap_or_default();
@@ -401,7 +437,7 @@ impl BacklogClient {
             return response.json::<T>().await.map_err(|e| {
                 BalomaError::internal_error(describe_reqwest_error(
                     "レスポンスの解析に失敗しました",
-                    &e,
+                    e,
                 ))
             });
         }
@@ -411,8 +447,37 @@ impl BacklogClient {
     }
 }
 
-fn describe_reqwest_error(prefix: &str, e: &reqwest::Error) -> String {
+fn describe_reqwest_error(prefix: &str, e: reqwest::Error) -> String {
+    let e = e.without_url();
     mask_secrets(&format!("{prefix}: {e}"))
+}
+
+fn log_http_failure(
+    method: &str,
+    path: &str,
+    elapsed: Duration,
+    prefix: &str,
+    e: reqwest::Error,
+) -> String {
+    let message = describe_reqwest_error(prefix, e);
+    tracing::warn!(
+        method = method,
+        path = path,
+        elapsed_ms = elapsed.as_millis() as u64,
+        error = %message,
+        "HTTP request failed"
+    );
+    message
+}
+
+fn log_http_response(method: &str, path: &str, status: u16, elapsed: Duration) {
+    tracing::info!(
+        method = method,
+        path = path,
+        status = status,
+        elapsed_ms = elapsed.as_millis() as u64,
+        "HTTP request"
+    );
 }
 
 fn seconds_until(reset_timestamp: u64) -> u64 {
