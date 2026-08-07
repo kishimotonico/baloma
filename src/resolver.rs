@@ -690,27 +690,26 @@ mod tests {
         let _ = fs::remove_file(&path);
     }
 
-    /// version を持たない旧形式のキャッシュは、TTL 内でもバージョン不一致で
-    /// 全体が破棄される(uniqueId が None に化けたまま名前一致でヒットすると
-    /// 別ユーザーの uniqueId との衝突を見落として誤解決しうるため)
+    /// version が一致しないキャッシュは TTL 内でも全体が破棄される
     #[test]
-    fn old_format_cache_without_version_is_discarded() {
-        let path = temp_cache_path("old-format");
-        let old_json = format!(
-            r#"{{"myselfId":null,"myselfLastUpdated":null,"priorities":[],"prioritiesLastUpdated":null,"projects":{{"PROJ":{{"id":1,"statuses":[],"users":[{{"id":2,"userId":"yamada","name":"山田太郎"}}],"issueTypes":[],"customFields":[],"lastUpdated":{}}}}}}}"#,
-            now_secs()
-        );
-        fs::write(&path, old_json).unwrap();
+    fn cache_with_version_mismatch_is_discarded() {
+        let path = temp_cache_path("version-mismatch");
+        let mut cache = ResolverCache::with_path(path.clone());
+        cache.set_project("PROJ", 1, vec![], vec![], vec![], vec![]);
+        assert_eq!(cache.get_project_id("PROJ"), Some(1));
+
+        let mut data = load_from_file(&path);
+        data.version = CACHE_FORMAT_VERSION + 1;
+        fs::write(&path, serde_json::to_string(&data).unwrap()).unwrap();
 
         let cache = ResolverCache::with_path(path.clone());
         assert_eq!(cache.get_project_id("PROJ"), None);
-        assert!(cache.find_user_matches("PROJ", "yamada").is_empty());
 
         let _ = fs::remove_file(&path);
     }
 
     #[test]
-    fn user_matches_by_name_or_login_id() {
+    fn user_matches_by_name_login_id_or_unique_id() {
         let path = temp_cache_path("user-match");
         let mut cache = ResolverCache::with_path(path.clone());
 

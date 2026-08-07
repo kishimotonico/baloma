@@ -19,7 +19,6 @@ pub struct User {
 #[serde(rename_all = "camelCase")]
 pub struct NulabAccount {
     pub unique_id: String,
-    pub name: String,
 }
 
 impl User {
@@ -435,7 +434,6 @@ mod tests {
             mail_address: None,
             nulab_account: Some(NulabAccount {
                 unique_id: "taro_yamada".to_string(),
-                name: "山田太郎".to_string(),
             }),
         };
         assert_eq!(user.display_id(), "yamada");

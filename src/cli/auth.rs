@@ -212,6 +212,7 @@ fn source_label(source: ConfigSource) -> &'static str {
 #[serde(rename_all = "camelCase")]
 struct UserSummary {
     id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     user_id: Option<String>,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
