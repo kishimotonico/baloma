@@ -14,6 +14,17 @@ use crate::service::{
     CommentListInput, IssueCreateInput, IssueListInput, IssueUpdateInput, Service, default_count,
 };
 
+/// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
+macro_rules! long_about_with_name_resolver_note {
+    ($title:literal) => {
+        concat!(
+            $title,
+            "\n\n名前で指定する項目は、誤った名前でも有効な候補をエラーに列挙します。",
+            "選択肢を事前に調べず、まずそのまま指定して構いません。"
+        )
+    };
+}
+
 #[derive(Args)]
 #[command(
     help_template = CLI_HELP_TEMPLATE,
@@ -29,12 +40,17 @@ pub struct IssueArgs {
 #[derive(Subcommand)]
 pub enum IssueCommand {
     /// 課題の一覧・検索(単一プロジェクト内)
+    #[command(long_about = long_about_with_name_resolver_note!(
+        "課題の一覧・検索(単一プロジェクト内)"
+    ))]
     List(ListArgs),
     /// 課題の詳細表示
     View(ViewArgs),
     /// 課題の作成
+    #[command(long_about = long_about_with_name_resolver_note!("課題の作成"))]
     Create(CreateArgs),
     /// 課題の更新
+    #[command(long_about = long_about_with_name_resolver_note!("課題の更新"))]
     Update(UpdateArgs),
     /// コメント操作
     Comment(CommentArgs),
