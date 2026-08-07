@@ -237,3 +237,24 @@ fn api_non_json_response_writes_raw_bytes() {
     assert_eq!(output.stdout, vec![0x89, 0x50, 0x4E, 0x47]);
     icon_mock.assert();
 }
+
+#[test]
+fn api_rejects_path_outside_api_v2_without_sending_request() {
+    let home = TestHome::new("api_rejects_path_outside_api_v2");
+    let server = MockServer::start();
+
+    let catch_all_mock = server.mock(|when, then| {
+        when.method(GET);
+        then.status(200).body("[]");
+    });
+
+    let output = baloma(&home)
+        .args(["api", "/%2e%2e/evil"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    catch_all_mock.assert_calls(0);
+}
