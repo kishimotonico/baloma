@@ -28,6 +28,7 @@ fn baloma(home: &TestHome) -> std::process::Command {
     cmd.env("HOME", &home.0)
         .env("XDG_CONFIG_HOME", home.0.join("config"))
         .env("XDG_CACHE_HOME", home.0.join("cache"))
+        .env("XDG_STATE_HOME", home.0.join("state"))
         .env("APPDATA", home.0.join("roaming"))
         .env("LOCALAPPDATA", home.0.join("local"))
         .env_remove("BALOMA_DEFAULT_PROJECT");
