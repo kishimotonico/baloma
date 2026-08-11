@@ -256,6 +256,7 @@ impl Service {
         }
     }
 
+    #[tracing::instrument(skip_all)]
     pub async fn list_issues(&self, input: IssueListInput) -> Result<IssueListResult, BalomaError> {
         let project_key = self.resolve_project_key(input.project)?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
@@ -319,6 +320,7 @@ impl Service {
         let has_more = fetched.len() > count as usize;
         let issues: Vec<Issue> = fetched.into_iter().take(count as usize).collect();
         let displayed = issues.len();
+        tracing::debug!(count = displayed, has_more, "issues listed");
 
         Ok(IssueListResult {
             issues,
@@ -330,6 +332,7 @@ impl Service {
     async fn fetch_all_issues(&self, base_params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
         let mut all = Vec::new();
         let mut offset = 0u32;
+        let mut pages = 0u32;
 
         loop {
             let mut params = base_params.to_vec();
@@ -339,6 +342,7 @@ impl Service {
             let batch = self.client.get_issues(&params).await?;
             let batch_len = batch.len();
             all.extend(batch);
+            pages += 1;
 
             if batch_len < PAGE_SIZE as usize {
                 break;
@@ -346,9 +350,11 @@ impl Service {
             offset += PAGE_SIZE;
         }
 
+        tracing::debug!(pages, total = all.len(), "fetched all issue pages");
         Ok(all)
     }
 
+    #[tracing::instrument(skip_all, fields(issue = %issue_key))]
     pub async fn get_issue(&self, issue_key: &str) -> Result<Issue, BalomaError> {
         self.client
             .get_issue(issue_key)
@@ -356,6 +362,7 @@ impl Service {
             .map_err(|err| with_issue_context(err, issue_key))
     }
 
+    #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub async fn list_comments(
         &self,
         input: CommentListInput,
@@ -395,6 +402,7 @@ impl Service {
         })
     }
 
+    #[tracing::instrument(skip_all, fields(issue = %issue_key))]
     pub async fn fetch_all_comments(&self, issue_key: &str) -> Result<Vec<Comment>, BalomaError> {
         let mut all: Vec<Comment> = Vec::new();
         let mut min_id: Option<u64> = None;
@@ -437,9 +445,11 @@ impl Service {
             min_id = Some(last_id);
         }
 
+        tracing::debug!(total = all.len(), "fetched all comments");
         Ok(all)
     }
 
+    #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub async fn list_attachments(
         &self,
         input: AttachmentListInput,
@@ -502,6 +512,7 @@ impl Service {
         .await
     }
 
+    #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub async fn download_attachments(
         &self,
         input: AttachmentDownloadInput,
@@ -510,6 +521,11 @@ impl Service {
         let all_attachments = self.fetch_issue_attachments(&issue_key).await?;
 
         let selected = select_attachments(&all_attachments, &input)?;
+        tracing::debug!(
+            selected = selected.len(),
+            available = all_attachments.len(),
+            "downloading attachments"
+        );
         if selected.is_empty() {
             return Ok(AttachmentDownloadResult {
                 files: Vec::new(),
@@ -530,6 +546,7 @@ impl Service {
         Ok(AttachmentDownloadResult { files, count })
     }
 
+    #[tracing::instrument(skip_all)]
     pub async fn create_issue(&self, input: IssueCreateInput) -> Result<Issue, BalomaError> {
         let project_key = self.resolve_project_key(input.project)?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
@@ -568,9 +585,12 @@ impl Service {
 
         // 作成時の not_found はプロジェクトや種別に対するものなので、
         // 課題キー向けのメッセージ(with_issue_context)には差し替えない
-        self.client.create_issue(&params).await
+        let created = self.client.create_issue(&params).await?;
+        tracing::debug!(issue = %created.issue_key, "issue created");
+        Ok(created)
     }
 
+    #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub async fn update_issue(&self, input: IssueUpdateInput) -> Result<Issue, BalomaError> {
         let issue_key = input.issue_key.clone();
         let project_key = project_key_from_issue_key(&issue_key)?;
@@ -623,12 +643,14 @@ impl Service {
             return Err(BalomaError::no_changes_specified());
         }
 
+        tracing::debug!(fields = params.len(), "updating issue");
         self.client
             .update_issue(&issue_key, &params)
             .await
             .map_err(|err| with_issue_context(err, &issue_key))
     }
 
+    #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub async fn add_comment(
         &self,
         input: CommentAddInput,
@@ -657,9 +679,15 @@ impl Service {
             ));
         }
 
+        tracing::debug!(
+            comment_id = comment.id,
+            attachments = uploaded.len(),
+            "comment added"
+        );
         Ok(CommentAddResult { comment, issue_key })
     }
 
+    #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub async fn add_attachments(
         &self,
         input: AttachAddInput,
@@ -691,9 +719,11 @@ impl Service {
 
         let files = match_uploaded_attachments(&uploaded, appeared)?;
 
+        tracing::debug!(files = files.len(), "attachments added");
         Ok(AttachAddResult { files })
     }
 
+    #[tracing::instrument(skip_all)]
     pub async fn api_request(&self, input: ApiRequestInput) -> Result<ApiResponse, BalomaError> {
         let path = input.path.trim().to_string();
         validate_api_path(&path)?;
