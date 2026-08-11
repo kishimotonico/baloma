@@ -334,9 +334,11 @@ impl Resolver {
         }
     }
 
+    #[tracing::instrument(skip_all, fields(project = %project_key))]
     pub async fn resolve_project_id(&self, project_key: &str) -> Result<u64, BalomaError> {
         let key = project_key.to_uppercase();
         if let Some(id) = self.cache.lock().unwrap().get_project_id(&key) {
+            tracing::debug!(id, source = "cache", "resolved project");
             return Ok(id);
         }
 
@@ -345,9 +347,11 @@ impl Resolver {
             .lock()
             .unwrap()
             .get_project_id(&key)
+            .inspect(|id| tracing::debug!(id, source = "api", "resolved project"))
             .ok_or_else(|| BalomaError::resolver_not_found(ResolverKind::Project, &key, &[]))
     }
 
+    #[tracing::instrument(skip_all, fields(status = %status_name))]
     pub async fn resolve_status_id(
         &self,
         project_key: &str,
@@ -356,6 +360,7 @@ impl Resolver {
         let key = project_key.to_uppercase();
 
         if let Some(id) = self.cache.lock().unwrap().get_status_id(&key, status_name) {
+            tracing::debug!(id, source = "cache", "resolved status");
             return Ok(id);
         }
 
@@ -365,6 +370,7 @@ impl Resolver {
 
         let cache = self.cache.lock().unwrap();
         if let Some(id) = cache.get_status_id(&key, status_name) {
+            tracing::debug!(id, source = "api", "resolved status");
             return Ok(id);
         }
 
@@ -390,13 +396,20 @@ impl Resolver {
         }
 
         let statuses = self.cache.lock().unwrap().project_statuses(&key);
-        Ok(statuses
+        let ids: Vec<u64> = statuses
             .iter()
             .filter(|status| !excluded.contains(status.name.as_str()))
             .map(|status| status.id)
-            .collect())
+            .collect();
+        tracing::debug!(
+            excluded = excluded_names.len(),
+            remaining = ids.len(),
+            "collected status ids excluding done"
+        );
+        Ok(ids)
     }
 
+    #[tracing::instrument(skip_all, fields(issue_type = %name))]
     pub async fn resolve_issue_type_id(
         &self,
         project_key: &str,
@@ -405,6 +418,7 @@ impl Resolver {
         let key = project_key.to_uppercase();
 
         if let Some(id) = self.cache.lock().unwrap().get_issue_type_id(&key, name) {
+            tracing::debug!(id, source = "cache", "resolved issue type");
             return Ok(id);
         }
 
@@ -412,6 +426,7 @@ impl Resolver {
 
         let cache = self.cache.lock().unwrap();
         if let Some(id) = cache.get_issue_type_id(&key, name) {
+            tracing::debug!(id, source = "api", "resolved issue type");
             return Ok(id);
         }
 
@@ -423,8 +438,10 @@ impl Resolver {
         ))
     }
 
+    #[tracing::instrument(skip_all, fields(priority = %name))]
     pub async fn resolve_priority_id(&self, name: &str) -> Result<u64, BalomaError> {
         if let Some(id) = self.cache.lock().unwrap().get_priority_id(name) {
+            tracing::debug!(id, source = "cache", "resolved priority");
             return Ok(id);
         }
 
@@ -432,6 +449,7 @@ impl Resolver {
 
         let cache = self.cache.lock().unwrap();
         if let Some(id) = cache.get_priority_id(name) {
+            tracing::debug!(id, source = "api", "resolved priority");
             return Ok(id);
         }
 
@@ -443,6 +461,7 @@ impl Resolver {
         ))
     }
 
+    #[tracing::instrument(skip_all, fields(custom_field = %name))]
     pub async fn resolve_custom_field(
         &self,
         project_key: &str,
@@ -451,6 +470,7 @@ impl Resolver {
         let key = project_key.to_uppercase();
 
         if let Some(field) = self.cache.lock().unwrap().get_custom_field(&key, name) {
+            tracing::debug!(id = field.id, source = "cache", "resolved custom field");
             return Ok(to_custom_field_definition(field));
         }
 
@@ -458,6 +478,7 @@ impl Resolver {
 
         let cache = self.cache.lock().unwrap();
         if let Some(field) = cache.get_custom_field(&key, name) {
+            tracing::debug!(id = field.id, source = "api", "resolved custom field");
             return Ok(to_custom_field_definition(field));
         }
 
@@ -469,6 +490,7 @@ impl Resolver {
         ))
     }
 
+    #[tracing::instrument(skip_all, fields(assignee = %assignee))]
     pub async fn resolve_assignee_id(
         &self,
         project_key: &str,
@@ -480,11 +502,13 @@ impl Resolver {
 
         let key = project_key.to_uppercase();
         let mut matches = self.cache.lock().unwrap().find_user_matches(&key, assignee);
+        let mut source = "cache";
 
         // 見つからないときはキャッシュを更新してから再検索する(更新は1回だけ)
         if matches.is_empty() {
             self.refresh_project(&key).await?;
             matches = self.cache.lock().unwrap().find_user_matches(&key, assignee);
+            source = "api";
         }
 
         match matches.len() {
@@ -496,7 +520,10 @@ impl Resolver {
                     &candidates,
                 ))
             }
-            1 => Ok(matches[0].id),
+            1 => {
+                tracing::debug!(id = matches[0].id, source, "resolved assignee");
+                Ok(matches[0].id)
+            }
             _ => {
                 let login_ids: Vec<String> = matches.iter().map(CachedUser::display_id).collect();
                 Err(BalomaError::resolver_ambiguous(
@@ -508,17 +535,21 @@ impl Resolver {
         }
     }
 
+    #[tracing::instrument(skip_all)]
     pub async fn resolve_myself_id(&self) -> Result<u64, BalomaError> {
         if let Some(id) = self.cache.lock().unwrap().get_myself_id() {
+            tracing::debug!(id, source = "cache", "resolved myself");
             return Ok(id);
         }
 
         let user = self.client.get_myself().await?;
         self.cache.lock().unwrap().set_myself_id(user.id);
+        tracing::debug!(id = user.id, source = "api", "resolved myself");
         Ok(user.id)
     }
 
     async fn refresh_project(&self, project_key: &str) -> Result<(), BalomaError> {
+        tracing::debug!(project = %project_key, "refreshing project metadata cache");
         let project = self.client.get_project(project_key).await?;
         let statuses = self.client.get_project_statuses(project_key).await?;
         let users = self.client.get_project_users(project_key).await?;

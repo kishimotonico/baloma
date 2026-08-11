@@ -19,6 +19,23 @@ pub fn init(verbose: bool) {
     let _ = try_init(verbose);
 }
 
+/// 全ログ行に付与するルートスパン。複数プロセスが同じ日付ファイルへ
+/// 追記しても、実行単位でログ行を追えるようにする。
+pub fn invocation_span() -> tracing::Span {
+    tracing::info_span!("invocation", id = %invocation_id())
+}
+
+fn invocation_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    // RandomState はプロセスごとに乱数シードを持つため、依存を増やさずに
+    // 実行ごとへ十分ばらける短い ID を作れる
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    format!("{:08x}", hasher.finish() as u32)
+}
+
 pub fn log_startup(command: &str) {
     tracing::info!(
         command = command,
@@ -190,6 +207,13 @@ mod tests {
 
     fn touch_log(path: &Path) {
         open_log_file(path).expect("ログファイルを作成できません");
+    }
+
+    #[test]
+    fn invocation_id_is_8_hex_chars() {
+        let id = invocation_id();
+        assert_eq!(id.len(), 8);
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]

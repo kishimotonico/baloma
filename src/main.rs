@@ -1,4 +1,5 @@
 use clap::Parser;
+use tracing::Instrument;
 
 use baloma::cli;
 use baloma::logging;
@@ -10,18 +11,22 @@ async fn main() -> std::process::ExitCode {
     let verbose = cli.verbose;
     let command = cli::command_path(&cli);
     logging::init(verbose);
-    logging::log_startup(&command);
 
     let output = Output::new(cli.output_format());
 
-    match cli::run(cli).await {
-        Ok(exit_code) => exit_code_from_i32(exit_code),
-        Err(err) => {
-            logging::log_error(&err);
-            let _ = output.write_error(&err);
-            exit_code_from_i32(err.exit_code)
+    async {
+        logging::log_startup(&command);
+        match cli::run(cli).await {
+            Ok(exit_code) => exit_code_from_i32(exit_code),
+            Err(err) => {
+                logging::log_error(&err);
+                let _ = output.write_error(&err);
+                exit_code_from_i32(err.exit_code)
+            }
         }
     }
+    .instrument(logging::invocation_span())
+    .await
 }
 
 fn exit_code_from_i32(code: i32) -> std::process::ExitCode {
