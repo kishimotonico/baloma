@@ -109,6 +109,27 @@ fn attachments_body() -> serde_json::Value {
     ])
 }
 
+fn mock_issue_without_attachments(
+    server: &MockServer,
+    requested_key: &str,
+    response_key: &str,
+    id: u64,
+) {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("/api/v2/issues/{requested_key}"))
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_body_for(response_key, id));
+    });
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("/api/v2/issues/{requested_key}/comments"))
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+}
+
 #[test]
 fn export_full_issue_with_attachments() {
     let home = TestHome::new("export_full");
@@ -599,5 +620,97 @@ fn export_replaces_existing_file_with_snapshot_directory() {
         std::fs::read_to_string(proj2_path.join("issue.md"))
             .unwrap()
             .contains("key: PROJ-2")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn export_replace_failure_preserves_previous_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TestHome::new("export_replace_failure");
+    let server = MockServer::start();
+    let output_dir = home.0.join("export");
+    let locked_dir = output_dir.join("locked");
+    let issue_dir = locked_dir.join("PROJ-123");
+    std::fs::create_dir_all(&issue_dir).unwrap();
+    std::fs::write(issue_dir.join("issue.md"), "previous export").unwrap();
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    mock_issue_without_attachments(&server, "PROJ-123", "locked/PROJ-123", 1);
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-123",
+            "--no-attachments",
+            "--json",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(!output.status.success());
+    assert_eq!(
+        std::fs::read_to_string(issue_dir.join("issue.md")).unwrap(),
+        "previous export"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TestHome::new("export_partial_replace_failure");
+    let server = MockServer::start();
+    let output_dir = home.0.join("export");
+    let locked_dir = output_dir.join("locked");
+    let pending_dir = locked_dir.join("PROJ-2");
+    std::fs::create_dir_all(&pending_dir).unwrap();
+    std::fs::write(pending_dir.join("issue.md"), "previous export").unwrap();
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    mock_issue_without_attachments(&server, "PROJ-1", "PROJ-1", 1);
+    mock_issue_without_attachments(&server, "PROJ-2", "locked/PROJ-2", 2);
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "export",
+            "PROJ-1",
+            "PROJ-2",
+            "--no-attachments",
+            "--json",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(!output.status.success());
+    let stderr: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(
+        stderr["error"]["details"]["replacedIssueKeys"],
+        json!(["PROJ-1"])
+    );
+    assert_eq!(
+        stderr["error"]["details"]["pendingIssueKeys"],
+        json!(["locked/PROJ-2"])
+    );
+    assert!(output_dir.join("PROJ-1/issue.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(pending_dir.join("issue.md")).unwrap(),
+        "previous export"
     );
 }

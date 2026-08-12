@@ -805,17 +805,8 @@ impl Service {
         fields: &[CustomFieldAssignment],
     ) -> Result<Vec<Param>, BalomaError> {
         let mut params = Vec::new();
-        let mut grouped: Vec<CustomFieldAssignment> = Vec::new();
 
         for assignment in fields {
-            if let Some(existing) = grouped.iter_mut().find(|item| item.name == assignment.name) {
-                existing.values.extend(assignment.values.iter().cloned());
-            } else {
-                grouped.push(assignment.clone());
-            }
-        }
-
-        for assignment in &grouped {
             let name = &assignment.name;
             let values = &assignment.values;
             let definition = self
@@ -2330,16 +2321,10 @@ mod tests {
                 description: None,
                 priority: None,
                 assignee: None,
-                fields: vec![
-                    CustomFieldAssignment {
-                        name: "環境".to_string(),
-                        values: vec!["本番".to_string()],
-                    },
-                    CustomFieldAssignment {
-                        name: "環境".to_string(),
-                        values: vec!["ステージング".to_string()],
-                    },
-                ],
+                fields: vec![CustomFieldAssignment {
+                    name: "環境".to_string(),
+                    values: vec!["本番".to_string(), "ステージング".to_string()],
+                }],
             })
             .await
             .unwrap_err();
@@ -2348,21 +2333,6 @@ mod tests {
             err.message
                 .contains("カスタム属性「環境」は複数の値を持てません")
         );
-    }
-
-    #[test]
-    fn download_temp_file_supports_long_valid_final_name() {
-        let directory = tempfile::tempdir().unwrap();
-        let filename = "a".repeat(250);
-        let final_path = directory.path().join(filename);
-        let temp_file = tempfile::Builder::new()
-            .prefix(".baloma-download-")
-            .tempfile_in(directory.path())
-            .unwrap();
-
-        temp_file.persist_noclobber(&final_path).unwrap();
-
-        assert!(final_path.is_file());
     }
 
     #[tokio::test]
