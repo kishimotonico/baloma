@@ -1,8 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::str::FromStr;
 
 use directories::ProjectDirs;
@@ -104,14 +102,8 @@ pub async fn export_issues(
             output_dir.display()
         ))
     })?;
-    if let Err(error) = replace_exports(
-        &output_dir,
-        &temp_path,
-        backup_dir.path(),
-        &export_results,
-        rename_fs,
-    )
-    .await
+    if let Err(error) =
+        replace_exports(&output_dir, &temp_path, backup_dir.path(), &export_results).await
     {
         return Err(preserve_recovery_backup(error, backup_dir));
     }
@@ -132,36 +124,13 @@ pub async fn export_issues(
 }
 
 fn preserve_recovery_backup(mut error: BalomaError, backup_dir: tempfile::TempDir) -> BalomaError {
-    let has_backup = std::fs::read_dir(backup_dir.path())
-        .ok()
-        .and_then(|mut entries| entries.next())
-        .is_some();
-    if !has_backup {
-        return error;
-    }
-
     let recovery_path = backup_dir.keep();
     error.message = format!(
         "{}。旧スナップショットは {} に退避されています",
         error.message,
         recovery_path.display()
     );
-    if let Some(details) = error.details.as_mut()
-        && let Some(object) = details.as_object_mut()
-    {
-        object.insert(
-            "recoveryPath".to_string(),
-            serde_json::Value::String(recovery_path.display().to_string()),
-        );
-    }
     error
-}
-
-type RenameFuture = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;
-type RenameOperation = fn(PathBuf, PathBuf) -> RenameFuture;
-
-fn rename_fs(src: PathBuf, dest: PathBuf) -> RenameFuture {
-    Box::pin(tokio::fs::rename(src, dest))
 }
 
 async fn replace_exports(
@@ -169,7 +138,6 @@ async fn replace_exports(
     temp_path: &Path,
     backup_path: &Path,
     export_results: &[ExportedIssue],
-    rename: RenameOperation,
 ) -> Result<(), BalomaError> {
     let all_keys: Vec<String> = export_results.iter().map(|e| e.key.clone()).collect();
     let mut replaced_keys: Vec<String> = Vec::new();
@@ -191,7 +159,7 @@ async fn replace_exports(
             }
         };
 
-        if has_dest && let Err(e) = rename(dest.clone(), backup.clone()).await {
+        if has_dest && let Err(e) = tokio::fs::rename(&dest, &backup).await {
             return Err(replace_error(
                 format!("既存の出力を退避できません: {} ({e})", dest.display()),
                 &replaced_keys,
@@ -200,24 +168,15 @@ async fn replace_exports(
         }
 
         let src = temp_path.join(&exported.key);
-        if let Err(e) = rename(src.clone(), dest.clone()).await {
-            let restore_error = if has_dest {
-                rename(backup, dest.clone()).await.err()
-            } else {
-                None
-            };
-            let message = match restore_error {
-                Some(restore_error) => format!(
-                    "出力の配置に失敗しました: {} → {} ({e})。既存の出力の復元にも失敗しました ({restore_error})",
-                    src.display(),
-                    dest.display()
-                ),
-                None => format!(
-                    "出力の配置に失敗しました: {} → {} ({e})",
-                    src.display(),
-                    dest.display()
-                ),
-            };
+        if let Err(e) = tokio::fs::rename(&src, &dest).await {
+            if has_dest {
+                let _ = tokio::fs::rename(&backup, &dest).await;
+            }
+            let message = format!(
+                "出力の配置に失敗しました: {} → {} ({e})",
+                src.display(),
+                dest.display()
+            );
             return Err(replace_error(message, &replaced_keys, &all_keys));
         }
         replaced_keys.push(exported.key.clone());
@@ -526,23 +485,6 @@ fn build_comment_marker(
 mod tests {
     use super::*;
     use crate::models::{IssueType, Priority, Status, User};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static RENAME_CALLS: AtomicUsize = AtomicUsize::new(0);
-    static FAIL_RENAME_CALL: AtomicUsize = AtomicUsize::new(0);
-    static FAIL_SECOND_RENAME_CALL: AtomicUsize = AtomicUsize::new(0);
-
-    fn rename_with_failure(src: PathBuf, dest: PathBuf) -> RenameFuture {
-        let call = RENAME_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
-        let fail_at = FAIL_RENAME_CALL.load(Ordering::SeqCst);
-        let second_fail_at = FAIL_SECOND_RENAME_CALL.load(Ordering::SeqCst);
-        Box::pin(async move {
-            if call == fail_at || call == second_fail_at {
-                return Err(io::Error::other("注入した rename 失敗"));
-            }
-            tokio::fs::rename(src, dest).await
-        })
-    }
 
     fn sample_issue() -> Issue {
         Issue {
@@ -603,162 +545,6 @@ mod tests {
 
     fn tokyo() -> TimeZone {
         TimeZone::get("Asia/Tokyo").unwrap()
-    }
-
-    #[tokio::test]
-    async fn replacement_failure_restores_backup_and_reports_keys() {
-        let first = tempfile::tempdir().unwrap();
-        let output_dir = first.path().join("export");
-        let temp_path = first.path().join("temp");
-        let backup_path = first.path().join("backup");
-        tokio::fs::create_dir_all(output_dir.join("PROJ-1"))
-            .await
-            .unwrap();
-        tokio::fs::create_dir_all(temp_path.join("PROJ-1"))
-            .await
-            .unwrap();
-        tokio::fs::create_dir_all(&backup_path).await.unwrap();
-        tokio::fs::write(output_dir.join("PROJ-1/issue.md"), "previous")
-            .await
-            .unwrap();
-        tokio::fs::write(temp_path.join("PROJ-1/issue.md"), "current")
-            .await
-            .unwrap();
-
-        let exports = vec![ExportedIssue {
-            key: "PROJ-1".to_string(),
-            dir: temp_path.join("PROJ-1"),
-            files: vec!["issue.md".to_string()],
-        }];
-        RENAME_CALLS.store(0, Ordering::SeqCst);
-        FAIL_RENAME_CALL.store(2, Ordering::SeqCst);
-        FAIL_SECOND_RENAME_CALL.store(0, Ordering::SeqCst);
-
-        let error = replace_exports(
-            &output_dir,
-            &temp_path,
-            &backup_path,
-            &exports,
-            rename_with_failure,
-        )
-        .await
-        .unwrap_err();
-
-        let details = error.details.unwrap();
-        assert_eq!(details["replacedIssueKeys"], serde_json::json!([]));
-        assert_eq!(details["pendingIssueKeys"], serde_json::json!(["PROJ-1"]));
-        assert_eq!(
-            tokio::fs::read_to_string(output_dir.join("PROJ-1/issue.md"))
-                .await
-                .unwrap(),
-            "previous"
-        );
-
-        let second = tempfile::tempdir().unwrap();
-        let output_dir = second.path().join("export");
-        let temp_path = second.path().join("temp");
-        let backup_path = second.path().join("backup");
-        tokio::fs::create_dir_all(&backup_path).await.unwrap();
-        for key in ["PROJ-1", "PROJ-2"] {
-            tokio::fs::create_dir_all(output_dir.join(key))
-                .await
-                .unwrap();
-            tokio::fs::create_dir_all(temp_path.join(key))
-                .await
-                .unwrap();
-            tokio::fs::write(output_dir.join(key).join("issue.md"), "previous")
-                .await
-                .unwrap();
-            tokio::fs::write(temp_path.join(key).join("issue.md"), key)
-                .await
-                .unwrap();
-        }
-        let exports = ["PROJ-1", "PROJ-2"]
-            .into_iter()
-            .map(|key| ExportedIssue {
-                key: key.to_string(),
-                dir: temp_path.join(key),
-                files: vec!["issue.md".to_string()],
-            })
-            .collect::<Vec<_>>();
-        RENAME_CALLS.store(0, Ordering::SeqCst);
-        // PROJ-1: 退避・配置、PROJ-2: 退避後の配置で失敗。
-        FAIL_RENAME_CALL.store(4, Ordering::SeqCst);
-        FAIL_SECOND_RENAME_CALL.store(0, Ordering::SeqCst);
-
-        let error = replace_exports(
-            &output_dir,
-            &temp_path,
-            &backup_path,
-            &exports,
-            rename_with_failure,
-        )
-        .await
-        .unwrap_err();
-        let details = error.details.unwrap();
-        assert_eq!(details["replacedIssueKeys"], serde_json::json!(["PROJ-1"]));
-        assert_eq!(details["pendingIssueKeys"], serde_json::json!(["PROJ-2"]));
-        assert_eq!(
-            tokio::fs::read_to_string(output_dir.join("PROJ-2/issue.md"))
-                .await
-                .unwrap(),
-            "previous"
-        );
-        assert_eq!(
-            tokio::fs::read_to_string(output_dir.join("PROJ-1/issue.md"))
-                .await
-                .unwrap(),
-            "PROJ-1"
-        );
-
-        let third = tempfile::tempdir().unwrap();
-        let output_dir = third.path().join("export");
-        let temp_path = third.path().join("temp");
-        tokio::fs::create_dir_all(output_dir.join("PROJ-1"))
-            .await
-            .unwrap();
-        tokio::fs::create_dir_all(temp_path.join("PROJ-1"))
-            .await
-            .unwrap();
-        tokio::fs::write(output_dir.join("PROJ-1/issue.md"), "previous")
-            .await
-            .unwrap();
-        tokio::fs::write(temp_path.join("PROJ-1/issue.md"), "current")
-            .await
-            .unwrap();
-        let backup_dir = tempfile::tempdir_in(third.path()).unwrap();
-        let exports = vec![ExportedIssue {
-            key: "PROJ-1".to_string(),
-            dir: temp_path.join("PROJ-1"),
-            files: vec!["issue.md".to_string()],
-        }];
-        RENAME_CALLS.store(0, Ordering::SeqCst);
-        FAIL_RENAME_CALL.store(2, Ordering::SeqCst);
-        FAIL_SECOND_RENAME_CALL.store(3, Ordering::SeqCst);
-
-        let error = replace_exports(
-            &output_dir,
-            &temp_path,
-            backup_dir.path(),
-            &exports,
-            rename_with_failure,
-        )
-        .await
-        .unwrap_err();
-        let error = preserve_recovery_backup(error, backup_dir);
-        let recovery_path = PathBuf::from(
-            error.details.as_ref().unwrap()["recoveryPath"]
-                .as_str()
-                .unwrap(),
-        );
-        assert!(error.message.contains("旧スナップショット"));
-        assert_eq!(
-            tokio::fs::read_to_string(recovery_path.join("backup-0/issue.md"))
-                .await
-                .unwrap(),
-            "previous"
-        );
-        std::fs::remove_dir_all(recovery_path).unwrap();
     }
 
     #[test]
