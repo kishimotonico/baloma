@@ -312,12 +312,22 @@ impl Service {
             });
         }
 
-        let request_count = count + 1;
+        let request_count = count.saturating_add(1).min(MAX_COUNT);
         params.push(Param::new("count", request_count.to_string()));
         params.push(Param::new("offset", "0"));
 
         let fetched = self.client.get_issues(&params).await?;
-        let has_more = fetched.len() > count as usize;
+        let has_more = if count < MAX_COUNT {
+            fetched.len() > count as usize
+        } else if fetched.len() < MAX_COUNT as usize {
+            false
+        } else {
+            let mut probe_params = params;
+            probe_params.retain(|param| param.key != "count" && param.key != "offset");
+            probe_params.push(Param::new("count", "1"));
+            probe_params.push(Param::new("offset", count.to_string()));
+            !self.client.get_issues(&probe_params).await?.is_empty()
+        };
         let issues: Vec<Issue> = fetched.into_iter().take(count as usize).collect();
         let displayed = issues.len();
         tracing::debug!(count = displayed, has_more, "issues listed");
@@ -380,7 +390,7 @@ impl Service {
             });
         }
 
-        let request_count = count + 1;
+        let request_count = count.saturating_add(1).min(MAX_COUNT);
         let params = vec![
             Param::new("order", "asc"),
             Param::new("count", request_count.to_string()),
@@ -391,7 +401,24 @@ impl Service {
             .get_issue_comments(&issue_key, &params)
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
-        let has_more = fetched.len() > count as usize;
+        let has_more = if count < MAX_COUNT {
+            fetched.len() > count as usize
+        } else if fetched.len() < MAX_COUNT as usize {
+            false
+        } else {
+            let last_id = fetched[fetched.len() - 1].id;
+            let probe_params = vec![
+                Param::new("order", "asc"),
+                Param::new("count", "2"),
+                Param::new("minId", last_id.to_string()),
+            ];
+            self.client
+                .get_issue_comments(&issue_key, &probe_params)
+                .await
+                .map_err(|err| with_issue_context(err, &issue_key))?
+                .iter()
+                .any(|comment| comment.id > last_id)
+        };
         let comments: Vec<Comment> = fetched.into_iter().take(count as usize).collect();
         let displayed = comments.len();
 
@@ -1551,6 +1578,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn list_issues_count_100_probes_next_page_and_detects_more() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let issues: Vec<_> = (1..=100)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+            .collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("count", "100")
+                .query_param("offset", "0");
+            then.status(200).json_body(json!(issues));
+        });
+        let probe = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("count", "1")
+                .query_param("offset", "100");
+            then.status(200)
+                .json_body(json!([issue_json("PROJ-101", 101)]));
+        });
+
+        let result = service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec![],
+                assignees: vec![],
+                keyword: None,
+                count: 100,
+                all: false,
+                include_done: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 100);
+        assert!(result.has_more);
+        assert_eq!(result.issues.len(), 100);
+        mock.assert();
+        probe.assert();
+    }
+
+    #[tokio::test]
+    async fn list_issues_count_100_is_not_more_at_exact_boundary() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let issues: Vec<_> = (1..=100)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+            .collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("count", "100")
+                .query_param("offset", "0");
+            then.status(200).json_body(json!(issues));
+        });
+        let probe = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("count", "1")
+                .query_param("offset", "100");
+            then.status(200).json_body(json!([]));
+        });
+
+        let result = service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec![],
+                assignees: vec![],
+                keyword: None,
+                count: 100,
+                all: false,
+                include_done: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 100);
+        assert!(!result.has_more);
+        assert_eq!(result.issues.len(), 100);
+        mock.assert();
+        probe.assert();
+    }
+
+    #[tokio::test]
     async fn list_issues_include_done_does_not_filter_by_status() {
         let server = MockServer::start();
         project_mocks(&server);
@@ -1739,6 +1869,88 @@ mod tests {
         assert!(!result.has_more);
         assert_eq!(result.comments.len(), 5);
         mock.assert();
+    }
+
+    #[tokio::test]
+    async fn list_comments_count_100_probes_boundary_and_detects_more() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let batch: Vec<_> = (1..=100).map(|i| comment_json(67880 + i as u64)).collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100");
+            then.status(200).json_body(json!(batch));
+        });
+        let probe = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "2")
+                .query_param("minId", "67980");
+            then.status(200).json_body(json!([comment_json(67981)]));
+        });
+
+        let result = service
+            .list_comments(CommentListInput {
+                issue_key: "PROJ-123".to_string(),
+                count: 100,
+                all: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 100);
+        assert!(result.has_more);
+        assert_eq!(result.comments.len(), 100);
+        mock.assert();
+        probe.assert();
+    }
+
+    #[tokio::test]
+    async fn list_comments_count_100_is_not_more_at_exact_boundary() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let batch: Vec<_> = (1..=100).map(|i| comment_json(67880 + i as u64)).collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100");
+            then.status(200).json_body(json!(batch));
+        });
+        let probe = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "2")
+                .query_param("minId", "67980");
+            then.status(200).json_body(json!([comment_json(67980)]));
+        });
+
+        let result = service
+            .list_comments(CommentListInput {
+                issue_key: "PROJ-123".to_string(),
+                count: 100,
+                all: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 100);
+        assert!(!result.has_more);
+        assert_eq!(result.comments.len(), 100);
+        mock.assert();
+        probe.assert();
     }
 
     #[test]

@@ -67,6 +67,16 @@ fn issue_json(
     })
 }
 
+fn comment_json(id: u64, content: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "content": content,
+        "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+        "created": "2026-07-29T10:15:06Z",
+        "updated": "2026-07-29T10:15:06Z",
+    })
+}
+
 fn project_mocks(server: &MockServer) {
     server.mock(|when, then| {
         when.method(GET)
@@ -311,6 +321,113 @@ fn issue_list_all_paginates() {
 }
 
 #[test]
+fn issue_list_count_100_probes_next_page_and_reports_more() {
+    let home = TestHome::new("issue_list_count_100_probes_next_page_and_reports_more");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    let issues: Vec<_> = (1..=100)
+        .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
+        .collect();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "100")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!(issues));
+    });
+    let probe = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "1")
+            .query_param("offset", "100");
+        then.status(200)
+            .json_body(json!([issue_json("PROJ-101", "件名101", "未対応", None,)]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "list",
+            "--project",
+            "PROJ",
+            "--count",
+            "100",
+            "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 100);
+    assert_eq!(parsed["meta"]["hasMore"], true);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 100);
+    mock.assert();
+    probe.assert();
+}
+
+#[test]
+fn issue_list_count_100_reports_no_more_at_exact_boundary() {
+    let home = TestHome::new("issue_list_count_100_reports_no_more_at_exact_boundary");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    let issues: Vec<_> = (1..=100)
+        .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
+        .collect();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "100")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!(issues));
+    });
+    let probe = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "1")
+            .query_param("offset", "100");
+        then.status(200).json_body(json!([]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "list",
+            "--project",
+            "PROJ",
+            "--count",
+            "100",
+            "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 100);
+    assert_eq!(parsed["meta"]["hasMore"], false);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 100);
+    mock.assert();
+    probe.assert();
+}
+
+#[test]
 fn issue_view_text_and_json() {
     let home = TestHome::new("issue_view_text_and_json");
     let server = MockServer::start();
@@ -468,6 +585,98 @@ fn comment_list_has_more_and_all_pagination() {
 
     page1_mock.assert();
     page2_mock.assert();
+}
+
+#[test]
+fn comment_list_count_100_probes_boundary_and_reports_more() {
+    let home = TestHome::new("comment_list_count_100_probes_boundary_and_reports_more");
+    let server = MockServer::start();
+
+    let comments: Vec<_> = (1..=100)
+        .map(|i| comment_json(i, &format!("本文{i}")))
+        .collect();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "100");
+        then.status(200).json_body(json!(comments));
+    });
+    let probe = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "2")
+            .query_param("minId", "100");
+        then.status(200)
+            .json_body(json!([comment_json(101, "本文101")]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue", "comment", "list", "PROJ-123", "--count", "100", "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 100);
+    assert_eq!(parsed["meta"]["hasMore"], true);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 100);
+    mock.assert();
+    probe.assert();
+}
+
+#[test]
+fn comment_list_count_100_reports_no_more_at_exact_boundary() {
+    let home = TestHome::new("comment_list_count_100_reports_no_more_at_exact_boundary");
+    let server = MockServer::start();
+
+    let comments: Vec<_> = (1..=100)
+        .map(|i| comment_json(i, &format!("本文{i}")))
+        .collect();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "100");
+        then.status(200).json_body(json!(comments));
+    });
+    let probe = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "2")
+            .query_param("minId", "100");
+        then.status(200)
+            .json_body(json!([comment_json(100, "本文100")]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue", "comment", "list", "PROJ-123", "--count", "100", "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 100);
+    assert_eq!(parsed["meta"]["hasMore"], false);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 100);
+    mock.assert();
+    probe.assert();
 }
 
 #[test]
