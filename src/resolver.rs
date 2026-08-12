@@ -15,7 +15,7 @@ const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const CACHE_FILE_NAME: &str = "resolver.json";
 /// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
 /// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
-const CACHE_FORMAT_VERSION: u32 = 1;
+const CACHE_FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,12 +91,16 @@ pub(crate) struct CachedPriority {
 #[serde(rename_all = "camelCase")]
 struct ProjectCacheEntry {
     id: u64,
+    project_last_updated: Option<u64>,
     /// API の表示順を保つ。候補一覧のエラーメッセージが毎回同じ順で出るようにするため
     statuses: Vec<CachedStatus>,
+    statuses_last_updated: Option<u64>,
     users: Vec<CachedUser>,
+    users_last_updated: Option<u64>,
     issue_types: Vec<CachedIssueType>,
+    issue_types_last_updated: Option<u64>,
     custom_fields: Vec<CachedCustomField>,
-    last_updated: u64,
+    custom_fields_last_updated: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,7 +149,7 @@ impl ResolverCache {
 
     pub fn get_project_id(&self, project_key: &str) -> Option<u64> {
         let entry = self.data.projects.get(project_key)?;
-        if is_expired(entry.last_updated) {
+        if !is_fresh(entry.project_last_updated) {
             return None;
         }
         Some(entry.id)
@@ -153,7 +157,7 @@ impl ResolverCache {
 
     pub fn get_status_id(&self, project_key: &str, name: &str) -> Option<u64> {
         let entry = self.data.projects.get(project_key)?;
-        if is_expired(entry.last_updated) {
+        if !is_fresh(entry.statuses_last_updated) {
             return None;
         }
         entry.statuses.iter().find(|s| s.name == name).map(|s| s.id)
@@ -161,7 +165,7 @@ impl ResolverCache {
 
     pub fn get_issue_type_id(&self, project_key: &str, name: &str) -> Option<u64> {
         let entry = self.data.projects.get(project_key)?;
-        if is_expired(entry.last_updated) {
+        if !is_fresh(entry.issue_types_last_updated) {
             return None;
         }
         entry
@@ -173,7 +177,7 @@ impl ResolverCache {
 
     pub fn get_custom_field(&self, project_key: &str, name: &str) -> Option<CachedCustomField> {
         let entry = self.data.projects.get(project_key)?;
-        if is_expired(entry.last_updated) {
+        if !is_fresh(entry.custom_fields_last_updated) {
             return None;
         }
         entry.custom_fields.iter().find(|f| f.name == name).cloned()
@@ -195,13 +199,14 @@ impl ResolverCache {
         self.data
             .projects
             .get(project_key)
+            .filter(|entry| is_fresh(entry.statuses_last_updated))
             .map(|entry| entry.statuses.iter().map(|s| s.name.clone()).collect())
             .unwrap_or_default()
     }
 
     pub fn project_statuses(&self, project_key: &str) -> Vec<CachedStatus> {
         match self.data.projects.get(project_key) {
-            Some(entry) if !is_expired(entry.last_updated) => entry.statuses.clone(),
+            Some(entry) if is_fresh(entry.statuses_last_updated) => entry.statuses.clone(),
             _ => vec![],
         }
     }
@@ -210,6 +215,7 @@ impl ResolverCache {
         self.data
             .projects
             .get(project_key)
+            .filter(|entry| is_fresh(entry.issue_types_last_updated))
             .map(|entry| entry.issue_types.iter().map(|t| t.name.clone()).collect())
             .unwrap_or_default()
     }
@@ -218,6 +224,7 @@ impl ResolverCache {
         self.data
             .projects
             .get(project_key)
+            .filter(|entry| is_fresh(entry.custom_fields_last_updated))
             .map(|entry| entry.custom_fields.iter().map(|f| f.name.clone()).collect())
             .unwrap_or_default()
     }
@@ -232,7 +239,7 @@ impl ResolverCache {
 
     pub fn find_user_matches(&self, project_key: &str, query: &str) -> Vec<CachedUser> {
         let entry = match self.data.projects.get(project_key) {
-            Some(e) if !is_expired(e.last_updated) => e,
+            Some(e) if is_fresh(e.users_last_updated) => e,
             _ => return vec![],
         };
 
@@ -252,6 +259,7 @@ impl ResolverCache {
         self.data
             .projects
             .get(project_key)
+            .filter(|entry| is_fresh(entry.users_last_updated))
             .map(|entry| entry.users.iter().map(|u| u.name.clone()).collect())
             .unwrap_or_default()
     }
@@ -263,7 +271,26 @@ impl ResolverCache {
         }
     }
 
-    pub fn set_project(
+    pub fn has_fresh_statuses(&self, project_key: &str) -> bool {
+        self.data
+            .projects
+            .get(project_key)
+            .is_some_and(|entry| is_fresh(entry.statuses_last_updated))
+    }
+
+    pub fn set_project(&mut self, project_key: &str, project_id: u64) {
+        let entry = self
+            .data
+            .projects
+            .entry(project_key.to_string())
+            .or_default();
+        entry.id = project_id;
+        entry.project_last_updated = Some(now_secs());
+        self.save();
+    }
+
+    #[cfg(test)]
+    pub fn set_project_metadata_for_test(
         &mut self,
         project_key: &str,
         project_id: u64,
@@ -272,18 +299,54 @@ impl ResolverCache {
         issue_types: Vec<CachedIssueType>,
         custom_fields: Vec<CachedCustomField>,
     ) {
-        let now = now_secs();
-        self.data.projects.insert(
-            project_key.to_string(),
-            ProjectCacheEntry {
-                id: project_id,
-                statuses,
-                users,
-                issue_types,
-                custom_fields,
-                last_updated: now,
-            },
-        );
+        self.set_project(project_key, project_id);
+        self.set_statuses(project_key, statuses);
+        self.set_users(project_key, users);
+        self.set_issue_types(project_key, issue_types);
+        self.set_custom_fields(project_key, custom_fields);
+    }
+
+    pub fn set_statuses(&mut self, project_key: &str, statuses: Vec<CachedStatus>) {
+        let entry = self
+            .data
+            .projects
+            .entry(project_key.to_string())
+            .or_default();
+        entry.statuses = statuses;
+        entry.statuses_last_updated = Some(now_secs());
+        self.save();
+    }
+
+    pub fn set_users(&mut self, project_key: &str, users: Vec<CachedUser>) {
+        let entry = self
+            .data
+            .projects
+            .entry(project_key.to_string())
+            .or_default();
+        entry.users = users;
+        entry.users_last_updated = Some(now_secs());
+        self.save();
+    }
+
+    pub fn set_issue_types(&mut self, project_key: &str, issue_types: Vec<CachedIssueType>) {
+        let entry = self
+            .data
+            .projects
+            .entry(project_key.to_string())
+            .or_default();
+        entry.issue_types = issue_types;
+        entry.issue_types_last_updated = Some(now_secs());
+        self.save();
+    }
+
+    pub fn set_custom_fields(&mut self, project_key: &str, custom_fields: Vec<CachedCustomField>) {
+        let entry = self
+            .data
+            .projects
+            .entry(project_key.to_string())
+            .or_default();
+        entry.custom_fields = custom_fields;
+        entry.custom_fields_last_updated = Some(now_secs());
         self.save();
     }
 
@@ -366,7 +429,7 @@ impl Resolver {
 
         // 見つからないときはキャッシュを更新してから再検索する。
         // 更新は1回だけで、それでも無ければ候補付きのエラーにする。
-        self.refresh_project(&key).await?;
+        self.refresh_statuses(&key).await?;
 
         let cache = self.cache.lock().unwrap();
         if let Some(id) = cache.get_status_id(&key, status_name) {
@@ -391,8 +454,8 @@ impl Resolver {
         let excluded: std::collections::HashSet<&str> =
             excluded_names.iter().map(String::as_str).collect();
 
-        if self.cache.lock().unwrap().project_statuses(&key).is_empty() {
-            self.refresh_project(&key).await?;
+        if !self.cache.lock().unwrap().has_fresh_statuses(&key) {
+            self.refresh_statuses(&key).await?;
         }
 
         let statuses = self.cache.lock().unwrap().project_statuses(&key);
@@ -422,7 +485,7 @@ impl Resolver {
             return Ok(id);
         }
 
-        self.refresh_project(&key).await?;
+        self.refresh_issue_types(&key).await?;
 
         let cache = self.cache.lock().unwrap();
         if let Some(id) = cache.get_issue_type_id(&key, name) {
@@ -474,7 +537,7 @@ impl Resolver {
             return Ok(to_custom_field_definition(field));
         }
 
-        self.refresh_project(&key).await?;
+        self.refresh_custom_fields(&key).await?;
 
         let cache = self.cache.lock().unwrap();
         if let Some(field) = cache.get_custom_field(&key, name) {
@@ -506,7 +569,7 @@ impl Resolver {
 
         // 見つからないときはキャッシュを更新してから再検索する(更新は1回だけ)
         if matches.is_empty() {
-            self.refresh_project(&key).await?;
+            self.refresh_users(&key).await?;
             matches = self.cache.lock().unwrap().find_user_matches(&key, assignee);
             source = "api";
         }
@@ -549,32 +612,53 @@ impl Resolver {
     }
 
     async fn refresh_project(&self, project_key: &str) -> Result<(), BalomaError> {
-        tracing::debug!(project = %project_key, "refreshing project metadata cache");
         let project = self.client.get_project(project_key).await?;
-        let statuses = self.client.get_project_statuses(project_key).await?;
-        let users = self.client.get_project_users(project_key).await?;
-        let issue_types = self.client.get_project_issue_types(project_key).await?;
-        let custom_fields = self.client.get_project_custom_fields(project_key).await?;
+        self.cache
+            .lock()
+            .unwrap()
+            .set_project(project_key, project.id);
+        Ok(())
+    }
 
-        let cached_statuses: Vec<CachedStatus> = statuses
+    async fn refresh_statuses(&self, project_key: &str) -> Result<(), BalomaError> {
+        let statuses = self.client.get_project_statuses(project_key).await?;
+        let cached: Vec<CachedStatus> = statuses
             .iter()
             .map(|s| CachedStatus {
                 id: s.id,
                 name: s.name.clone(),
             })
             .collect();
+        self.cache.lock().unwrap().set_statuses(project_key, cached);
+        Ok(())
+    }
 
-        let cached_users: Vec<CachedUser> = users.iter().map(CachedUser::from).collect();
+    async fn refresh_users(&self, project_key: &str) -> Result<(), BalomaError> {
+        let users = self.client.get_project_users(project_key).await?;
+        let cached: Vec<CachedUser> = users.iter().map(CachedUser::from).collect();
+        self.cache.lock().unwrap().set_users(project_key, cached);
+        Ok(())
+    }
 
-        let cached_issue_types: Vec<CachedIssueType> = issue_types
+    async fn refresh_issue_types(&self, project_key: &str) -> Result<(), BalomaError> {
+        let issue_types = self.client.get_project_issue_types(project_key).await?;
+        let cached: Vec<CachedIssueType> = issue_types
             .iter()
             .map(|t| CachedIssueType {
                 id: t.id,
                 name: t.name.clone(),
             })
             .collect();
+        self.cache
+            .lock()
+            .unwrap()
+            .set_issue_types(project_key, cached);
+        Ok(())
+    }
 
-        let cached_custom_fields: Vec<CachedCustomField> = custom_fields
+    async fn refresh_custom_fields(&self, project_key: &str) -> Result<(), BalomaError> {
+        let custom_fields = self.client.get_project_custom_fields(project_key).await?;
+        let cached: Vec<CachedCustomField> = custom_fields
             .iter()
             .map(|f| CachedCustomField {
                 id: f.id,
@@ -590,16 +674,10 @@ impl Resolver {
                     .collect(),
             })
             .collect();
-
-        self.cache.lock().unwrap().set_project(
-            project_key,
-            project.id,
-            cached_statuses,
-            cached_users,
-            cached_issue_types,
-            cached_custom_fields,
-        );
-
+        self.cache
+            .lock()
+            .unwrap()
+            .set_custom_fields(project_key, cached);
         Ok(())
     }
 
@@ -670,6 +748,10 @@ fn is_expired(last_updated: u64) -> bool {
     now_secs().saturating_sub(last_updated) > CACHE_TTL_SECS
 }
 
+fn is_fresh(last_updated: Option<u64>) -> bool {
+    last_updated.is_some_and(|timestamp| !is_expired(timestamp))
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -709,7 +791,7 @@ mod tests {
     fn cache_ttl_expires_after_24_hours() {
         let path = temp_cache_path("ttl");
         let mut cache = ResolverCache::with_path(path.clone());
-        cache.set_project(
+        cache.set_project_metadata_for_test(
             "PROJ",
             1,
             statuses(&[("未対応", 1)]),
@@ -723,7 +805,10 @@ mod tests {
 
         // TTL を過ぎたエントリは無いものとして扱われ、再取得を促す
         let mut data = load_from_file(&path);
-        data.projects.get_mut("PROJ").unwrap().last_updated = now_secs() - CACHE_TTL_SECS - 1;
+        let entry = data.projects.get_mut("PROJ").unwrap();
+        entry.project_last_updated = Some(now_secs() - CACHE_TTL_SECS - 1);
+        entry.statuses_last_updated = Some(now_secs() - CACHE_TTL_SECS - 1);
+        entry.users_last_updated = Some(now_secs() - CACHE_TTL_SECS - 1);
         fs::write(&path, serde_json::to_string(&data).unwrap()).unwrap();
 
         let cache = ResolverCache::with_path(path.clone());
@@ -735,12 +820,57 @@ mod tests {
     }
 
     #[test]
+    fn cache_ttl_is_independent_per_project_metadata_kind() {
+        let path = temp_cache_path("independent-ttl");
+        let mut cache = ResolverCache::with_path(path.clone());
+        cache.set_project_metadata_for_test(
+            "PROJ",
+            1,
+            statuses(&[("未対応", 1)]),
+            vec![CachedUser {
+                id: 2,
+                user_id: Some("yamada".to_string()),
+                name: "山田太郎".to_string(),
+                unique_id: None,
+            }],
+            vec![],
+            vec![],
+        );
+
+        let mut data = load_from_file(&path);
+        data.projects.get_mut("PROJ").unwrap().statuses_last_updated =
+            Some(now_secs() - CACHE_TTL_SECS - 1);
+        fs::write(&path, serde_json::to_string(&data).unwrap()).unwrap();
+
+        let cache = ResolverCache::with_path(path.clone());
+        assert_eq!(cache.get_project_id("PROJ"), Some(1));
+        assert!(cache.get_status_id("PROJ", "未対応").is_none());
+        assert_eq!(cache.find_user_matches("PROJ", "yamada").len(), 1);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
     fn project_caches_are_isolated() {
         let path = temp_cache_path("isolated");
         let mut cache = ResolverCache::with_path(path.clone());
 
-        cache.set_project("A", 1, statuses(&[("未対応", 1)]), vec![], vec![], vec![]);
-        cache.set_project("B", 2, statuses(&[("Open", 10)]), vec![], vec![], vec![]);
+        cache.set_project_metadata_for_test(
+            "A",
+            1,
+            statuses(&[("未対応", 1)]),
+            vec![],
+            vec![],
+            vec![],
+        );
+        cache.set_project_metadata_for_test(
+            "B",
+            2,
+            statuses(&[("Open", 10)]),
+            vec![],
+            vec![],
+            vec![],
+        );
 
         assert_eq!(cache.get_status_id("A", "未対応"), Some(1));
         assert_eq!(cache.get_status_id("B", "Open"), Some(10));
@@ -754,7 +884,7 @@ mod tests {
     fn cache_with_version_mismatch_is_discarded() {
         let path = temp_cache_path("version-mismatch");
         let mut cache = ResolverCache::with_path(path.clone());
-        cache.set_project("PROJ", 1, vec![], vec![], vec![], vec![]);
+        cache.set_project_metadata_for_test("PROJ", 1, vec![], vec![], vec![], vec![]);
         assert_eq!(cache.get_project_id("PROJ"), Some(1));
 
         let mut data = load_from_file(&path);
@@ -778,7 +908,7 @@ mod tests {
             name: "山田太郎".to_string(),
             unique_id: Some("taro_yamada".to_string()),
         }];
-        cache.set_project("PROJ", 1, vec![], users, vec![], vec![]);
+        cache.set_project_metadata_for_test("PROJ", 1, vec![], users, vec![], vec![]);
 
         let matches = cache.find_user_matches("PROJ", "山田太郎");
         assert_eq!(matches.len(), 1);
@@ -815,7 +945,7 @@ mod tests {
                 unique_id: None,
             },
         ];
-        cache.set_project("PROJ", 1, vec![], users, vec![], vec![]);
+        cache.set_project_metadata_for_test("PROJ", 1, vec![], users, vec![], vec![]);
 
         let matches = cache.find_user_matches("PROJ", "山田");
         assert_eq!(matches.len(), 2);
@@ -836,7 +966,7 @@ mod tests {
     fn status_names_lists_candidates() {
         let path = temp_cache_path("status-names");
         let mut cache = ResolverCache::with_path(path.clone());
-        cache.set_project(
+        cache.set_project_metadata_for_test(
             "PROJ",
             1,
             statuses(&[("未対応", 1), ("処理中", 2)]),
@@ -876,8 +1006,8 @@ mod tests {
             }],
         }];
 
-        cache.set_project("A", 1, vec![], vec![], vec![], a_fields);
-        cache.set_project("B", 2, vec![], vec![], vec![], b_fields);
+        cache.set_project_metadata_for_test("A", 1, vec![], vec![], vec![], a_fields);
+        cache.set_project_metadata_for_test("B", 2, vec![], vec![], vec![], b_fields);
 
         let a_field = cache.get_custom_field("A", "環境").unwrap();
         assert_eq!(a_field.items[0].name, "本番");

@@ -153,6 +153,49 @@ fn issue_list_basic_text() {
 }
 
 #[test]
+fn issue_list_include_done_only_fetches_project_metadata() {
+    let home = TestHome::new("issue_list_include_done_only_fetches_project_metadata");
+    let server = MockServer::start();
+
+    let project_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+    });
+    let issues_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "21")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!([issue_json(
+            "PROJ-1",
+            "完了を含む課題",
+            "完了",
+            None
+        )]));
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "list", "--project", "PROJ", "--include-done"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    project_mock.assert_calls(1);
+    issues_mock.assert_calls(1);
+}
+
+#[test]
 fn issue_list_has_more_json() {
     let home = TestHome::new("issue_list_has_more_json");
     let server = MockServer::start();
