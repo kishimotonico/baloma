@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Backlog の課題を読み書きする Rust 製 CLI。仕様は docs/ 配下(requirements → cli-design → architecture → config の順に読む)。意思決定の経緯は `docs/decisions/`、API リファレンスは `docs/references/backlog-api/` にあり。
+Backlog の課題を読み書きする Rust 製 CLI。仕様は docs/ 配下にあり、構成と読み順は [docs/README.md](docs/README.md) を参照。
 
 ## ルール
 

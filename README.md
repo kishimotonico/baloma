@@ -6,10 +6,9 @@ baloma: Backlog Mini Agent — a compact CLI for AI agents to work with Backlog 
 
 ## 特徴
 
-- 課題の読み書きに特化。Wiki・プルリクエスト・通知は対象外で、専用コマンドのない操作は汎用 `api` コマンドで直接叩けます
-- 状態・種別・優先度・担当者・カスタム属性は日本語の名前のまま指定できます(`--type バグ` `--status 処理中` `--assignee @me`)。ID への解決は内部で行い、名前を外してもエラーがそのプロジェクトの有効な候補を列挙します
-- `--json` で機械可読な出力になります。エラーも `code` と復旧ヒント付きの JSON で返り、終了コードでエラー種別を判定できます
-- 添付ファイルとエクスポートを作り込んでいます。本文・コメント・添付を1コマンドでまとめてローカルに取得できます
+- APIやMCP経由では扱いづらい添付ファイルを含めて、課題の本文・コメントを1コマンドでまとめて取得できます
+- 状態・種別・担当者・カスタム属性は日本語の名前のまま(`--type バグ`, `--assignee @me`)指定できます
+- 課題に関する以外の機能はありません
 - Rust 製のシングルバイナリで、Windows を含むクロスプラットフォームで動きます
 
 ## インストール
@@ -24,13 +23,13 @@ cargo install --path .
 
 ## セットアップ
 
-スペース URL と API キーを設定します。環境変数(`BALOMA_SPACE_URL` / `BALOMA_API_KEY`)でも設定できます。設定の詳細は [config.md](docs/config.md) を参照してください。
+対話形式でスペースURLとAPIキーを設定します。設定は `~/.config/baloma/config.toml` に保存されます。環境変数(`BALOMA_SPACE_URL` / `BALOMA_API_KEY`)でも設定できます。そのほかの設定項目は [config.md](docs/config.md) を参照してください。
 
 ```bash
 baloma auth login
 ```
 
-人間が打つコマンドはここまでです。課題の読み書きはエージェントに任せます。コマンドの一覧と詳細が必要なときは `baloma --help` と [CLI 設計](docs/cli-design.md) を参照してください。
+コマンドの一覧と詳細は `baloma --help` と [CLI 設計](docs/cli-design.md) を参照してください。
 
 ## AI エージェントから使う
 
@@ -51,18 +50,7 @@ Backlog の課題操作には baloma CLI を使う(常に --json を付ける)�
 
 ## ドキュメント
 
-使う人向け:
-
-- [CLI 設計と使用イメージ](docs/cli-design.md)
-- [設定と権限モデル](docs/config.md)
-
-開発する人向け:
-
-- [要件と設計方針](docs/requirements.md)
-- [アーキテクチャ](docs/architecture.md)
-- [意思決定の記録](docs/decisions/)
-
-エージェントで開発する場合のルールは [AGENTS.md](AGENTS.md) にあります。
+設計・開発に関するドキュメントは [docs/](docs/README.md) にあります。
 
 ## ステータス
 
@@ -70,7 +58,9 @@ v1 の機能(認証、課題の閲覧・検索・作成・更新、コメント�
 
 ## 免責事項
 
-baloma は非公式ツールです。Backlog は株式会社ヌーラボの商標です。
+baloma は個人が開発している非公式ツールで、株式会社ヌーラボとは関係ありません。
+
+Backlog は株式会社ヌーラボの商標または登録商標です。
 
 ## License
 
