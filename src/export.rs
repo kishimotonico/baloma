@@ -124,6 +124,15 @@ pub async fn export_issues(
 }
 
 fn preserve_recovery_backup(mut error: BalomaError, backup_dir: tempfile::TempDir) -> BalomaError {
+    // 退避が空(退避前の失敗や復元成功後)なら、残しても意味がないので通常どおり削除する
+    let has_backup = std::fs::read_dir(backup_dir.path())
+        .ok()
+        .and_then(|mut entries| entries.next())
+        .is_some();
+    if !has_backup {
+        return error;
+    }
+
     let recovery_path = backup_dir.keep();
     error.message = format!(
         "{}。旧スナップショットは {} に退避されています",
