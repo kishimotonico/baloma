@@ -925,6 +925,97 @@ fn attach_download_rejects_existing_file() {
     download_mock.assert();
 }
 
+#[test]
+fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
+    let home = TestHome::new("attach_download_interrupted");
+    let server = MockServer::start();
+    let output_dir = home.0.join("downloads");
+    std::fs::create_dir_all(&output_dir).unwrap();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([attachment_json(
+            12345,
+            "design.png",
+            13,
+            "2014-10-28T09:24:43Z"
+        ),]));
+    });
+
+    // Content-Length と実際のボディを意図的に不一致にして、ストリーム途中の
+    // 切断を再現する。httpmock はレスポンス送信後に接続を閉じるため、reqwest
+    // は本文を読み切れずエラーになる。
+    let mut interrupted_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header("content-disposition", "attachment; filename=\"design.png\"")
+            .header("content-length", "100")
+            .body("partial");
+    });
+
+    let first = baloma(&home)
+        .args([
+            "issue",
+            "attach",
+            "download",
+            "PROJ-123",
+            "--id",
+            "12345",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!first.status.success());
+    assert!(!output_dir.join("design.png").exists());
+    assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 0);
+    interrupted_mock.assert();
+    interrupted_mock.delete();
+
+    let retry_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header("content-disposition", "attachment; filename=\"design.png\"")
+            .body("complete content");
+    });
+
+    let second = baloma(&home)
+        .args([
+            "issue",
+            "attach",
+            "download",
+            "PROJ-123",
+            "--id",
+            "12345",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        second.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(output_dir.join("design.png")).unwrap(),
+        "complete content"
+    );
+    retry_mock.assert();
+}
+
 fn write_project_mocks(server: &MockServer) {
     project_mocks(server);
     server.mock(|when, then| {

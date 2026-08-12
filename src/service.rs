@@ -912,12 +912,25 @@ async fn download_attachment(
         }
     }
 
-    let mut file = tokio::fs::File::create(&path).await.map_err(|e| {
+    // 最終パスと同じディレクトリに一時ファイルを作り、ダウンロード完了まで
+    // 最終パスを作成しない。途中で接続が切れても、NamedTempFile の Drop で一時
+    // ファイルが削除され、壊れたファイルが成功扱いで残ることを防ぐ。
+    let temp_file = tempfile::Builder::new()
+        .prefix(&format!(".{filename}."))
+        .tempfile_in(output_dir)
+        .map_err(|e| {
+            BalomaError::internal_error(format!(
+                "一時ファイルを作成できません: {} ({e})",
+                path.display()
+            ))
+        })?;
+    let std_file = temp_file.reopen().map_err(|e| {
         BalomaError::internal_error(format!(
-            "ファイルを作成できません: {} ({e})",
+            "一時ファイルを開けません: {} ({e})",
             path.display()
         ))
     })?;
+    let mut file = tokio::fs::File::from_std(std_file);
 
     let mut response = response;
     let mut size = 0u64;
@@ -940,6 +953,21 @@ async fn download_attachment(
             "ファイルへの書き込みを完了できませんでした: {} ({e})",
             path.display()
         ))
+    })?;
+    drop(file);
+
+    // 最終パスが通信中に作られた場合も上書きせず、配置と既存ファイル確認を
+    // 原子的に行う。失敗時は NamedTempFile が Drop されるため一時ファイルも残らない。
+    temp_file.persist_noclobber(&path).map_err(|e| {
+        if naming == AttachmentNaming::Plain && e.error.kind() == std::io::ErrorKind::AlreadyExists
+        {
+            BalomaError::file_already_exists(&path)
+        } else {
+            BalomaError::internal_error(format!(
+                "添付ファイルを配置できません: {} ({e})",
+                path.display()
+            ))
+        }
     })?;
 
     Ok(DownloadedAttachment {
