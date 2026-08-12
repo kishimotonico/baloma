@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -117,7 +117,16 @@ pub struct IssueCreateInput {
     pub description: Option<String>,
     pub priority: Option<String>,
     pub assignee: Option<String>,
-    pub fields: Vec<String>,
+    pub fields: Vec<CustomFieldAssignment>,
+}
+
+/// 課題のカスタム属性に設定する値。
+///
+/// `values` は属性の型に応じて単一または複数の値を持つ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomFieldAssignment {
+    pub name: String,
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,7 +138,7 @@ pub struct IssueUpdateInput {
     pub status: Option<String>,
     pub priority: Option<String>,
     pub assignee: Option<String>,
-    pub fields: Vec<String>,
+    pub fields: Vec<CustomFieldAssignment>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,7 +175,14 @@ pub struct AttachAddResult {
 pub struct ApiRequestInput {
     pub method: String,
     pub path: String,
-    pub params: Vec<String>,
+    pub params: Vec<ApiParameter>,
+}
+
+/// API リクエストのパラメータ。CLI の入力形式に依存しない構造化値。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiParameter {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone)]
@@ -754,7 +770,11 @@ impl Service {
     pub async fn api_request(&self, input: ApiRequestInput) -> Result<ApiResponse, BalomaError> {
         let path = input.path.trim().to_string();
         validate_api_path(&path)?;
-        let params = parse_api_params(&input.params)?;
+        let params: Vec<Param> = input
+            .params
+            .into_iter()
+            .map(|param| Param::new(param.name, param.value))
+            .collect();
 
         let method = reqwest::Method::from_bytes(input.method.as_bytes()).map_err(|_| {
             BalomaError::internal_error(format!("不正な HTTP メソッド: {}", input.method))
@@ -782,23 +802,24 @@ impl Service {
     async fn resolve_custom_field_params(
         &self,
         project_key: &str,
-        fields: &[String],
+        fields: &[CustomFieldAssignment],
     ) -> Result<Vec<Param>, BalomaError> {
-        let grouped = group_custom_fields(fields)?;
         let mut params = Vec::new();
 
-        for (name, values) in grouped {
+        for assignment in fields {
+            let name = &assignment.name;
+            let values = &assignment.values;
             let definition = self
                 .resolver
-                .resolve_custom_field(project_key, &name)
+                .resolve_custom_field(project_key, name)
                 .await?;
             if !custom_field_allows_multiple(definition.type_id) && values.len() > 1 {
-                return Err(BalomaError::custom_field_multiple_values(&name));
+                return Err(BalomaError::custom_field_multiple_values(name));
             }
 
             for value in values {
                 let key = format!("customField_{}", definition.id);
-                let resolved = resolve_custom_field_value(&definition, &name, &value)?;
+                let resolved = resolve_custom_field_value(&definition, name, value)?;
                 params.push(Param::new(key, resolved));
             }
         }
@@ -993,26 +1014,6 @@ fn validate_api_path(path: &str) -> Result<(), BalomaError> {
     Ok(())
 }
 
-fn parse_api_params(params: &[String]) -> Result<Vec<Param>, BalomaError> {
-    let mut result = Vec::with_capacity(params.len());
-    for param in params {
-        let (key, value) = param.split_once('=').ok_or_else(|| {
-            BalomaError::invalid_request(
-                format!("パラメータの書式が不正です: {param}"),
-                Some("-f \"名前=値\" の形式で指定してください".to_string()),
-            )
-        })?;
-        if key.is_empty() {
-            return Err(BalomaError::invalid_request(
-                format!("パラメータの書式が不正です: {param}"),
-                Some("-f \"名前=値\" の形式で指定してください".to_string()),
-            ));
-        }
-        result.push(Param::new(key, value));
-    }
-    Ok(result)
-}
-
 fn project_key_from_issue_key(issue_key: &str) -> Result<String, BalomaError> {
     let (project, number) = issue_key.rsplit_once('-').ok_or_else(|| {
         BalomaError::invalid_request(
@@ -1071,32 +1072,6 @@ fn count_attachment_change_logs(comment: &Comment) -> usize {
         .as_ref()
         .map(|logs| logs.iter().filter(|e| e.field == "attachment").count())
         .unwrap_or(0)
-}
-
-/// `--field` の繰り返し指定を属性名ごとにまとめる。出現順を保つ。
-fn group_custom_fields(fields: &[String]) -> Result<Vec<(String, Vec<String>)>, BalomaError> {
-    let mut order = Vec::new();
-    let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
-
-    for field in fields {
-        let (name, value) = field
-            .split_once('=')
-            .ok_or_else(BalomaError::field_format_error)?;
-        if !grouped.contains_key(name) {
-            order.push(name.to_string());
-            grouped.insert(name.to_string(), vec![value.to_string()]);
-        } else {
-            grouped.get_mut(name).unwrap().push(value.to_string());
-        }
-    }
-
-    Ok(order
-        .into_iter()
-        .map(|name| {
-            let values = grouped.remove(&name).unwrap();
-            (name, values)
-        })
-        .collect())
 }
 
 fn custom_field_allows_multiple(type_id: u64) -> bool {
@@ -2312,10 +2287,18 @@ mod tests {
                 priority: None,
                 assignee: None,
                 fields: vec![
-                    "環境=本番".to_string(),
-                    "影響範囲=全体".to_string(),
-                    "影響範囲=一部".to_string(),
-                    "メモ=メモ本文".to_string(),
+                    CustomFieldAssignment {
+                        name: "環境".to_string(),
+                        values: vec!["本番".to_string()],
+                    },
+                    CustomFieldAssignment {
+                        name: "影響範囲".to_string(),
+                        values: vec!["全体".to_string(), "一部".to_string()],
+                    },
+                    CustomFieldAssignment {
+                        name: "メモ".to_string(),
+                        values: vec!["メモ本文".to_string()],
+                    },
                 ],
             })
             .await
@@ -2338,7 +2321,10 @@ mod tests {
                 description: None,
                 priority: None,
                 assignee: None,
-                fields: vec!["環境=本番".to_string(), "環境=ステージング".to_string()],
+                fields: vec![CustomFieldAssignment {
+                    name: "環境".to_string(),
+                    values: vec!["本番".to_string(), "ステージング".to_string()],
+                }],
             })
             .await
             .unwrap_err();
@@ -2583,19 +2569,5 @@ mod tests {
 
         let err = validate_api_path("/").unwrap_err();
         assert_eq!(err.message, "API のパスが空です");
-    }
-
-    #[test]
-    fn parse_api_params_rejects_missing_equals() {
-        let err = parse_api_params(&["badparam".to_string()]).unwrap_err();
-        assert!(err.message.contains("パラメータの書式が不正です: badparam"));
-    }
-
-    #[test]
-    fn parse_api_params_allows_empty_value() {
-        let params = parse_api_params(&["name=".to_string()]).unwrap();
-        assert_eq!(params.len(), 1);
-        assert_eq!(params[0].key, "name");
-        assert_eq!(params[0].value, "");
     }
 }

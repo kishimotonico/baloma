@@ -4,7 +4,7 @@ use super::CLI_HELP_TEMPLATE;
 
 use crate::error::BalomaError;
 use crate::output::{Output, OutputFormat};
-use crate::service::{ApiRequestInput, Service};
+use crate::service::{ApiParameter, ApiRequestInput, Service};
 
 #[derive(Debug, Clone, ValueEnum)]
 #[value(rename_all = "UPPERCASE")]
@@ -61,15 +61,39 @@ pub async fn run(args: ApiArgs, format: OutputFormat) -> Result<i32, BalomaError
 
 async fn api_request(args: ApiArgs, output: &Output) -> Result<(), BalomaError> {
     let service = Service::from_config()?;
+    let params = parse_api_params(&args.params)?;
     let response = service
         .api_request(ApiRequestInput {
             method: args.method.as_str().to_string(),
             path: args.path,
-            params: args.params,
+            params,
         })
         .await?;
     output.write_api_response(&response)?;
     Ok(())
+}
+
+fn parse_api_params(params: &[String]) -> Result<Vec<ApiParameter>, BalomaError> {
+    let mut result = Vec::with_capacity(params.len());
+    for param in params {
+        let (key, value) = param.split_once('=').ok_or_else(|| {
+            BalomaError::invalid_request(
+                format!("パラメータの書式が不正です: {param}"),
+                Some("-f \"名前=値\" の形式で指定してください".to_string()),
+            )
+        })?;
+        if key.is_empty() {
+            return Err(BalomaError::invalid_request(
+                format!("パラメータの書式が不正です: {param}"),
+                Some("-f \"名前=値\" の形式で指定してください".to_string()),
+            ));
+        }
+        result.push(ApiParameter {
+            name: key.to_string(),
+            value: value.to_string(),
+        });
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -116,5 +140,31 @@ mod tests {
             args.params,
             vec!["statusId[]=1".to_string(), "statusId[]=2".to_string()]
         );
+    }
+
+    #[test]
+    fn rejects_param_without_equals() {
+        let cli = parse(&["baloma", "api", "/users", "-f", "badparam"]);
+        assert!(cli.is_ok(), "CLI の構文解析自体は成功するべき");
+        let crate::cli::Command::Api(args) = cli.unwrap().command else {
+            panic!("api サブコマンドであるべき");
+        };
+        let err = super::parse_api_params(&args.params).unwrap_err();
+        assert!(err.message.contains("パラメータの書式が不正です: badparam"));
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("-f \"名前=値\" の形式で指定してください")
+        );
+    }
+
+    #[test]
+    fn accepts_empty_param_value() {
+        let cli = parse(&["baloma", "api", "/users", "-f", "name="]).unwrap();
+        let crate::cli::Command::Api(args) = cli.command else {
+            panic!("api サブコマンドであるべき");
+        };
+        let params = super::parse_api_params(&args.params).unwrap();
+        assert_eq!(params[0].name, "name");
+        assert_eq!(params[0].value, "");
     }
 }
