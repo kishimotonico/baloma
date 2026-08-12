@@ -33,16 +33,15 @@ baloma auth login
 
 ## AI エージェントから使う
 
-エージェントには、常に `--json` を付けるよう指示してください。結果が `data` と `meta` のエンベロープで返り、エラーも `code` と復旧ヒント付きの JSON になるので、エージェントがエラーコードで分岐できます。
-
-Claude Code 向けには、使い方を覚えさせるスキルをこのリポジトリに同梱しています。コピーするだけで、課題の話題が出たときにエージェントが baloma を適切に使うようになります。
+AI エージェントに使ってもらうためのスキル([Agent Skills](https://agentskills.io/) 形式)を用意しています。導入すると、「課題」や「チケット」の話題が出たときにエージェントが baloma を適切に使うようになります。[skills CLI](https://github.com/vercel-labs/skills) では次のコマンドで導入できます。
 
 ```bash
-cp -r skills/using-baloma ~/.claude/skills/         # ユーザー全体で使う
-cp -r skills/using-baloma <repo>/.claude/skills/    # プロジェクト単位で使う
+npx skills add kishimotonico/baloma
 ```
 
-Codex などスキル機構のないエージェントでも、AGENTS.md や CLAUDE.md に一行あれば十分使えます。
+手動で導入する場合は、このリポジトリに同梱している `skills/using-baloma` を `.claude/skills/` や `.agents/skills/` にコピーしてください。
+
+スキルを使わない場合も、AGENTS.md や CLAUDE.md に一行あれば使えます。
 
 ```markdown
 Backlog の課題操作には baloma CLI を使う(常に --json を付ける)。使い方は baloma --help を参照。
