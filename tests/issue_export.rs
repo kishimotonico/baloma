@@ -528,15 +528,14 @@ fn export_replaces_previous_output_completely() {
 }
 
 #[test]
-fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
-    let home = TestHome::new("export_partial_replace_failure");
+fn export_replaces_existing_file_with_snapshot_directory() {
+    let home = TestHome::new("export_existing_file");
     let server = MockServer::start();
     let output_dir = home.0.join("export");
     std::fs::create_dir_all(&output_dir).unwrap();
 
-    // export.rs は既存の出力先を remove_dir_all で消してから rename する。
-    // 課題キーと同名の通常ファイルがあると remove_dir_all が失敗し、
-    // その課題だけ置換されない(後続の課題も未置換として報告される)。
+    // 既存の出力が通常ファイルでも、退避してから新しいスナップショットへ
+    // 置き換えられることを確認する。
     std::fs::write(output_dir.join("PROJ-2"), "blocking file").unwrap();
 
     server.mock(|when, then| {
@@ -583,19 +582,10 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
         .output()
         .unwrap();
 
-    assert!(!output.status.success());
-    assert_eq!(output.status.code(), Some(1));
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let parsed: serde_json::Value = serde_json::from_str(stderr.trim()).unwrap();
-    assert_eq!(parsed["error"]["code"], "internal_error");
-    assert_eq!(
-        parsed["error"]["details"]["replacedIssueKeys"],
-        json!(["PROJ-1"])
-    );
-    assert_eq!(
-        parsed["error"]["details"]["pendingIssueKeys"],
-        json!(["PROJ-2"])
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
     );
 
     let proj1_dir = output_dir.join("PROJ-1");
@@ -604,9 +594,10 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
     assert!(proj1_issue_md.contains("key: PROJ-1"));
 
     let proj2_path = output_dir.join("PROJ-2");
-    assert!(proj2_path.is_file());
-    assert_eq!(
-        std::fs::read_to_string(&proj2_path).unwrap(),
-        "blocking file"
+    assert!(proj2_path.is_dir());
+    assert!(
+        std::fs::read_to_string(proj2_path.join("issue.md"))
+            .unwrap()
+            .contains("key: PROJ-2")
     );
 }
