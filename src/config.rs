@@ -191,9 +191,8 @@ pub fn save_to_path(config: &Config, path: &Path) -> Result<PathBuf, BalomaError
 }
 
 pub fn remove_api_key_from_file() -> Result<bool, BalomaError> {
-    let path = match config_file_path() {
-        Some(path) if path.exists() => path,
-        _ => return Ok(false),
+    let Some(path) = config_file_path() else {
+        return Ok(false);
     };
 
     let Some(content) = read_optional_config(&path, "設定ファイル")? else {
@@ -667,6 +666,12 @@ done_statuses = ["処理済み"]
         let error = read_optional_config(&local, LOCAL_CONFIG_FILE).unwrap_err();
         assert_eq!(error.code, "config_invalid");
         assert!(error.message.contains(".baloma.tomlを読み込めません"));
+
+        let parent_file = directory.path().join("not-a-directory");
+        fs::write(&parent_file, "content").unwrap();
+        let error =
+            read_optional_config(&parent_file.join("config.toml"), "設定ファイル").unwrap_err();
+        assert_eq!(error.code, "config_invalid");
     }
 
     #[test]
