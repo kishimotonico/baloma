@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -117,7 +117,16 @@ pub struct IssueCreateInput {
     pub description: Option<String>,
     pub priority: Option<String>,
     pub assignee: Option<String>,
-    pub fields: Vec<String>,
+    pub fields: Vec<CustomFieldAssignment>,
+}
+
+/// 課題のカスタム属性に設定する値。
+///
+/// `values` は属性の型に応じて単一または複数の値を持つ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomFieldAssignment {
+    pub name: String,
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,7 +138,7 @@ pub struct IssueUpdateInput {
     pub status: Option<String>,
     pub priority: Option<String>,
     pub assignee: Option<String>,
-    pub fields: Vec<String>,
+    pub fields: Vec<CustomFieldAssignment>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,7 +175,14 @@ pub struct AttachAddResult {
 pub struct ApiRequestInput {
     pub method: String,
     pub path: String,
-    pub params: Vec<String>,
+    pub params: Vec<ApiParameter>,
+}
+
+/// API リクエストのパラメータ。CLI の入力形式に依存しない構造化値。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiParameter {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone)]
@@ -312,12 +328,22 @@ impl Service {
             });
         }
 
-        let request_count = count + 1;
+        let request_count = count.saturating_add(1).min(MAX_COUNT);
         params.push(Param::new("count", request_count.to_string()));
         params.push(Param::new("offset", "0"));
 
         let fetched = self.client.get_issues(&params).await?;
-        let has_more = fetched.len() > count as usize;
+        let has_more = if count < MAX_COUNT {
+            fetched.len() > count as usize
+        } else if fetched.len() < MAX_COUNT as usize {
+            false
+        } else {
+            let mut probe_params = params;
+            probe_params.retain(|param| param.key != "count" && param.key != "offset");
+            probe_params.push(Param::new("count", "1"));
+            probe_params.push(Param::new("offset", count.to_string()));
+            !self.client.get_issues(&probe_params).await?.is_empty()
+        };
         let issues: Vec<Issue> = fetched.into_iter().take(count as usize).collect();
         let displayed = issues.len();
         tracing::debug!(count = displayed, has_more, "issues listed");
@@ -380,7 +406,7 @@ impl Service {
             });
         }
 
-        let request_count = count + 1;
+        let request_count = count.saturating_add(1).min(MAX_COUNT);
         let params = vec![
             Param::new("order", "asc"),
             Param::new("count", request_count.to_string()),
@@ -391,7 +417,24 @@ impl Service {
             .get_issue_comments(&issue_key, &params)
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
-        let has_more = fetched.len() > count as usize;
+        let has_more = if count < MAX_COUNT {
+            fetched.len() > count as usize
+        } else if fetched.len() < MAX_COUNT as usize {
+            false
+        } else {
+            let last_id = fetched[fetched.len() - 1].id;
+            let probe_params = vec![
+                Param::new("order", "asc"),
+                Param::new("count", "2"),
+                Param::new("minId", last_id.to_string()),
+            ];
+            self.client
+                .get_issue_comments(&issue_key, &probe_params)
+                .await
+                .map_err(|err| with_issue_context(err, &issue_key))?
+                .iter()
+                .any(|comment| comment.id > last_id)
+        };
         let comments: Vec<Comment> = fetched.into_iter().take(count as usize).collect();
         let displayed = comments.len();
 
@@ -727,7 +770,11 @@ impl Service {
     pub async fn api_request(&self, input: ApiRequestInput) -> Result<ApiResponse, BalomaError> {
         let path = input.path.trim().to_string();
         validate_api_path(&path)?;
-        let params = parse_api_params(&input.params)?;
+        let params: Vec<Param> = input
+            .params
+            .into_iter()
+            .map(|param| Param::new(param.name, param.value))
+            .collect();
 
         let method = reqwest::Method::from_bytes(input.method.as_bytes()).map_err(|_| {
             BalomaError::internal_error(format!("不正な HTTP メソッド: {}", input.method))
@@ -755,23 +802,33 @@ impl Service {
     async fn resolve_custom_field_params(
         &self,
         project_key: &str,
-        fields: &[String],
+        fields: &[CustomFieldAssignment],
     ) -> Result<Vec<Param>, BalomaError> {
-        let grouped = group_custom_fields(fields)?;
         let mut params = Vec::new();
+        let mut grouped: Vec<CustomFieldAssignment> = Vec::new();
 
-        for (name, values) in grouped {
+        for assignment in fields {
+            if let Some(existing) = grouped.iter_mut().find(|item| item.name == assignment.name) {
+                existing.values.extend(assignment.values.iter().cloned());
+            } else {
+                grouped.push(assignment.clone());
+            }
+        }
+
+        for assignment in &grouped {
+            let name = &assignment.name;
+            let values = &assignment.values;
             let definition = self
                 .resolver
-                .resolve_custom_field(project_key, &name)
+                .resolve_custom_field(project_key, name)
                 .await?;
             if !custom_field_allows_multiple(definition.type_id) && values.len() > 1 {
-                return Err(BalomaError::custom_field_multiple_values(&name));
+                return Err(BalomaError::custom_field_multiple_values(name));
             }
 
             for value in values {
                 let key = format!("customField_{}", definition.id);
-                let resolved = resolve_custom_field_value(&definition, &name, &value)?;
+                let resolved = resolve_custom_field_value(&definition, name, value)?;
                 params.push(Param::new(key, resolved));
             }
         }
@@ -885,12 +942,25 @@ async fn download_attachment(
         }
     }
 
-    let mut file = tokio::fs::File::create(&path).await.map_err(|e| {
+    // 最終パスと同じディレクトリに一時ファイルを作り、ダウンロード完了まで
+    // 最終パスを作成しない。途中で接続が切れても、NamedTempFile の Drop で一時
+    // ファイルが削除され、壊れたファイルが成功扱いで残ることを防ぐ。
+    let temp_file = tempfile::Builder::new()
+        .prefix(".baloma-download-")
+        .tempfile_in(output_dir)
+        .map_err(|e| {
+            BalomaError::internal_error(format!(
+                "一時ファイルを作成できません: {} ({e})",
+                path.display()
+            ))
+        })?;
+    let std_file = temp_file.reopen().map_err(|e| {
         BalomaError::internal_error(format!(
-            "ファイルを作成できません: {} ({e})",
+            "一時ファイルを開けません: {} ({e})",
             path.display()
         ))
     })?;
+    let mut file = tokio::fs::File::from_std(std_file);
 
     let mut response = response;
     let mut size = 0u64;
@@ -914,6 +984,21 @@ async fn download_attachment(
             path.display()
         ))
     })?;
+    drop(file);
+
+    // 最終パスが通信中に作られた場合も上書きせず、配置と既存ファイル確認を
+    // 原子的に行う。失敗時は NamedTempFile が Drop されるため一時ファイルも残らない。
+    temp_file.persist_noclobber(&path).map_err(|e| {
+        if naming == AttachmentNaming::Plain && e.error.kind() == std::io::ErrorKind::AlreadyExists
+        {
+            BalomaError::file_already_exists(&path)
+        } else {
+            BalomaError::internal_error(format!(
+                "添付ファイルを配置できません: {} ({e})",
+                path.display()
+            ))
+        }
+    })?;
 
     Ok(DownloadedAttachment {
         id: attachment.id,
@@ -936,26 +1021,6 @@ fn validate_api_path(path: &str) -> Result<(), BalomaError> {
         ));
     }
     Ok(())
-}
-
-fn parse_api_params(params: &[String]) -> Result<Vec<Param>, BalomaError> {
-    let mut result = Vec::with_capacity(params.len());
-    for param in params {
-        let (key, value) = param.split_once('=').ok_or_else(|| {
-            BalomaError::invalid_request(
-                format!("パラメータの書式が不正です: {param}"),
-                Some("-f \"名前=値\" の形式で指定してください".to_string()),
-            )
-        })?;
-        if key.is_empty() {
-            return Err(BalomaError::invalid_request(
-                format!("パラメータの書式が不正です: {param}"),
-                Some("-f \"名前=値\" の形式で指定してください".to_string()),
-            ));
-        }
-        result.push(Param::new(key, value));
-    }
-    Ok(result)
 }
 
 fn project_key_from_issue_key(issue_key: &str) -> Result<String, BalomaError> {
@@ -1016,32 +1081,6 @@ fn count_attachment_change_logs(comment: &Comment) -> usize {
         .as_ref()
         .map(|logs| logs.iter().filter(|e| e.field == "attachment").count())
         .unwrap_or(0)
-}
-
-/// `--field` の繰り返し指定を属性名ごとにまとめる。出現順を保つ。
-fn group_custom_fields(fields: &[String]) -> Result<Vec<(String, Vec<String>)>, BalomaError> {
-    let mut order = Vec::new();
-    let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
-
-    for field in fields {
-        let (name, value) = field
-            .split_once('=')
-            .ok_or_else(BalomaError::field_format_error)?;
-        if !grouped.contains_key(name) {
-            order.push(name.to_string());
-            grouped.insert(name.to_string(), vec![value.to_string()]);
-        } else {
-            grouped.get_mut(name).unwrap().push(value.to_string());
-        }
-    }
-
-    Ok(order
-        .into_iter()
-        .map(|name| {
-            let values = grouped.remove(&name).unwrap();
-            (name, values)
-        })
-        .collect())
 }
 
 fn custom_field_allows_multiple(type_id: u64) -> bool {
@@ -1551,6 +1590,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn list_issues_count_100_probes_next_page_and_detects_more() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let issues: Vec<_> = (1..=100)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+            .collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("count", "100")
+                .query_param("offset", "0");
+            then.status(200).json_body(json!(issues));
+        });
+        let probe = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("count", "1")
+                .query_param("offset", "100");
+            then.status(200)
+                .json_body(json!([issue_json("PROJ-101", 101)]));
+        });
+
+        let result = service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec![],
+                assignees: vec![],
+                keyword: None,
+                count: 100,
+                all: false,
+                include_done: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 100);
+        assert!(result.has_more);
+        assert_eq!(result.issues.len(), 100);
+        mock.assert();
+        probe.assert();
+    }
+
+    #[tokio::test]
+    async fn list_issues_count_100_is_not_more_at_exact_boundary() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+
+        let issues: Vec<_> = (1..=100)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+            .collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("count", "100")
+                .query_param("offset", "0");
+            then.status(200).json_body(json!(issues));
+        });
+        let probe = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .query_param("projectId[]", "1")
+                .query_param("statusId[]", "1")
+                .query_param("count", "1")
+                .query_param("offset", "100");
+            then.status(200).json_body(json!([]));
+        });
+
+        let result = service
+            .list_issues(IssueListInput {
+                project: Some("PROJ".to_string()),
+                statuses: vec![],
+                assignees: vec![],
+                keyword: None,
+                count: 100,
+                all: false,
+                include_done: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 100);
+        assert!(!result.has_more);
+        assert_eq!(result.issues.len(), 100);
+        mock.assert();
+        probe.assert();
+    }
+
+    #[tokio::test]
     async fn list_issues_include_done_does_not_filter_by_status() {
         let server = MockServer::start();
         project_mocks(&server);
@@ -1739,6 +1881,88 @@ mod tests {
         assert!(!result.has_more);
         assert_eq!(result.comments.len(), 5);
         mock.assert();
+    }
+
+    #[tokio::test]
+    async fn list_comments_count_100_probes_boundary_and_detects_more() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let batch: Vec<_> = (1..=100).map(|i| comment_json(67880 + i as u64)).collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100");
+            then.status(200).json_body(json!(batch));
+        });
+        let probe = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "2")
+                .query_param("minId", "67980");
+            then.status(200).json_body(json!([comment_json(67981)]));
+        });
+
+        let result = service
+            .list_comments(CommentListInput {
+                issue_key: "PROJ-123".to_string(),
+                count: 100,
+                all: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 100);
+        assert!(result.has_more);
+        assert_eq!(result.comments.len(), 100);
+        mock.assert();
+        probe.assert();
+    }
+
+    #[tokio::test]
+    async fn list_comments_count_100_is_not_more_at_exact_boundary() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+
+        let batch: Vec<_> = (1..=100).map(|i| comment_json(67880 + i as u64)).collect();
+
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "100");
+            then.status(200).json_body(json!(batch));
+        });
+        let probe = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .query_param("order", "asc")
+                .query_param("count", "2")
+                .query_param("minId", "67980");
+            then.status(200).json_body(json!([comment_json(67980)]));
+        });
+
+        let result = service
+            .list_comments(CommentListInput {
+                issue_key: "PROJ-123".to_string(),
+                count: 100,
+                all: false,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.count, 100);
+        assert!(!result.has_more);
+        assert_eq!(result.comments.len(), 100);
+        mock.assert();
+        probe.assert();
     }
 
     #[test]
@@ -2072,10 +2296,18 @@ mod tests {
                 priority: None,
                 assignee: None,
                 fields: vec![
-                    "環境=本番".to_string(),
-                    "影響範囲=全体".to_string(),
-                    "影響範囲=一部".to_string(),
-                    "メモ=メモ本文".to_string(),
+                    CustomFieldAssignment {
+                        name: "環境".to_string(),
+                        values: vec!["本番".to_string()],
+                    },
+                    CustomFieldAssignment {
+                        name: "影響範囲".to_string(),
+                        values: vec!["全体".to_string(), "一部".to_string()],
+                    },
+                    CustomFieldAssignment {
+                        name: "メモ".to_string(),
+                        values: vec!["メモ本文".to_string()],
+                    },
                 ],
             })
             .await
@@ -2098,7 +2330,16 @@ mod tests {
                 description: None,
                 priority: None,
                 assignee: None,
-                fields: vec!["環境=本番".to_string(), "環境=ステージング".to_string()],
+                fields: vec![
+                    CustomFieldAssignment {
+                        name: "環境".to_string(),
+                        values: vec!["本番".to_string()],
+                    },
+                    CustomFieldAssignment {
+                        name: "環境".to_string(),
+                        values: vec!["ステージング".to_string()],
+                    },
+                ],
             })
             .await
             .unwrap_err();
@@ -2107,6 +2348,21 @@ mod tests {
             err.message
                 .contains("カスタム属性「環境」は複数の値を持てません")
         );
+    }
+
+    #[test]
+    fn download_temp_file_supports_long_valid_final_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let filename = "a".repeat(250);
+        let final_path = directory.path().join(filename);
+        let temp_file = tempfile::Builder::new()
+            .prefix(".baloma-download-")
+            .tempfile_in(directory.path())
+            .unwrap();
+
+        temp_file.persist_noclobber(&final_path).unwrap();
+
+        assert!(final_path.is_file());
     }
 
     #[tokio::test]
@@ -2343,19 +2599,5 @@ mod tests {
 
         let err = validate_api_path("/").unwrap_err();
         assert_eq!(err.message, "API のパスが空です");
-    }
-
-    #[test]
-    fn parse_api_params_rejects_missing_equals() {
-        let err = parse_api_params(&["badparam".to_string()]).unwrap_err();
-        assert!(err.message.contains("パラメータの書式が不正です: badparam"));
-    }
-
-    #[test]
-    fn parse_api_params_allows_empty_value() {
-        let params = parse_api_params(&["name=".to_string()]).unwrap();
-        assert_eq!(params.len(), 1);
-        assert_eq!(params[0].key, "name");
-        assert_eq!(params[0].value, "");
     }
 }

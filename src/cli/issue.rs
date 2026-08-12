@@ -11,7 +11,8 @@ use crate::output::{
 };
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, CommentAddInput,
-    CommentListInput, IssueCreateInput, IssueListInput, IssueUpdateInput, Service, default_count,
+    CommentListInput, CustomFieldAssignment, IssueCreateInput, IssueListInput, IssueUpdateInput,
+    Service, default_count,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -423,6 +424,29 @@ async fn resolve_body_content(
     }
 }
 
+/// `--field` の繰り返し指定を属性名ごとにまとめる。属性名の初出順と
+/// 各属性の値の出現順を保つ。
+fn parse_custom_fields(fields: &[String]) -> Result<Vec<CustomFieldAssignment>, BalomaError> {
+    let mut assignments: Vec<CustomFieldAssignment> = Vec::new();
+
+    for field in fields {
+        let (name, value) = field
+            .split_once('=')
+            .ok_or_else(BalomaError::field_format_error)?;
+
+        if let Some(assignment) = assignments.iter_mut().find(|a| a.name == name) {
+            assignment.values.push(value.to_string());
+        } else {
+            assignments.push(CustomFieldAssignment {
+                name: name.to_string(),
+                values: vec![value.to_string()],
+            });
+        }
+    }
+
+    Ok(assignments)
+}
+
 async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
     let service = Service::from_config()?;
     let result = service
@@ -485,6 +509,7 @@ async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
 async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaError> {
     let service = Service::from_config()?;
     let description = resolve_body_content(args.body, args.body_file).await?;
+    let fields = parse_custom_fields(&args.fields)?;
 
     let issue = service
         .create_issue(IssueCreateInput {
@@ -494,7 +519,7 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
             description,
             priority: args.priority,
             assignee: args.assignee,
-            fields: args.fields,
+            fields,
         })
         .await?;
 
@@ -517,6 +542,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
 
     let service = Service::from_config()?;
     let description = resolve_body_content(args.body, args.body_file).await?;
+    let fields = parse_custom_fields(&args.fields)?;
 
     let issue = service
         .update_issue(IssueUpdateInput {
@@ -527,7 +553,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             status: args.status,
             priority: args.priority,
             assignee: args.assignee,
-            fields: args.fields,
+            fields,
         })
         .await?;
 
@@ -809,5 +835,32 @@ mod tests {
             fields: vec![],
         };
         assert!(!args.has_changes());
+    }
+
+    #[test]
+    fn custom_fields_preserve_first_name_and_value_order() {
+        let fields = vec![
+            "環境=本番".to_string(),
+            "メモ=一つ目".to_string(),
+            "環境=ステージング".to_string(),
+            "メモ=二つ目".to_string(),
+        ];
+
+        let parsed = super::parse_custom_fields(&fields).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "環境");
+        assert_eq!(parsed[0].values, ["本番", "ステージング"]);
+        assert_eq!(parsed[1].name, "メモ");
+        assert_eq!(parsed[1].values, ["一つ目", "二つ目"]);
+    }
+
+    #[test]
+    fn custom_field_without_equals_keeps_existing_error() {
+        let err = super::parse_custom_fields(&["環境".to_string()]).unwrap_err();
+        assert_eq!(err.message, "カスタム属性の書式が不正です");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some(r#"--field "名前=値" の形式で指定してください"#)
+        );
     }
 }

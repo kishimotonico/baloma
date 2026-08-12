@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -15,6 +17,12 @@ pub const ENV_API_KEY: &str = "BALOMA_API_KEY";
 const ENV_DEFAULT_PROJECT: &str = "BALOMA_DEFAULT_PROJECT";
 const LOCAL_CONFIG_FILE: &str = ".baloma.toml";
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_WRITE: Cell<bool> = const { Cell::new(false) };
+    static FAIL_NEXT_PERSIST: Cell<bool> = const { Cell::new(false) };
+}
+
 pub fn default_done_statuses() -> Vec<String> {
     vec!["完了".to_string()]
 }
@@ -31,6 +39,7 @@ fn non_empty(value: &str) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub space_url: Option<String>,
     pub api_key: Option<ApiKey>,
@@ -77,10 +86,13 @@ pub fn config_file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Result<LoadedConfig, BalomaError> {
-    let file_content = config_file_path().and_then(|path| fs::read_to_string(path).ok());
+    let file_content = config_file_path()
+        .map(|path| read_optional_config(&path, "設定ファイル"))
+        .transpose()?
+        .flatten();
     let env = std::env::vars().collect::<HashMap<_, _>>();
     let mut loaded = merge_config(file_content.as_deref(), &env)?;
-    if let Some(content) = local_config_content() {
+    if let Some(content) = local_config_content()? {
         apply_local_config(&mut loaded, &content)?;
     }
     Ok(loaded)
@@ -89,11 +101,9 @@ pub fn load() -> Result<LoadedConfig, BalomaError> {
 pub fn load_file_only() -> Result<Config, BalomaError> {
     let path = config_file_path()
         .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
-    if !path.exists() {
+    let Some(content) = read_optional_config(&path, "設定ファイル")? else {
         return Ok(Config::default());
-    }
-    let content = fs::read_to_string(&path)
-        .map_err(|e| BalomaError::config_invalid(format!("設定ファイルを読み込めません: {e}")))?;
+    };
     parse_file_config(&content)
 }
 
@@ -104,7 +114,14 @@ pub fn save(config: &Config) -> Result<PathBuf, BalomaError> {
 }
 
 pub fn save_to_path(config: &Config, path: &Path) -> Result<PathBuf, BalomaError> {
-    if let Some(parent) = path.parent() {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if path
+        .parent()
+        .is_some_and(|parent| !parent.as_os_str().is_empty())
+    {
         fs::create_dir_all(parent).map_err(|e| {
             BalomaError::internal_error(format!("設定ディレクトリを作成できません: {e}"))
         })?;
@@ -152,37 +169,36 @@ pub fn save_to_path(config: &Config, path: &Path) -> Result<PathBuf, BalomaError
         BalomaError::internal_error(format!("設定ファイルをシリアライズできません: {e}"))
     })?;
 
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
-        .map_err(|e| BalomaError::internal_error(format!("設定ファイルを開けません: {e}")))?;
-
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
+        BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
+    })?;
+    write_temp_config(&mut file, content.as_bytes())?;
     #[cfg(unix)]
-    {
+    let permissions = {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
+        fs::Permissions::from_mode(0o600)
+    };
+    #[cfg(not(unix))]
+    let permissions = fs::Permissions::readonly(false);
+    file.as_file_mut()
+        .set_permissions(permissions)
+        .map_err(|e| {
             BalomaError::internal_error(format!("設定ファイルの権限を設定できません: {e}"))
         })?;
-    }
-
-    file.write_all(content.as_bytes())
-        .map_err(|e| BalomaError::internal_error(format!("設定ファイルを書き込めません: {e}")))?;
+    persist_temp_config(file, path)?;
 
     Ok(path.to_path_buf())
 }
 
 pub fn remove_api_key_from_file() -> Result<bool, BalomaError> {
-    let path = match config_file_path() {
-        Some(path) if path.exists() => path,
-        _ => return Ok(false),
+    let Some(path) = config_file_path() else {
+        return Ok(false);
     };
 
-    let mut config =
-        parse_file_config(&fs::read_to_string(&path).map_err(|e| {
-            BalomaError::config_invalid(format!("設定ファイルを読み込めません: {e}"))
-        })?)?;
+    let Some(content) = read_optional_config(&path, "設定ファイル")? else {
+        return Ok(false);
+    };
+    let mut config = parse_file_config(&content)?;
 
     if config.api_key.is_none() {
         return Ok(false);
@@ -257,20 +273,64 @@ fn parse_file_config(content: &str) -> Result<Config, BalomaError> {
     Ok(config)
 }
 
-fn local_config_path() -> Option<PathBuf> {
-    std::env::current_dir()
-        .ok()
-        .map(|dir| dir.join(LOCAL_CONFIG_FILE))
+fn read_optional_config(path: &Path, label: &str) -> Result<Option<String>, BalomaError> {
+    match fs::read_to_string(path) {
+        Ok(content) if content.trim().is_empty() => Ok(None),
+        Ok(content) => Ok(Some(content)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(BalomaError::config_invalid(format!(
+            "{label}を読み込めません ({}): {error}",
+            path.display()
+        ))),
+    }
 }
 
-fn local_config_content() -> Option<String> {
+fn write_temp_config(
+    file: &mut tempfile::NamedTempFile,
+    content: &[u8],
+) -> Result<(), BalomaError> {
+    #[cfg(test)]
+    if FAIL_NEXT_WRITE.with(|fail| fail.replace(false)) {
+        return Err(BalomaError::internal_error(
+            "設定ファイルを書き込めません (テスト用の失敗注入)",
+        ));
+    }
+    file.write_all(content)
+        .map_err(|e| BalomaError::internal_error(format!("設定ファイルを書き込めません: {e}")))?;
+    file.flush().map_err(|e| {
+        BalomaError::internal_error(format!("設定ファイルをフラッシュできません: {e}"))
+    })
+}
+
+fn persist_temp_config(file: tempfile::NamedTempFile, path: &Path) -> Result<(), BalomaError> {
+    #[cfg(test)]
+    if FAIL_NEXT_PERSIST.with(|fail| fail.replace(false)) {
+        return Err(BalomaError::internal_error(
+            "設定ファイルを置き換えられません (テスト用の失敗注入)",
+        ));
+    }
+    file.persist(path).map(|_| ()).map_err(|e| {
+        BalomaError::internal_error(format!("設定ファイルを置き換えられません: {}", e.error))
+    })
+}
+
+fn local_config_path() -> Result<PathBuf, BalomaError> {
+    std::env::current_dir()
+        .map(|dir| dir.join(LOCAL_CONFIG_FILE))
+        .map_err(|error| {
+            BalomaError::config_invalid(format!(
+                "{LOCAL_CONFIG_FILE} の場所を解決できません: {error}"
+            ))
+        })
+}
+
+fn local_config_content() -> Result<Option<String>, BalomaError> {
     let path = local_config_path()?;
-    fs::read_to_string(path)
-        .ok()
-        .filter(|content| !content.trim().is_empty())
+    read_optional_config(&path, LOCAL_CONFIG_FILE)
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LocalConfigFile {
     #[serde(default)]
     done_statuses: Option<Vec<String>>,
@@ -540,9 +600,7 @@ done_statuses = ["処理済み", "完了"]
         let file = r#"
 done_statuses = ["完了"]
 "#;
-        let local = r#"
-default_project = "MYAPP"
-"#;
+        let local = "# done_statuses is intentionally omitted\n";
         let loaded = merge_config_with_local(Some(file), Some(local), &env(&[])).unwrap();
         assert_eq!(loaded.done_statuses, vec!["完了".to_string()]);
     }
@@ -554,15 +612,93 @@ default_project = "MYAPP"
     }
 
     #[test]
-    fn local_config_does_not_apply_credentials() {
+    fn local_config_rejects_unknown_fields() {
         let local = r#"
 space_url = "https://local.backlog.com"
 api_key = "local-key"
 done_statuses = ["処理済み"]
 "#;
-        let loaded = merge_config_with_local(None, Some(local), &env(&[])).unwrap();
-        assert!(loaded.config.space_url.is_none());
-        assert!(loaded.config.api_key.is_none());
-        assert_eq!(loaded.done_statuses, vec!["処理済み".to_string()]);
+        let error = merge_config_with_local(None, Some(local), &env(&[])).unwrap_err();
+        assert_eq!(error.code, "config_invalid");
+        assert!(error.message.contains("unknown field"));
+    }
+
+    #[test]
+    fn global_config_rejects_unknown_fields() {
+        let error = merge_config(Some("unknown = true\n"), &env(&[])).unwrap_err();
+        assert_eq!(error.code, "config_invalid");
+        assert!(error.message.contains("unknown field"));
+    }
+
+    #[test]
+    fn save_failure_keeps_existing_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let marker = path.join("existing");
+        fs::create_dir(&path).unwrap();
+        fs::write(&marker, "keep me").unwrap();
+
+        let error = save_to_path(&Config::default(), &path).unwrap_err();
+
+        assert_eq!(error.code, "internal_error");
+        assert_eq!(fs::read_to_string(marker).unwrap(), "keep me");
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn read_optional_config_distinguishes_missing_and_invalid_utf8() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.toml");
+        assert!(
+            read_optional_config(&missing, "設定ファイル")
+                .unwrap()
+                .is_none()
+        );
+
+        let global = directory.path().join("global.toml");
+        fs::write(&global, [0xff, 0xfe]).unwrap();
+        let error = read_optional_config(&global, "設定ファイル").unwrap_err();
+        assert_eq!(error.code, "config_invalid");
+        assert!(error.message.contains("設定ファイルを読み込めません"));
+
+        let local = directory.path().join("local.toml");
+        fs::write(&local, [0xff, 0xfe]).unwrap();
+        let error = read_optional_config(&local, LOCAL_CONFIG_FILE).unwrap_err();
+        assert_eq!(error.code, "config_invalid");
+        assert!(error.message.contains(".baloma.tomlを読み込めません"));
+
+        let parent_file = directory.path().join("not-a-directory");
+        fs::write(&parent_file, "content").unwrap();
+        let error =
+            read_optional_config(&parent_file.join("config.toml"), "設定ファイル").unwrap_err();
+        assert_eq!(error.code, "config_invalid");
+    }
+
+    #[test]
+    fn injected_write_failure_keeps_existing_file_and_removes_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "original = true\n").unwrap();
+        FAIL_NEXT_WRITE.with(|fail| fail.set(true));
+
+        let error = save_to_path(&Config::default(), &path).unwrap_err();
+
+        assert_eq!(error.code, "internal_error");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn injected_persist_failure_keeps_existing_file_and_removes_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "original = true\n").unwrap();
+        FAIL_NEXT_PERSIST.with(|fail| fail.set(true));
+
+        let error = save_to_path(&Config::default(), &path).unwrap_err();
+
+        assert_eq!(error.code, "internal_error");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }

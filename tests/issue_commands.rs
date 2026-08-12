@@ -67,6 +67,16 @@ fn issue_json(
     })
 }
 
+fn comment_json(id: u64, content: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "content": content,
+        "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+        "created": "2026-07-29T10:15:06Z",
+        "updated": "2026-07-29T10:15:06Z",
+    })
+}
+
 fn project_mocks(server: &MockServer) {
     server.mock(|when, then| {
         when.method(GET)
@@ -140,6 +150,49 @@ fn issue_list_basic_text() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("PROJ-1\t未対応\t山田太郎\t件名1"));
     issues_mock.assert();
+}
+
+#[test]
+fn issue_list_include_done_only_fetches_project_metadata() {
+    let home = TestHome::new("issue_list_include_done_only_fetches_project_metadata");
+    let server = MockServer::start();
+
+    let project_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+    });
+    let issues_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "21")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!([issue_json(
+            "PROJ-1",
+            "完了を含む課題",
+            "完了",
+            None
+        )]));
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "list", "--project", "PROJ", "--include-done"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    project_mock.assert_calls(1);
+    issues_mock.assert_calls(1);
 }
 
 #[test]
@@ -311,6 +364,113 @@ fn issue_list_all_paginates() {
 }
 
 #[test]
+fn issue_list_count_100_probes_next_page_and_reports_more() {
+    let home = TestHome::new("issue_list_count_100_probes_next_page_and_reports_more");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    let issues: Vec<_> = (1..=100)
+        .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
+        .collect();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "100")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!(issues));
+    });
+    let probe = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "1")
+            .query_param("offset", "100");
+        then.status(200)
+            .json_body(json!([issue_json("PROJ-101", "件名101", "未対応", None,)]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "list",
+            "--project",
+            "PROJ",
+            "--count",
+            "100",
+            "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 100);
+    assert_eq!(parsed["meta"]["hasMore"], true);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 100);
+    mock.assert();
+    probe.assert();
+}
+
+#[test]
+fn issue_list_count_100_reports_no_more_at_exact_boundary() {
+    let home = TestHome::new("issue_list_count_100_reports_no_more_at_exact_boundary");
+    let server = MockServer::start();
+    project_mocks(&server);
+
+    let issues: Vec<_> = (1..=100)
+        .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
+        .collect();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "100")
+            .query_param("offset", "0");
+        then.status(200).json_body(json!(issues));
+    });
+    let probe = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .query_param("projectId[]", "1")
+            .query_param("count", "1")
+            .query_param("offset", "100");
+        then.status(200).json_body(json!([]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "list",
+            "--project",
+            "PROJ",
+            "--count",
+            "100",
+            "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 100);
+    assert_eq!(parsed["meta"]["hasMore"], false);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 100);
+    mock.assert();
+    probe.assert();
+}
+
+#[test]
 fn issue_view_text_and_json() {
     let home = TestHome::new("issue_view_text_and_json");
     let server = MockServer::start();
@@ -468,6 +628,98 @@ fn comment_list_has_more_and_all_pagination() {
 
     page1_mock.assert();
     page2_mock.assert();
+}
+
+#[test]
+fn comment_list_count_100_probes_boundary_and_reports_more() {
+    let home = TestHome::new("comment_list_count_100_probes_boundary_and_reports_more");
+    let server = MockServer::start();
+
+    let comments: Vec<_> = (1..=100)
+        .map(|i| comment_json(i, &format!("本文{i}")))
+        .collect();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "100");
+        then.status(200).json_body(json!(comments));
+    });
+    let probe = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "2")
+            .query_param("minId", "100");
+        then.status(200)
+            .json_body(json!([comment_json(101, "本文101")]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue", "comment", "list", "PROJ-123", "--count", "100", "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 100);
+    assert_eq!(parsed["meta"]["hasMore"], true);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 100);
+    mock.assert();
+    probe.assert();
+}
+
+#[test]
+fn comment_list_count_100_reports_no_more_at_exact_boundary() {
+    let home = TestHome::new("comment_list_count_100_reports_no_more_at_exact_boundary");
+    let server = MockServer::start();
+
+    let comments: Vec<_> = (1..=100)
+        .map(|i| comment_json(i, &format!("本文{i}")))
+        .collect();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "100");
+        then.status(200).json_body(json!(comments));
+    });
+    let probe = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "asc")
+            .query_param("count", "2")
+            .query_param("minId", "100");
+        then.status(200)
+            .json_body(json!([comment_json(100, "本文100")]));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue", "comment", "list", "PROJ-123", "--count", "100", "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["meta"]["count"], 100);
+    assert_eq!(parsed["meta"]["hasMore"], false);
+    assert_eq!(parsed["data"].as_array().unwrap().len(), 100);
+    mock.assert();
+    probe.assert();
 }
 
 #[test]
@@ -714,6 +966,97 @@ fn attach_download_rejects_existing_file() {
         "existing"
     );
     download_mock.assert();
+}
+
+#[test]
+fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
+    let home = TestHome::new("attach_download_interrupted");
+    let server = MockServer::start();
+    let output_dir = home.0.join("downloads");
+    std::fs::create_dir_all(&output_dir).unwrap();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([attachment_json(
+            12345,
+            "design.png",
+            13,
+            "2014-10-28T09:24:43Z"
+        ),]));
+    });
+
+    // Content-Length と実際のボディを意図的に不一致にして、ストリーム途中の
+    // 切断を再現する。httpmock はレスポンス送信後に接続を閉じるため、reqwest
+    // は本文を読み切れずエラーになる。
+    let mut interrupted_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header("content-disposition", "attachment; filename=\"design.png\"")
+            .header("content-length", "100")
+            .body("partial");
+    });
+
+    let first = baloma(&home)
+        .args([
+            "issue",
+            "attach",
+            "download",
+            "PROJ-123",
+            "--id",
+            "12345",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!first.status.success());
+    assert!(!output_dir.join("design.png").exists());
+    assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 0);
+    interrupted_mock.assert();
+    interrupted_mock.delete();
+
+    let retry_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .header("content-disposition", "attachment; filename=\"design.png\"")
+            .body("complete content");
+    });
+
+    let second = baloma(&home)
+        .args([
+            "issue",
+            "attach",
+            "download",
+            "PROJ-123",
+            "--id",
+            "12345",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        second.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(output_dir.join("design.png")).unwrap(),
+        "complete content"
+    );
+    retry_mock.assert();
 }
 
 fn write_project_mocks(server: &MockServer) {
