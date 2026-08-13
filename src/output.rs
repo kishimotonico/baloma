@@ -184,6 +184,10 @@ impl Output {
         self.write_text_lines(&format_attach_added_lines(files))
     }
 
+    pub fn write_stats_text(&self, stats: &crate::stats::StatsResult) -> Result<(), BalomaError> {
+        self.write_text_lines(&format_stats_lines(stats))
+    }
+
     /// api コマンドのレスポンス出力。JSON なら整形して、それ以外は生バイトのまま stdout へ。
     pub fn write_api_response(&self, response: &ApiResponse) -> Result<(), BalomaError> {
         use std::io::IsTerminal;
@@ -361,6 +365,32 @@ pub fn attach_added_json(files: &[AttachedFile]) -> Vec<crate::models::AttachedF
             name: file.name.clone(),
         })
         .collect()
+}
+
+/// stats コマンドのテキスト表示。
+pub fn format_stats_lines(stats: &crate::stats::StatsResult) -> Vec<String> {
+    if stats.total_requests == 0 {
+        return vec!["集計対象のリクエストログがありません".to_string()];
+    }
+
+    let mut lines = vec![format!("総リクエスト数: {}", stats.total_requests)];
+
+    lines.push("コマンド別:".to_string());
+    for (command, count) in &stats.by_command {
+        lines.push(format!("  {command}: {count}"));
+    }
+
+    lines.push("HTTPステータス別:".to_string());
+    for (status, count) in &stats.by_status {
+        let label = if status == "429" {
+            "429 (レートリミット)".to_string()
+        } else {
+            status.clone()
+        };
+        lines.push(format!("  {label}: {count}"));
+    }
+
+    lines
 }
 
 /// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。

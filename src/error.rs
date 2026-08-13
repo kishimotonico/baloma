@@ -412,6 +412,7 @@ pub enum ResolverKind {
     Assignee,
     IssueType,
     Priority,
+    Resolution,
     CustomField,
     CustomFieldItem,
 }
@@ -424,6 +425,7 @@ impl ResolverKind {
             Self::Assignee => "担当者",
             Self::IssueType => "種別",
             Self::Priority => "優先度",
+            Self::Resolution => "完了理由",
             Self::CustomField => "カスタム属性",
             Self::CustomFieldItem => "カスタム属性の項目",
         }
@@ -446,6 +448,7 @@ impl ResolverKind {
                     .to_string(),
             ),
             Self::Priority => Some(format!("優先度: {}", format_candidates_list(candidates))),
+            Self::Resolution => Some(format!("完了理由: {}", format_candidates_list(candidates))),
             Self::CustomFieldItem => Some(format!(
                 "この属性で指定できる値: {}",
                 format_candidates_list(candidates)

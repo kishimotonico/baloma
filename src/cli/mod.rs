@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod issue;
+mod stats;
 
 use clap::{Parser, Subcommand};
 
@@ -58,6 +59,8 @@ pub enum Command {
     Issue(Box<issue::IssueArgs>),
     /// 任意の API エンドポイントを直接叩く
     Api(api::ApiArgs),
+    /// API リクエストログを集計する
+    Stats(stats::StatsArgs),
 }
 
 impl Cli {
@@ -78,6 +81,7 @@ pub fn command_path(cli: &Cli) -> String {
         }
         Command::Issue(args) => issue::command_path(&args.command),
         Command::Api(_) => "api".to_string(),
+        Command::Stats(_) => "stats".to_string(),
     }
 }
 
@@ -87,6 +91,7 @@ pub async fn run(cli: Cli) -> Result<i32, crate::error::BalomaError> {
         Command::Auth(args) => auth::run(args, format).await,
         Command::Issue(args) => issue::run(*args, format).await,
         Command::Api(args) => api::run(args, format).await,
+        Command::Stats(args) => stats::run(args, format).await,
     }
 }
 

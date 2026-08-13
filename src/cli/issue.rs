@@ -140,6 +140,18 @@ pub struct CreateArgs {
     #[arg(long)]
     pub assignee: Option<String>,
 
+    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
+    #[arg(long)]
+    pub parent: Option<String>,
+
+    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "start-date")]
+    pub start_date: Option<String>,
+
+    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "due-date")]
+    pub due_date: Option<String>,
+
     /// カスタム属性(`名前=値`、繰り返し指定可)
     #[arg(long = "field")]
     pub fields: Vec<String>,
@@ -184,6 +196,22 @@ pub struct UpdateArgs {
     #[arg(long)]
     pub assignee: Option<String>,
 
+    /// 完了理由名(空文字でクリア)
+    #[arg(long)]
+    pub resolution: Option<String>,
+
+    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
+    #[arg(long)]
+    pub parent: Option<String>,
+
+    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "start-date")]
+    pub start_date: Option<String>,
+
+    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "due-date")]
+    pub due_date: Option<String>,
+
     /// カスタム属性(`名前=値`、繰り返し指定可)
     #[arg(long = "field")]
     pub fields: Vec<String>,
@@ -198,6 +226,10 @@ impl UpdateArgs {
             || self.status.is_some()
             || self.priority.is_some()
             || self.assignee.is_some()
+            || self.resolution.is_some()
+            || self.parent.is_some()
+            || self.start_date.is_some()
+            || self.due_date.is_some()
             || !self.fields.is_empty()
     }
 }
@@ -519,6 +551,9 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
             description,
             priority: args.priority,
             assignee: args.assignee,
+            parent: args.parent,
+            start_date: args.start_date,
+            due_date: args.due_date,
             fields,
         })
         .await?;
@@ -553,6 +588,10 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             status: args.status,
             priority: args.priority,
             assignee: args.assignee,
+            resolution: args.resolution,
+            parent: args.parent,
+            start_date: args.start_date,
+            due_date: args.due_date,
             fields,
         })
         .await?;
@@ -832,6 +871,10 @@ mod tests {
             status: None,
             priority: None,
             assignee: None,
+            resolution: None,
+            parent: None,
+            start_date: None,
+            due_date: None,
             fields: vec![],
         };
         assert!(!args.has_changes());

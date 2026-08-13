@@ -15,7 +15,8 @@ baloma
 │   ├── comment     コメント(list / add)
 │   ├── attach      添付ファイル(list / download / add)
 │   └── export      課題の一括エクスポート
-└── api         任意のエンドポイントを直接叩く
+├── api         任意のエンドポイントを直接叩く
+└── stats       API リクエストログの集計
 ```
 
 管理系(プロジェクト作成、ユーザー管理など)の専用コマンドは提供しません。
@@ -81,7 +82,8 @@ baloma issue comment list PROJ-123
 # 作成
 baloma issue create --project PROJ --type タスク --summary "新機能の実装"
 baloma issue create --project PROJ --type バグ --summary "ログインできない" \
-  --body-file ./draft.md --priority 高 --assignee @me
+  --body-file ./draft.md --priority 高 --assignee @me \
+  --parent PROJ-100 --start-date 2026-08-01 --due-date 2026-09-30
 
 # カスタム属性(繰り返し指定可)
 baloma issue create --project PROJ --type タスク --summary "リリース作業" \
@@ -90,6 +92,8 @@ baloma issue create --project PROJ --type タスク --summary "リリース作�
 # 更新(create と同じ属性に --status を加えたものを指定できる)
 baloma issue update PROJ-123 --status 処理中
 baloma issue update PROJ-123 --summary "修正版タイトル" --body-file ./updated.md
+baloma issue update PROJ-123 --status 完了 --resolution 対応済み
+baloma issue update PROJ-123 --parent PROJ-50 --due-date ""
 
 # コメント追加
 baloma issue comment add PROJ-123 --body "対応しました"
@@ -97,9 +101,11 @@ baloma issue comment add PROJ-123 --body-file ./reply.md
 ```
 
 - `--priority` を省略した場合は「中」を自動補完します(API では優先度が必須のため)
+- `--parent` は親課題の課題キーを指定します。`--start-date` / `--due-date` は `yyyy-MM-dd` 形式です
+- `--resolution` は更新時のみ指定でき、完了理由名を指定します(対応済み/対応しない/無効/重複/再現しない)
 - カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。値は型を問わず人間が読む表記で書き、リスト選択の項目名は内部で ID に解決します(日付は `2026-09-30`、数値は `42`、リスト選択は項目名)
 - 複数の値を取る属性(複数リスト、チェックボックス)は同じ属性名を繰り返して指定します(`--field "影響範囲=全体" --field "影響範囲=一部"`)。単一の値しか取れない属性を複数回指定した場合はエラーにします。リスト属性の「その他直接入力」には対応せず、項目一覧にない値はエラーにします
-- 値を空にすると(`--field "環境="`)その属性をクリアします
+- 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""` など)その属性をクリアします
 
 ## 添付ファイル
 
@@ -223,6 +229,25 @@ baloma api /issues -f "projectId[]=123" -f "statusId[]=1" -f "statusId[]=2"
 
 将来の権限制御では `api` コマンドも対象にする構想です([config.md](config.md) の検討事項を参照)。
 
+## リクエストログの集計
+
+無料プランのスペースで API リクエスト数を確認するため、ログファイルを読み取って集計します。
+
+```bash
+# 直近24時間(既定)
+baloma stats
+
+# 期間指定
+baloma stats --since 7d
+
+# JSON 出力
+baloma stats --json
+```
+
+集計内容は総リクエスト数、コマンド別件数、HTTP ステータス別件数です。`HTTP request` と `HTTP request failed` の両方をリクエスト数に数え、失敗行はステータス別集計で `error` にまとめます。429 はテキスト出力で `429 (レートリミット)` と表示します。
+
+ログディレクトリや対象行が無い場合は空の集計を返し、終了コード 0 で終了します。`--since` の書式が不正なときは終了コード 2 です。
+
 ## JSON 出力の構造
 
 `--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。一覧系では `meta` に件数情報が入ります。
@@ -268,11 +293,17 @@ Backlog API の数値エラーコード(1〜13)は `not_found` のような文�
 
 ## ログ
 
-エラー発生時に後から調査できるよう、実行の記録を常時ファイルに残します。
+エラー発生時に後から調査できるよう、実行の記録を常時ファイルに残します。1行1 JSON の JSON Lines 形式です。
 
 - 出力先は `~/.local/state/baloma/logs/baloma-YYYY-MM-DD.log`(日付ごとに1ファイル。state ディレクトリがない macOS / Windows では相当のアプリデータ配下)。14日より古いログは起動時に削除する
 - 既定で INFO 以上を記録する。レベルは環境変数 `BALOMA_LOG` で変更できる
 - `--verbose` を付けると DEBUG 以上を stderr にも出す(グローバルオプション)。付けないとき stderr に出る診断情報はエラー・警告・進捗のみで、ログは混ぜない
-- 記録するのは調査に必要な範囲のみ: 実行ごとの相関 ID(並列実行でも同じ日付ファイル内で実行単位に行を追うため)、サブコマンド階層、リクエストのメソッドと URL パス(クエリ文字列は除く)、HTTP ステータス、所要時間、リトライやレートリミット待機、エラーの code とメッセージ・ヒント(マスク済み)。DEBUG では名前→ID 解決の内訳とページネーションの周回数も記録する。API キーは記録前に必ずマスクし、URL のクエリ文字列は検索キーワード等が混ざるため記録しない
+- 記録するのは調査に必要な範囲のみ: 実行ごとの相関 ID(ルートスパン `invocation` の `id` と `command`)、リクエストのメソッドと URL パス(クエリ文字列は除く)、HTTP ステータス、所要時間、リトライやレートリミット待機、エラーの code とメッセージ・ヒント(マスク済み)。DEBUG では名前→ID 解決の内訳とページネーションの周回数も記録する。API キーは記録前に必ずマスクし、URL のクエリ文字列は検索キーワード等が混ざるため記録しない
 - ログファイルは所有者のみ読み書き可(ディレクトリ 0700、ファイル 0600)で作成する
 - ログが書けない環境でも本来の動作は妨げない(記録を諦めて続行する)
+
+HTTP リクエスト1行の例:
+
+```json
+{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::client","spans":[{"command":"api","id":"d91eba02","name":"invocation"}]}
+```

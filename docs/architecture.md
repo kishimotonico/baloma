@@ -20,13 +20,15 @@ baloma/
     ├── cli/            # サブコマンドの定義と引数の解釈(薄く保つ)
     │   ├── issue.rs    #   issue list / view / create / update / comment / attach / export
     │   ├── api.rs      #   汎用 api コマンド
-    │   └── auth.rs     #   auth login / logout / status
+    │   ├── auth.rs     #   auth login / logout / status
+    │   └── stats.rs    #   stats コマンド
     ├── service.rs      # アプリケーションサービス層(各操作の本体)
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
     ├── config.rs       # 設定の読込とマージ
     ├── client.rs       # Backlog API クライアント
     ├── secrets.rs      # API キーの保持型とマスク処理
     ├── logging.rs      # ファイルログの初期化と古いログの削除
+    ├── stats.rs        # リクエストログの集計
     ├── models.rs       # Issue / Comment / Attachment などの型定義
     ├── output.rs       # テキストと --json の出し分け
     └── export.rs       # エクスポート処理
@@ -99,10 +101,10 @@ baloma/
 
 ### logging
 
-- tracing-subscriber の初期化。ログファイル(仕様は [cli-design.md](cli-design.md) のログを参照)を起動時に日付名で開き、14日より古いログを削除する
+- tracing-subscriber の初期化。ログファイル(仕様は [cli-design.md](cli-design.md) のログを参照)を起動時に日付名で開き、14日より古いログを削除する。ファイル向けレイヤーは JSON Lines 形式
 - 短命な CLI なのでプロセス内ローテーションはせず、書き込みも同期で行う。tracing-appender は使わない(non-blocking writer は `process::exit` で flush されない問題があり、ファイルパーミッションも制御できないため)。main は `ExitCode` を返す構成にし、exit 前にデストラクタが走ることを保証する
 - ディレクトリは 0700、ファイルは作成時から 0600 で開く(後から chmod しない)
-- 全ログ行にルートスパン(`invocation`)として実行相関 ID を付与する。ID は `RandomState` の乱数シードから作る8桁の16進で、依存クレートを増やさずに実行ごとへ十分ばらける
+- 全ログ行にルートスパン(`invocation`)として実行相関 ID とコマンド名を付与する。ID は `RandomState` の乱数シードから作る8桁の16進で、依存クレートを増やさずに実行ごとへ十分ばらける
 - service / resolver の主要関数は `#[tracing::instrument(skip_all)]` で計装し、HTTP ログの行がどの操作から発生したかをスパン文脈で示す。引数の自動記録は使わず、明示したフィールドのみ載せる(シークレットや長文本文の混入を防ぐ)。名前→ID 解決はキャッシュヒットか API 問い合わせかを DEBUG で記録する
 - reqwest のエラーや URL を生のまま tracing フィールドへ渡さない。URL はパス抽出(クエリ除去)、エラーメッセージは `mask_secrets` を通した文字列に変換してから記録する
 - 初期化に失敗してもログなしで続行し、CLI の本来動作を妨げない
@@ -114,6 +116,11 @@ baloma/
 ### output
 
 - 各コマンドの結果を人間向けテキストまたは JSON で出力する。データ構造(models)と表示の分離を保つ
+
+### stats
+
+- ログディレクトリ内の JSON Lines ログを読み、期間内の HTTP リクエストを集計する。API は叩かず、service 層も通さない
+- 集計ロジックは純粋関数として `stats.rs` に置き、CLI と出力整形はそれぞれ `cli/stats.rs` と `output.rs` が担う
 
 ### export
 
@@ -146,6 +153,13 @@ baloma/
 
 - 状態オブジェクト(`/projects/:key/statuses`)に完了扱いを示すフラグはない(`id` / `name` / `color` / `displayOrder` / `projectId` のみ)。完了扱いの判別は名前で行う(設定 `done_statuses`)
 - プロジェクト設定「「処理済み」以降を「完了」とみなす」は GET `/projects/:key` の `useResolvedForChart` として返る(リファレンス未記載)。バーンダウンチャート向けの設定であり、baloma は自動追従しない
+
+完了理由・親課題・日付
+
+- `resolutionId` は状態と独立している。「処理中」のまま完了理由だけを設定してもエラーにならず、値がそのまま入る。完了系の状態を要求しないので、CLI 側でも組み合わせを制限しない
+- 完了理由の ID は 0 始まり(対応済み = 0)。他の名前→ID 解決と違い、0 を「未設定」と扱うと取り違える
+- `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)
+- `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
 
 ユーザー
 

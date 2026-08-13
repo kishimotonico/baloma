@@ -21,8 +21,8 @@ pub fn init(verbose: bool) {
 
 /// 全ログ行に付与するルートスパン。複数プロセスが同じ日付ファイルへ
 /// 追記しても、実行単位でログ行を追えるようにする。
-pub fn invocation_span() -> tracing::Span {
-    tracing::info_span!("invocation", id = %invocation_id())
+pub fn invocation_span(command: &str) -> tracing::Span {
+    tracing::info_span!("invocation", id = %invocation_id(), command = command)
 }
 
 fn invocation_id() -> String {
@@ -36,12 +36,8 @@ fn invocation_id() -> String {
     format!("{:08x}", hasher.finish() as u32)
 }
 
-pub fn log_startup(command: &str) {
-    tracing::info!(
-        command = command,
-        version = env!("CARGO_PKG_VERSION"),
-        "starting"
-    );
+pub fn log_startup() {
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
 }
 
 pub fn log_error(err: &BalomaError) {
@@ -65,6 +61,10 @@ fn try_init(verbose: bool) -> Result<(), ()> {
         EnvFilter::try_from_env("BALOMA_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
 
     let file_layer = fmt::layer()
+        .json()
+        .flatten_event(true)
+        .with_span_list(true)
+        .with_current_span(false)
         .with_ansi(false)
         .with_writer(Mutex::new(file))
         .with_filter(env_filter);
@@ -194,7 +194,7 @@ fn prune_old_logs(log_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn parse_log_date(file_name: &str) -> Option<Date> {
+pub(crate) fn parse_log_date(file_name: &str) -> Option<Date> {
     let date_part = file_name
         .strip_prefix(LOG_FILE_PREFIX)?
         .strip_suffix(LOG_FILE_SUFFIX)?;
@@ -312,5 +312,59 @@ mod tests {
 
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    /// stats はこの書式を前提に集計するため、フィールド構成を固定する。
+    /// グローバルの subscriber を差し替えると同じテストバイナリの他のテストに
+    /// 影響するので、このテストの間だけ有効な subscriber を使う。
+    #[test]
+    fn json_file_log_includes_invocation_span_and_flattened_http_fields() {
+        use std::sync::Mutex;
+
+        use tracing_subscriber::{EnvFilter, fmt, prelude::*};
+
+        let temp = tempfile::tempdir().unwrap();
+        let log_path = temp.path().join("baloma-2026-08-14.log");
+        let file = open_log_file(&log_path).unwrap();
+
+        let file_layer = fmt::layer()
+            .json()
+            .flatten_event(true)
+            .with_span_list(true)
+            .with_current_span(false)
+            .with_ansi(false)
+            .with_writer(Mutex::new(file))
+            .with_filter(EnvFilter::new("info"));
+
+        let subscriber = tracing_subscriber::registry().with(file_layer);
+        tracing::subscriber::with_default(subscriber, || {
+            let span = invocation_span("api");
+            let _guard = span.enter();
+            tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
+            tracing::info!(
+                method = "GET",
+                path = "/api/v2/users",
+                status = 404_u16,
+                elapsed_ms = 42_u64,
+                "HTTP request"
+            );
+        });
+
+        let contents = fs::read_to_string(&log_path).unwrap();
+
+        let http_line = contents
+            .lines()
+            .find(|line| line.contains("\"HTTP request\""))
+            .expect("HTTP リクエスト行が見つかりません");
+        let value: serde_json::Value = serde_json::from_str(http_line).unwrap();
+
+        assert_eq!(value["message"], "HTTP request");
+        assert_eq!(value["method"], "GET");
+        assert_eq!(value["path"], "/api/v2/users");
+        assert_eq!(value["status"], 404);
+        assert_eq!(value["elapsed_ms"], 42);
+        assert_eq!(value["spans"][0]["name"], "invocation");
+        assert_eq!(value["spans"][0]["command"], "api");
+        assert!(value.get("fields").is_none());
     }
 }

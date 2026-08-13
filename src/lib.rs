@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod logging;
 pub mod output;
+pub mod stats;
 
 pub(crate) mod client;
 pub(crate) mod config;
