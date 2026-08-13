@@ -15,7 +15,7 @@ async fn main() -> std::process::ExitCode {
     let output = Output::new(cli.output_format());
 
     async {
-        logging::log_startup(&command);
+        logging::log_startup();
         match cli::run(cli).await {
             Ok(exit_code) => exit_code_from_i32(exit_code),
             Err(err) => {
@@ -29,7 +29,7 @@ async fn main() -> std::process::ExitCode {
             }
         }
     }
-    .instrument(logging::invocation_span())
+    .instrument(logging::invocation_span(&command))
     .await
 }
 
