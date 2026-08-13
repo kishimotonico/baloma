@@ -51,12 +51,12 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     let service = Service::with_credentials(
         space_url.clone(),
         api_key.clone(),
-        file_config.default_project,
-        file_config.done_statuses,
+        file_config.default_project.clone(),
+        file_config.done_statuses.clone(),
     )?;
     let user = service.current_user().await?;
 
-    let to_save = login_save_config(service.loaded(), space_url, api_key);
+    let to_save = login_save_config(&file_config, space_url, api_key);
 
     let path = config::save(&to_save)?;
     output.note(format!("設定を保存しました: {}", path.display()));
@@ -81,12 +81,12 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     Ok(())
 }
 
-fn login_save_config(loaded: &LoadedConfig, space_url: String, api_key: ApiKey) -> Config {
+fn login_save_config(file_config: &Config, space_url: String, api_key: ApiKey) -> Config {
     Config {
         space_url: Some(space_url),
         api_key: Some(api_key),
-        default_project: loaded.config.default_project.clone(),
-        done_statuses: loaded.config.done_statuses.clone(),
+        default_project: file_config.default_project.clone(),
+        done_statuses: file_config.done_statuses.clone(),
     }
 }
 
@@ -118,13 +118,13 @@ async fn logout(output: &Output) -> Result<(), BalomaError> {
 }
 
 async fn status(output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
-    let loaded = service.loaded();
+    let loaded = config::load()?;
+    let service = Service::from_loaded(&loaded)?;
     let user = service.current_user().await?;
 
     match output.format() {
-        OutputFormat::Text => output.write_text_lines(&status_text_lines(loaded, &user))?,
-        OutputFormat::Json => output.write_json_data(&status_json(loaded, &user))?,
+        OutputFormat::Text => output.write_text_lines(&status_text_lines(&loaded, &user))?,
+        OutputFormat::Json => output.write_json_data(&status_json(&loaded, &user))?,
     }
 
     Ok(())
@@ -270,20 +270,18 @@ struct StatusResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::Service;
 
     #[test]
     fn login_save_config_preserves_done_statuses_from_file() {
-        let service = Service::with_credentials(
-            "https://example.backlog.com".to_string(),
-            ApiKey::new("new-key"),
-            Some("MYAPP".to_string()),
-            Some(vec!["処理済み".to_string(), "完了".to_string()]),
-        )
-        .unwrap();
+        let file_config = Config {
+            space_url: Some("https://old.backlog.com".to_string()),
+            api_key: Some(ApiKey::new("old-key")),
+            default_project: Some("MYAPP".to_string()),
+            done_statuses: Some(vec!["処理済み".to_string(), "完了".to_string()]),
+        };
 
         let to_save = login_save_config(
-            service.loaded(),
+            &file_config,
             "https://example.backlog.com".to_string(),
             ApiKey::new("new-key"),
         );
@@ -296,16 +294,10 @@ mod tests {
 
     #[test]
     fn login_save_config_omits_done_statuses_when_not_in_file() {
-        let service = Service::with_credentials(
-            "https://example.backlog.com".to_string(),
-            ApiKey::new("new-key"),
-            None,
-            None,
-        )
-        .unwrap();
+        let file_config = Config::default();
 
         let to_save = login_save_config(
-            service.loaded(),
+            &file_config,
             "https://example.backlog.com".to_string(),
             ApiKey::new("new-key"),
         );
