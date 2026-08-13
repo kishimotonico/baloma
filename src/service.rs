@@ -1178,8 +1178,6 @@ fn is_valid_numeric(value: &str) -> bool {
 
 /// API は yyyy-MM-dd の桁数どおりを要求する。strptime は `2026-9-30` のような
 /// ゼロ埋めなしも通すため、長さで先に弾く。
-/// `strptime` は `2026-9-3` のような桁数の足りない表記も通すため、
-/// 長さで `yyyy-MM-dd` に固定する
 fn is_valid_date(value: &str) -> bool {
     value.len() == 10 && jiff::civil::Date::strptime("%Y-%m-%d", value).is_ok()
 }

@@ -377,7 +377,7 @@ pub fn format_stats_lines(stats: &crate::stats::StatsResult) -> Vec<String> {
 
     lines.push("コマンド別:".to_string());
     for (command, count) in &stats.by_command {
-        lines.push(format!("{command}: {count}"));
+        lines.push(format!("  {command}: {count}"));
     }
 
     lines.push("HTTPステータス別:".to_string());
@@ -387,7 +387,7 @@ pub fn format_stats_lines(stats: &crate::stats::StatsResult) -> Vec<String> {
         } else {
             status.clone()
         };
-        lines.push(format!("{label}: {count}"));
+        lines.push(format!("  {label}: {count}"));
     }
 
     lines

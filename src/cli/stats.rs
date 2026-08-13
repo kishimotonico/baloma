@@ -36,15 +36,21 @@ pub async fn run(args: StatsArgs, format: OutputFormat) -> Result<i32, BalomaErr
 }
 
 fn parse_since(since: Option<&str>) -> Result<Span, BalomaError> {
-    match since {
-        Some(value) => value.parse::<Span>().map_err(|_| {
-            BalomaError::invalid_request(
-                format!("期間の書式が不正です: {value}"),
-                Some("7d、24h、90m などの形式で指定してください".to_string()),
-            )
-        }),
-        None => Ok(24.hours()),
+    let Some(value) = since else {
+        return Ok(24.hours());
+    };
+    let invalid = || {
+        BalomaError::invalid_request(
+            format!("期間の書式が不正です: {value}"),
+            Some("7d、24h、90m などの正の期間で指定してください".to_string()),
+        )
+    };
+    let span = value.parse::<Span>().map_err(|_| invalid())?;
+    // 負やゼロの期間は集計開始が未来になり、空の集計を正常終了で返してしまう
+    if span.is_negative() || span.is_zero() {
+        return Err(invalid());
     }
+    Ok(span)
 }
 
 #[cfg(test)]
@@ -60,5 +66,11 @@ mod tests {
         assert_eq!(parse_since(Some("24h")).unwrap().fieldwise(), 24.hours());
         assert_eq!(parse_since(Some("90m")).unwrap().fieldwise(), 90.minutes());
         assert!(parse_since(Some("not-a-duration")).is_err());
+    }
+
+    #[test]
+    fn parse_since_rejects_non_positive_spans() {
+        assert!(parse_since(Some("-1d")).is_err());
+        assert!(parse_since(Some("0h")).is_err());
     }
 }
