@@ -1,11 +1,12 @@
 pub mod cli;
-pub mod client;
-pub mod config;
-pub mod error;
-pub mod export;
 pub mod logging;
-pub mod models;
 pub mod output;
-pub mod resolver;
-pub mod secrets;
-pub mod service;
+
+pub(crate) mod client;
+pub(crate) mod config;
+pub(crate) mod error;
+pub(crate) mod export;
+pub(crate) mod models;
+pub(crate) mod resolver;
+pub(crate) mod secrets;
+pub(crate) mod service;

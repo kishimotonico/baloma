@@ -6,13 +6,83 @@ pub struct ApiSubError {
     pub message: String,
 }
 
+/// エラー種別。コード文字列と終了コードの対応はここだけで定義する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    InternalError,
+    /// Backlog API の内部エラー(code 1)。コード文字列は InternalError と同じだが終了コードは 7。
+    BacklogInternalError,
+    ConfigMissing,
+    ConfigInvalid,
+    NetworkError,
+    ProjectRequired,
+    NotFound,
+    InvalidRequest,
+    LicenceError,
+    LicenceExpired,
+    AccessDenied,
+    Forbidden,
+    SpaceOverCapacity,
+    ResourceOverflow,
+    TooLargeFile,
+    AuthenticationError,
+    MfaRequired,
+    RateLimited,
+    ApiError,
+    /// パイプの読み手が先に閉じたとき。メッセージを出さず終了コード 0 で静かに終わる。
+    BrokenPipe,
+}
+
+impl ErrorKind {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::InternalError | Self::BacklogInternalError => "internal_error",
+            Self::ConfigMissing => "config_missing",
+            Self::ConfigInvalid => "config_invalid",
+            Self::NetworkError => "network_error",
+            Self::ProjectRequired => "project_required",
+            Self::NotFound => "not_found",
+            Self::InvalidRequest => "invalid_request",
+            Self::LicenceError => "licence_error",
+            Self::LicenceExpired => "licence_expired",
+            Self::AccessDenied => "access_denied",
+            Self::Forbidden => "forbidden",
+            Self::SpaceOverCapacity => "space_over_capacity",
+            Self::ResourceOverflow => "resource_overflow",
+            Self::TooLargeFile => "too_large_file",
+            Self::AuthenticationError => "authentication_error",
+            Self::MfaRequired => "mfa_required",
+            Self::RateLimited => "rate_limited",
+            Self::ApiError => "api_error",
+            Self::BrokenPipe => "broken_pipe",
+        }
+    }
+
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Self::InternalError => 1,
+            Self::BacklogInternalError => 7,
+            Self::ConfigMissing | Self::AuthenticationError | Self::MfaRequired => 3,
+            Self::ConfigInvalid | Self::ProjectRequired | Self::InvalidRequest => 2,
+            Self::NotFound => 4,
+            Self::LicenceError | Self::LicenceExpired | Self::AccessDenied | Self::Forbidden => 5,
+            Self::RateLimited => 6,
+            Self::NetworkError
+            | Self::SpaceOverCapacity
+            | Self::ResourceOverflow
+            | Self::TooLargeFile
+            | Self::ApiError => 7,
+            Self::BrokenPipe => 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct BalomaError {
-    pub code: String,
+    pub kind: ErrorKind,
     pub message: String,
     pub hint: Option<String>,
-    pub exit_code: i32,
     pub errors: Option<Vec<ApiSubError>>,
     /// エラー固有の構造化情報。`--json` の `error.details` にそのまま出す。
     /// テキスト出力には出さないので、人間が読む必要のある内容は message にも含める。
@@ -23,20 +93,26 @@ pub struct BalomaError {
 const MAX_HINT_CANDIDATES: usize = 20;
 
 impl BalomaError {
-    pub fn new(
-        code: impl Into<String>,
-        message: impl Into<String>,
-        hint: Option<String>,
-        exit_code: i32,
-    ) -> Self {
+    pub fn new(kind: ErrorKind, message: impl Into<String>, hint: Option<String>) -> Self {
         Self {
-            code: code.into(),
+            kind,
             message: message.into(),
             hint,
-            exit_code,
             errors: None,
             details: None,
         }
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.kind.code()
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        self.kind.exit_code()
+    }
+
+    pub fn is_broken_pipe(&self) -> bool {
+        self.kind == ErrorKind::BrokenPipe
     }
 
     pub fn with_message_and_hint(
@@ -54,6 +130,11 @@ impl BalomaError {
         self
     }
 
+    /// パイプの読み手が先に閉じたとき。出力・ログなしで終了コード 0。
+    pub fn broken_pipe() -> Self {
+        Self::new(ErrorKind::BrokenPipe, "", None)
+    }
+
     /// 複数課題のエクスポートで、一部だけ出力先へ置換した状態で失敗したときのエラー。
     /// 置換済みと未置換の内訳は message にも含める(テキスト出力では details を出さないため)。
     pub fn export_replace_failed(
@@ -68,13 +149,12 @@ impl BalomaError {
             format_key_list(pending_keys),
         );
         Self::new(
-            "internal_error",
+            ErrorKind::InternalError,
             message,
             Some(
                 "未置換の課題を再エクスポートし、置換済みの課題が意図どおりか確認してください"
                     .to_string(),
             ),
-            1,
         )
         .with_details(serde_json::json!({
             "replacedIssueKeys": replaced_keys,
@@ -97,13 +177,12 @@ impl BalomaError {
 
     pub fn config_missing() -> Self {
         Self::new(
-            "config_missing",
+            ErrorKind::ConfigMissing,
             "スペース URL または API キーが未設定です",
             Some(
                 "baloma auth login を実行するか、環境変数 BALOMA_SPACE_URL と BALOMA_API_KEY を設定してください"
                     .to_string(),
             ),
-            3,
         )
     }
 
@@ -112,39 +191,45 @@ impl BalomaError {
     }
 
     pub fn config_invalid_with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
-        Self::new("config_invalid", message, Some(hint.into()), 2)
+        Self::new(ErrorKind::ConfigInvalid, message, Some(hint.into()))
     }
 
     pub fn network_error(message: impl Into<String>) -> Self {
         Self::new(
-            "network_error",
+            ErrorKind::NetworkError,
             message,
             Some("ネットワーク接続とスペース URL を確認してください".to_string()),
-            7,
         )
     }
 
     pub fn internal_error(message: impl Into<String>) -> Self {
-        Self::new("internal_error", message, None, 1)
+        Self::new(ErrorKind::InternalError, message, None)
     }
 
     pub fn project_required() -> Self {
         Self::new(
-            "project_required",
+            ErrorKind::ProjectRequired,
             "プロジェクトが指定されていません",
             Some("--project を指定するか、設定の default_project を設定してください".to_string()),
-            2,
         )
     }
 
     pub fn resolver_not_found(kind: ResolverKind, name: &str, candidates: &[String]) -> Self {
         let message = format!("{}が見つかりません: {name}", kind.label());
-        Self::new("not_found", message, kind.not_found_hint(candidates), 4)
+        Self::new(
+            ErrorKind::NotFound,
+            message,
+            kind.not_found_hint(candidates),
+        )
     }
 
     pub fn resolver_ambiguous(kind: ResolverKind, name: &str, candidates: &[String]) -> Self {
         let message = format!("{}が複数一致しました: {name}", kind.label());
-        Self::new("not_found", message, kind.ambiguous_hint(candidates), 4)
+        Self::new(
+            ErrorKind::NotFound,
+            message,
+            kind.ambiguous_hint(candidates),
+        )
     }
 
     pub fn attachment_not_found_by_name(name: &str, candidates: &[String]) -> Self {
@@ -157,7 +242,7 @@ impl BalomaError {
                 format_candidates_list(candidates)
             ))
         };
-        Self::new("not_found", message, hint, 4)
+        Self::new(ErrorKind::NotFound, message, hint)
     }
 
     pub fn attachment_ambiguous_by_name(name: &str, ids: &[u64]) -> Self {
@@ -172,32 +257,30 @@ impl BalomaError {
                 .join(", ");
             Some(format!("該当する ID: {list}"))
         };
-        Self::new("not_found", message, hint, 4)
+        Self::new(ErrorKind::NotFound, message, hint)
     }
 
     pub fn attachment_not_found_by_id(id: u64) -> Self {
         Self::new(
-            "not_found",
+            ErrorKind::NotFound,
             format!("添付ファイルが見つかりません (ID: {id})"),
             Some("baloma issue attach list で添付ファイルの ID を確認してください".to_string()),
-            4,
         )
     }
 
     pub fn file_already_exists(path: &std::path::Path) -> Self {
         Self::new(
-            "invalid_request",
+            ErrorKind::InvalidRequest,
             format!("ファイルが既に存在します: {}", path.display()),
             Some(
                 "-o で別のディレクトリを指定するか、既存のファイルを移動・削除してください"
                     .to_string(),
             ),
-            2,
         )
     }
 
     pub fn invalid_request(message: impl Into<String>, hint: Option<String>) -> Self {
-        Self::new("invalid_request", message, hint, 2)
+        Self::new(ErrorKind::InvalidRequest, message, hint)
     }
 
     pub fn body_file_read_error(path: &std::path::Path, cause: &std::io::Error) -> Self {
@@ -400,101 +483,86 @@ struct BacklogApiError {
     code: i32,
 }
 
-struct MappedError {
-    code: &'static str,
+struct MappedBacklogError {
+    kind: ErrorKind,
     message: &'static str,
-    exit_code: i32,
     hint: Option<&'static str>,
 }
 
-fn map_backlog_code(code: i32) -> MappedError {
+fn map_backlog_code(code: i32) -> MappedBacklogError {
     match code {
-        1 => MappedError {
-            code: "internal_error",
+        1 => MappedBacklogError {
+            kind: ErrorKind::BacklogInternalError,
             message: "Backlog 側で内部エラーが発生しました",
-            exit_code: 7,
             hint: Some(
                 "時間をおいて再実行してください。繰り返す場合は Backlog のサポートに問い合わせてください",
             ),
         },
-        2 => MappedError {
-            code: "licence_error",
+        2 => MappedBacklogError {
+            kind: ErrorKind::LicenceError,
             message: "ご利用のプランでは実行できない操作です",
-            exit_code: 5,
             hint: Some("プランのアップグレードが必要か、スペース管理者に確認してください"),
         },
-        3 => MappedError {
-            code: "licence_expired",
+        3 => MappedBacklogError {
+            kind: ErrorKind::LicenceExpired,
             message: "ライセンスの有効期限が切れています",
-            exit_code: 5,
             hint: Some("スペース管理者にライセンスの更新を依頼してください"),
         },
-        4 => MappedError {
-            code: "access_denied",
+        4 => MappedBacklogError {
+            kind: ErrorKind::AccessDenied,
             message: "アクセスが拒否されました",
-            exit_code: 5,
             hint: Some("IP アドレス制限などのアクセス制限を確認してください"),
         },
-        5 => MappedError {
-            code: "forbidden",
+        5 => MappedBacklogError {
+            kind: ErrorKind::Forbidden,
             message: "この操作を実行する権限がありません",
-            exit_code: 5,
             hint: Some("操作に必要な権限があるか確認してください"),
         },
-        6 => MappedError {
-            code: "not_found",
+        6 => MappedBacklogError {
+            kind: ErrorKind::NotFound,
             message: "対象が見つかりません",
-            exit_code: 4,
             hint: Some("指定したリソースが存在するか確認してください"),
         },
-        7 => MappedError {
-            code: "invalid_request",
+        7 => MappedBacklogError {
+            kind: ErrorKind::InvalidRequest,
             message: "リクエストの内容が不正です",
-            exit_code: 2,
             hint: Some("リクエストパラメータを確認してください"),
         },
-        8 => MappedError {
-            code: "space_over_capacity",
+        8 => MappedBacklogError {
+            kind: ErrorKind::SpaceOverCapacity,
             message: "スペースの容量制限を超えています",
-            exit_code: 7,
             hint: Some(
                 "不要な添付ファイルを削除するか、スペース管理者に容量の拡張を依頼してください",
             ),
         },
-        9 => MappedError {
-            code: "resource_overflow",
+        9 => MappedBacklogError {
+            kind: ErrorKind::ResourceOverflow,
             message: "作成できる上限を超えています",
-            exit_code: 7,
             hint: Some("不要なリソースを削除してから再実行してください"),
         },
-        10 => MappedError {
-            code: "too_large_file",
+        10 => MappedBacklogError {
+            kind: ErrorKind::TooLargeFile,
             message: "ファイルサイズの上限を超えています",
-            exit_code: 7,
             hint: Some("ファイルを分割するか圧縮してから再実行してください"),
         },
-        11 => MappedError {
-            code: "authentication_error",
+        11 => MappedBacklogError {
+            kind: ErrorKind::AuthenticationError,
             message: "認証に失敗しました",
-            exit_code: 3,
             hint: Some("API キーが正しいか確認してください。baloma auth login で再設定できます"),
         },
-        12 => MappedError {
-            code: "mfa_required",
+        12 => MappedBacklogError {
+            kind: ErrorKind::MfaRequired,
             message: "2 段階認証が必要です",
-            exit_code: 3,
             hint: Some("2 段階認証を有効にしてください"),
         },
-        13 => MappedError {
-            code: "rate_limited",
+        13 => MappedBacklogError {
+            kind: ErrorKind::RateLimited,
             message: "レート制限に達しました",
-            exit_code: 6,
             hint: Some("しばらく待ってから再実行してください"),
         },
-        _ => MappedError {
-            code: "api_error",
+        _ => MappedBacklogError {
+            kind: ErrorKind::ApiError,
             message: "API エラーが発生しました",
-            exit_code: 7,
             hint: None,
         },
     }
@@ -507,16 +575,15 @@ fn map_backlog_errors(errors: &[BacklogApiError]) -> BalomaError {
     let sub_errors: Vec<ApiSubError> = errors
         .iter()
         .map(|e| ApiSubError {
-            code: map_backlog_code(e.code).code.to_string(),
+            code: map_backlog_code(e.code).kind.code().to_string(),
             message: e.message.clone(),
         })
         .collect();
 
     BalomaError {
-        code: mapped.code.to_string(),
+        kind: mapped.kind,
         message: mapped.message.to_string(),
         hint: mapped.hint.map(str::to_string),
-        exit_code: mapped.exit_code,
         errors: Some(sub_errors),
         details: None,
     }
@@ -537,35 +604,30 @@ fn summarize_body(body: &str) -> Option<String> {
 }
 
 fn map_http_status(status: u16, body: &str) -> BalomaError {
-    let (code, message, exit_code, hint): (&str, String, i32, Option<&str>) = match status {
+    let (kind, message, hint): (ErrorKind, String, Option<&str>) = match status {
         401 => (
-            "authentication_error",
+            ErrorKind::AuthenticationError,
             "認証に失敗しました".to_string(),
-            3,
             Some("API キーが正しいか確認してください。baloma auth login で再設定できます"),
         ),
         403 => (
-            "forbidden",
+            ErrorKind::Forbidden,
             "この操作を実行する権限がありません".to_string(),
-            5,
             Some("操作に必要な権限があるか確認してください"),
         ),
         404 => (
-            "not_found",
+            ErrorKind::NotFound,
             "対象が見つかりません".to_string(),
-            4,
             Some("指定したリソースが存在するか確認してください"),
         ),
         429 => (
-            "rate_limited",
+            ErrorKind::RateLimited,
             "レート制限に達しました".to_string(),
-            6,
             Some("しばらく待ってから再実行してください"),
         ),
         _ => (
-            "api_error",
+            ErrorKind::ApiError,
             format!("API エラーが発生しました (HTTP {status})"),
-            7,
             None,
         ),
     };
@@ -578,10 +640,9 @@ fn map_http_status(status: u16, body: &str) -> BalomaError {
     });
 
     BalomaError {
-        code: code.to_string(),
+        kind,
         message,
         hint: hint.map(str::to_string),
-        exit_code,
         errors,
         details: None,
     }
@@ -596,52 +657,106 @@ mod tests {
         let cases = [
             (
                 1,
+                ErrorKind::BacklogInternalError,
                 "internal_error",
                 "Backlog 側で内部エラーが発生しました",
                 7,
             ),
             (
                 2,
+                ErrorKind::LicenceError,
                 "licence_error",
                 "ご利用のプランでは実行できない操作です",
                 5,
             ),
             (
                 3,
+                ErrorKind::LicenceExpired,
                 "licence_expired",
                 "ライセンスの有効期限が切れています",
                 5,
             ),
-            (4, "access_denied", "アクセスが拒否されました", 5),
-            (5, "forbidden", "この操作を実行する権限がありません", 5),
-            (6, "not_found", "対象が見つかりません", 4),
-            (7, "invalid_request", "リクエストの内容が不正です", 2),
+            (
+                4,
+                ErrorKind::AccessDenied,
+                "access_denied",
+                "アクセスが拒否されました",
+                5,
+            ),
+            (
+                5,
+                ErrorKind::Forbidden,
+                "forbidden",
+                "この操作を実行する権限がありません",
+                5,
+            ),
+            (
+                6,
+                ErrorKind::NotFound,
+                "not_found",
+                "対象が見つかりません",
+                4,
+            ),
+            (
+                7,
+                ErrorKind::InvalidRequest,
+                "invalid_request",
+                "リクエストの内容が不正です",
+                2,
+            ),
             (
                 8,
+                ErrorKind::SpaceOverCapacity,
                 "space_over_capacity",
                 "スペースの容量制限を超えています",
                 7,
             ),
-            (9, "resource_overflow", "作成できる上限を超えています", 7),
+            (
+                9,
+                ErrorKind::ResourceOverflow,
+                "resource_overflow",
+                "作成できる上限を超えています",
+                7,
+            ),
             (
                 10,
+                ErrorKind::TooLargeFile,
                 "too_large_file",
                 "ファイルサイズの上限を超えています",
                 7,
             ),
-            (11, "authentication_error", "認証に失敗しました", 3),
-            (12, "mfa_required", "2 段階認証が必要です", 3),
-            (13, "rate_limited", "レート制限に達しました", 6),
+            (
+                11,
+                ErrorKind::AuthenticationError,
+                "authentication_error",
+                "認証に失敗しました",
+                3,
+            ),
+            (
+                12,
+                ErrorKind::MfaRequired,
+                "mfa_required",
+                "2 段階認証が必要です",
+                3,
+            ),
+            (
+                13,
+                ErrorKind::RateLimited,
+                "rate_limited",
+                "レート制限に達しました",
+                6,
+            ),
         ];
 
-        for (api_code, expected_code, expected_message, expected_exit) in cases {
+        for (api_code, expected_kind, expected_code, expected_message, expected_exit) in cases {
             let body = format!(
                 r#"{{"errors":[{{"message":"No project.","code":{api_code},"moreInfo":""}}]}}"#
             );
             let err = BalomaError::from_api_response(400, &body);
-            assert_eq!(err.code, expected_code, "api code {api_code}");
+            assert_eq!(err.kind, expected_kind, "api code {api_code}");
+            assert_eq!(err.code(), expected_code, "api code {api_code}");
             assert_eq!(err.message, expected_message, "api code {api_code}");
-            assert_eq!(err.exit_code, expected_exit, "api code {api_code}");
+            assert_eq!(err.exit_code(), expected_exit, "api code {api_code}");
             let errors = err.errors.expect("expected errors array");
             assert_eq!(errors.len(), 1);
             assert_eq!(errors[0].message, "No project.");
@@ -652,16 +767,18 @@ mod tests {
     fn maps_unknown_backlog_code_to_generic_message() {
         let body = r#"{"errors":[{"message":"unknown","code":99,"moreInfo":""}]}"#;
         let err = BalomaError::from_api_response(400, body);
-        assert_eq!(err.code, "api_error");
+        assert_eq!(err.kind, ErrorKind::ApiError);
+        assert_eq!(err.code(), "api_error");
         assert_eq!(err.message, "API エラーが発生しました");
     }
 
     #[test]
     fn maps_http_status_when_code_unknown() {
         let err = BalomaError::from_api_response(401, "");
-        assert_eq!(err.code, "authentication_error");
+        assert_eq!(err.kind, ErrorKind::AuthenticationError);
+        assert_eq!(err.code(), "authentication_error");
         assert_eq!(err.message, "認証に失敗しました");
-        assert_eq!(err.exit_code, 3);
+        assert_eq!(err.exit_code(), 3);
     }
 
     #[test]
@@ -671,7 +788,8 @@ mod tests {
             {"message":"second","code":7,"moreInfo":""}
         ]}"#;
         let err = BalomaError::from_api_response(404, body);
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.kind, ErrorKind::NotFound);
+        assert_eq!(err.code(), "not_found");
         assert_eq!(err.message, "対象が見つかりません");
         let errors = err.errors.expect("expected errors array");
         assert_eq!(errors.len(), 2);

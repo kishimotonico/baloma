@@ -48,7 +48,7 @@ fn write_stdout_line(line: &str) -> Result<(), BalomaError> {
     let mut handle = stdout.lock();
     match writeln!(handle, "{line}") {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err(BalomaError::broken_pipe()),
         Err(e) => Err(BalomaError::internal_error(format!(
             "標準出力への書き込みに失敗しました: {e}"
         ))),
@@ -63,7 +63,7 @@ fn write_stdout_bytes(bytes: &[u8]) -> Result<(), BalomaError> {
     let mut handle = stdout.lock();
     match handle.write_all(bytes) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err(BalomaError::broken_pipe()),
         Err(e) => Err(BalomaError::internal_error(format!(
             "標準出力への書き込みに失敗しました: {e}"
         ))),
@@ -121,7 +121,7 @@ impl Output {
             OutputFormat::Json => {
                 let envelope = ErrorEnvelope {
                     error: ErrorBody {
-                        code: &error.code,
+                        code: error.code(),
                         message: &error.message,
                         hint: error.hint.as_deref(),
                         errors: error.errors.as_deref(),

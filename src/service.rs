@@ -9,8 +9,8 @@ use tokio::sync::Mutex;
 use crate::client::{
     BacklogClient, Param, filename_from_content_disposition, sanitize_download_filename,
 };
-use crate::config::{self, Config, LoadedConfig};
-use crate::error::BalomaError;
+use crate::config::{self, LoadedConfig, ResolvedConfig};
+use crate::error::{BalomaError, ErrorKind};
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
 use crate::resolver::{Resolver, custom_field_item_id};
 use crate::secrets::ApiKey;
@@ -27,7 +27,7 @@ const ISSUE_NOT_FOUND_HINT: &str =
 /// client の汎用エラー(「対象が見つかりません」)を、課題キーの分かる
 /// メッセージに差し替える。文脈を知っているのはこの層だけなので、ここで補う。
 fn with_issue_context(err: BalomaError, issue_key: &str) -> BalomaError {
-    if err.code == "not_found" {
+    if err.kind == ErrorKind::NotFound {
         err.with_message_and_hint(
             format!("課題が見つかりません: {issue_key}"),
             Some(ISSUE_NOT_FOUND_HINT.to_string()),
@@ -40,7 +40,7 @@ fn with_issue_context(err: BalomaError, issue_key: &str) -> BalomaError {
 pub struct Service {
     client: BacklogClient,
     resolver: Resolver,
-    loaded: LoadedConfig,
+    resolved: ResolvedConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -203,11 +203,19 @@ pub enum AttachmentNaming {
 impl Service {
     pub fn from_config() -> Result<Self, BalomaError> {
         let loaded = config::load()?;
-        if !loaded.is_credentials_configured() {
-            return Err(BalomaError::config_missing());
-        }
+        Self::from_loaded(&loaded)
+    }
 
-        Self::from_loaded(loaded)
+    pub fn from_loaded(loaded: &LoadedConfig) -> Result<Self, BalomaError> {
+        let resolved = loaded.resolve()?;
+        let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?;
+        let resolver = Resolver::new(client.clone());
+
+        Ok(Self {
+            client,
+            resolver,
+            resolved,
+        })
     }
 
     pub fn with_credentials(
@@ -216,39 +224,20 @@ impl Service {
         default_project: Option<String>,
         done_statuses: Option<Vec<String>>,
     ) -> Result<Self, BalomaError> {
-        let resolved_done_statuses = done_statuses
-            .clone()
-            .unwrap_or_else(config::default_done_statuses);
-        let loaded = LoadedConfig {
-            config: Config {
-                space_url: Some(space_url),
-                api_key: Some(api_key),
-                default_project,
-                done_statuses,
-            },
-            done_statuses: resolved_done_statuses,
-            space_url_source: None,
-            api_key_source: None,
-            default_project_source: None,
+        let resolved = ResolvedConfig {
+            space_url,
+            api_key,
+            default_project,
+            done_statuses: done_statuses.unwrap_or_else(config::default_done_statuses),
         };
-        Self::from_loaded(loaded)
-    }
-
-    fn from_loaded(loaded: LoadedConfig) -> Result<Self, BalomaError> {
-        let space_url = loaded.config.space_url.as_deref().unwrap();
-        let api_key = loaded.config.api_key.as_ref().unwrap();
-        let client = BacklogClient::new(space_url, api_key)?;
+        let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?;
         let resolver = Resolver::new(client.clone());
 
         Ok(Self {
             client,
             resolver,
-            loaded,
+            resolved,
         })
-    }
-
-    pub fn loaded(&self) -> &LoadedConfig {
-        &self.loaded
     }
 
     pub async fn current_user(&self) -> Result<User, BalomaError> {
@@ -256,15 +245,14 @@ impl Service {
     }
 
     pub fn space_url(&self) -> &str {
-        self.loaded.config.space_url.as_deref().unwrap()
+        &self.resolved.space_url
     }
 
     pub fn resolve_project_key(&self, project: Option<String>) -> Result<String, BalomaError> {
         match project {
             Some(key) => Ok(key.to_uppercase()),
             None => self
-                .loaded
-                .config
+                .resolved
                 .default_project
                 .clone()
                 .map(|p| p.to_uppercase())
@@ -282,7 +270,7 @@ impl Service {
         if input.statuses.is_empty() && !input.include_done {
             let status_ids = self
                 .resolver
-                .status_ids_excluding(&project_key, &self.loaded.done_statuses)
+                .status_ids_excluding(&project_key, &self.resolved.done_statuses)
                 .await?;
             if status_ids.is_empty() {
                 return Ok(IssueListResult {
@@ -2048,7 +2036,7 @@ mod tests {
         };
 
         let err = select_attachments(&all, &input).unwrap_err();
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.code(), "not_found");
     }
 
     #[test]
@@ -2063,7 +2051,7 @@ mod tests {
         };
 
         let err = select_attachments(&all, &input).unwrap_err();
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.code(), "not_found");
     }
 
     #[test]
@@ -2078,7 +2066,7 @@ mod tests {
         };
 
         let err = select_attachments(&all, &input).unwrap_err();
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.code(), "not_found");
         assert!(err.message.contains("複数一致"));
     }
 

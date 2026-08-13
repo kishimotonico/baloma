@@ -46,8 +46,8 @@ pub fn log_startup(command: &str) {
 
 pub fn log_error(err: &BalomaError) {
     tracing::error!(
-        code = err.code.as_str(),
-        exit_code = err.exit_code,
+        code = err.code(),
+        exit_code = err.exit_code(),
         message = %mask_secrets(&err.message),
         hint = %mask_secrets(err.hint.as_deref().unwrap_or("")),
         "command failed"

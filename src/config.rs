@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use url::Url;
 
 use crate::error::BalomaError;
@@ -38,13 +38,13 @@ fn non_empty(value: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub space_url: Option<String>,
     pub api_key: Option<ApiKey>,
     pub default_project: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub done_statuses: Option<Vec<String>>,
 }
 
@@ -54,30 +54,51 @@ pub enum ConfigSource {
     File,
 }
 
+/// 認証情報とデフォルト解決後の設定。実行時に必要な値を非 Option で保持する。
 #[derive(Debug, Clone)]
+pub struct ResolvedConfig {
+    pub space_url: String,
+    pub api_key: ApiKey,
+    pub default_project: Option<String>,
+    pub done_statuses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct LoadedConfig {
     pub config: Config,
-    pub done_statuses: Vec<String>,
     pub space_url_source: Option<ConfigSource>,
     pub api_key_source: Option<ConfigSource>,
     pub default_project_source: Option<ConfigSource>,
-}
-
-impl Default for LoadedConfig {
-    fn default() -> Self {
-        Self {
-            config: Config::default(),
-            done_statuses: default_done_statuses(),
-            space_url_source: None,
-            api_key_source: None,
-            default_project_source: None,
-        }
-    }
+    /// `.baloma.toml` 由来の done_statuses 上書き。設定ファイル側の `config.done_statuses` とは別。
+    local_done_statuses: Option<Vec<String>>,
 }
 
 impl LoadedConfig {
-    pub fn is_credentials_configured(&self) -> bool {
-        self.config.space_url.is_some() && self.config.api_key.is_some()
+    /// ファイル・ローカル設定・デフォルトを反映した done_statuses。
+    pub fn resolved_done_statuses(&self) -> Vec<String> {
+        self.local_done_statuses
+            .clone()
+            .or_else(|| self.config.done_statuses.clone())
+            .unwrap_or_else(default_done_statuses)
+    }
+
+    pub fn resolve(&self) -> Result<ResolvedConfig, BalomaError> {
+        let space_url = self
+            .config
+            .space_url
+            .clone()
+            .ok_or_else(BalomaError::config_missing)?;
+        let api_key = self
+            .config
+            .api_key
+            .clone()
+            .ok_or_else(BalomaError::config_missing)?;
+        Ok(ResolvedConfig {
+            space_url,
+            api_key,
+            default_project: self.config.default_project.clone(),
+            done_statuses: self.resolved_done_statuses(),
+        })
     }
 }
 
@@ -233,9 +254,7 @@ pub fn merge_config(
             loaded.config.default_project = file.default_project.clone();
             loaded.default_project_source = Some(ConfigSource::File);
         }
-        if let Some(done_statuses) = &file.done_statuses {
-            loaded.done_statuses = done_statuses.clone();
-        }
+        loaded.config.done_statuses = file.done_statuses.clone();
     }
 
     if let Some(url) = env.get(ENV_SPACE_URL).and_then(|v| non_empty(v)) {
@@ -341,7 +360,7 @@ fn apply_local_config(loaded: &mut LoadedConfig, content: &str) -> Result<(), Ba
         BalomaError::config_invalid(format!("{LOCAL_CONFIG_FILE} の形式が不正です: {e}"))
     })?;
     if let Some(done_statuses) = local.done_statuses {
-        loaded.done_statuses = done_statuses;
+        loaded.local_done_statuses = Some(done_statuses);
     }
     Ok(())
 }
@@ -565,7 +584,7 @@ api_key = "file-key"
     #[test]
     fn done_statuses_defaults_to_builtin() {
         let loaded = merge_config(None, &env(&[])).unwrap();
-        assert_eq!(loaded.done_statuses, default_done_statuses());
+        assert_eq!(loaded.resolved_done_statuses(), default_done_statuses());
     }
 
     #[test]
@@ -575,7 +594,7 @@ done_statuses = ["処理済み", "完了"]
 "#;
         let loaded = merge_config(Some(file), &env(&[])).unwrap();
         assert_eq!(
-            loaded.done_statuses,
+            loaded.resolved_done_statuses(),
             vec!["処理済み".to_string(), "完了".to_string()]
         );
     }
@@ -590,7 +609,7 @@ done_statuses = ["処理済み", "完了"]
 "#;
         let loaded = merge_config_with_local(Some(file), Some(local), &env(&[])).unwrap();
         assert_eq!(
-            loaded.done_statuses,
+            loaded.resolved_done_statuses(),
             vec!["処理済み".to_string(), "完了".to_string()]
         );
     }
@@ -602,13 +621,13 @@ done_statuses = ["完了"]
 "#;
         let local = "# done_statuses is intentionally omitted\n";
         let loaded = merge_config_with_local(Some(file), Some(local), &env(&[])).unwrap();
-        assert_eq!(loaded.done_statuses, vec!["完了".to_string()]);
+        assert_eq!(loaded.resolved_done_statuses(), vec!["完了".to_string()]);
     }
 
     #[test]
     fn done_statuses_empty_local_config_keeps_previous() {
         let loaded = merge_config_with_local(None, Some("   "), &env(&[])).unwrap();
-        assert_eq!(loaded.done_statuses, default_done_statuses());
+        assert_eq!(loaded.resolved_done_statuses(), default_done_statuses());
     }
 
     #[test]
@@ -619,14 +638,14 @@ api_key = "local-key"
 done_statuses = ["処理済み"]
 "#;
         let error = merge_config_with_local(None, Some(local), &env(&[])).unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("unknown field"));
     }
 
     #[test]
     fn global_config_rejects_unknown_fields() {
         let error = merge_config(Some("unknown = true\n"), &env(&[])).unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("unknown field"));
     }
 
@@ -640,7 +659,7 @@ done_statuses = ["処理済み"]
 
         let error = save_to_path(&Config::default(), &path).unwrap_err();
 
-        assert_eq!(error.code, "internal_error");
+        assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(marker).unwrap(), "keep me");
         assert!(path.is_dir());
     }
@@ -658,20 +677,20 @@ done_statuses = ["処理済み"]
         let global = directory.path().join("global.toml");
         fs::write(&global, [0xff, 0xfe]).unwrap();
         let error = read_optional_config(&global, "設定ファイル").unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("設定ファイルを読み込めません"));
 
         let local = directory.path().join("local.toml");
         fs::write(&local, [0xff, 0xfe]).unwrap();
         let error = read_optional_config(&local, LOCAL_CONFIG_FILE).unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains(".baloma.tomlを読み込めません"));
 
         let parent_file = directory.path().join("not-a-directory");
         fs::write(&parent_file, "content").unwrap();
         let error =
             read_optional_config(&parent_file.join("config.toml"), "設定ファイル").unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
     }
 
     #[test]
@@ -683,7 +702,7 @@ done_statuses = ["処理済み"]
 
         let error = save_to_path(&Config::default(), &path).unwrap_err();
 
-        assert_eq!(error.code, "internal_error");
+        assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
@@ -697,7 +716,7 @@ done_statuses = ["処理済み"]
 
         let error = save_to_path(&Config::default(), &path).unwrap_err();
 
-        assert_eq!(error.code, "internal_error");
+        assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }

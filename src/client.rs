@@ -2,7 +2,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, StatusCode, Url};
 use serde::de::DeserializeOwned;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::error::BalomaError;
 use crate::models::{
@@ -20,6 +20,39 @@ const MAX_RATE_LIMIT_WAIT_SECS: u64 = 90;
 pub const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定してください。例: /users";
 
 static REQUEST_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_REQUESTS);
+
+/// 同時実行セマフォの permit を本文消費完了まで保持する HTTP レスポンス。
+#[derive(Debug)]
+pub struct HeldResponse {
+    _permit: SemaphorePermit<'static>,
+    inner: reqwest::Response,
+}
+
+impl HeldResponse {
+    pub fn status(&self) -> StatusCode {
+        self.inner.status()
+    }
+
+    pub fn headers(&self) -> &reqwest::header::HeaderMap {
+        self.inner.headers()
+    }
+
+    pub async fn json<T: DeserializeOwned>(self) -> Result<T, reqwest::Error> {
+        self.inner.json().await
+    }
+
+    pub async fn bytes(self) -> Result<bytes::Bytes, reqwest::Error> {
+        self.inner.bytes().await
+    }
+
+    pub async fn text(self) -> Result<String, reqwest::Error> {
+        self.inner.text().await
+    }
+
+    pub async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, reqwest::Error> {
+        self.inner.chunk().await
+    }
+}
 
 /// クエリ文字列とフォームボディの両方で使う HTTP パラメータ。
 #[derive(Debug, Clone)]
@@ -141,7 +174,7 @@ impl BacklogClient {
         &self,
         issue_key_or_id: &str,
         attachment_id: u64,
-    ) -> Result<reqwest::Response, BalomaError> {
+    ) -> Result<HeldResponse, BalomaError> {
         let path = format!("issues/{issue_key_or_id}/attachments/{attachment_id}");
         let url = self.build_url(&path, &[])?;
         let log_path = url.path();
@@ -159,7 +192,7 @@ impl BacklogClient {
         method: reqwest::Method,
         path: &str,
         params: &[Param],
-    ) -> Result<reqwest::Response, BalomaError> {
+    ) -> Result<HeldResponse, BalomaError> {
         let is_get = method == reqwest::Method::GET;
         let url = if is_get {
             self.build_url(path, params)?
@@ -324,8 +357,8 @@ impl BacklogClient {
         method: &str,
         path: &str,
         build_request: impl Fn() -> Result<reqwest::RequestBuilder, BalomaError>,
-    ) -> Result<reqwest::Response, BalomaError> {
-        let _permit = REQUEST_SEMAPHORE
+    ) -> Result<HeldResponse, BalomaError> {
+        let permit = REQUEST_SEMAPHORE
             .acquire()
             .await
             .map_err(|_| BalomaError::internal_error("リクエストの同時実行制限で失敗しました"))?;
@@ -342,13 +375,17 @@ impl BacklogClient {
 
         log_http_response(method, path, response.status().as_u16(), started.elapsed());
 
-        if response.status() == StatusCode::TOO_MANY_REQUESTS {
-            return self
-                .handle_rate_limit_and_retry_raw(method, path, build_request, response)
-                .await;
-        }
+        let inner = if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            self.handle_rate_limit_and_retry_raw(method, path, build_request, response)
+                .await?
+        } else {
+            response
+        };
 
-        Ok(response)
+        Ok(HeldResponse {
+            _permit: permit,
+            inner,
+        })
     }
 
     async fn request_with_retry<T: DeserializeOwned>(
@@ -415,10 +452,7 @@ impl BacklogClient {
         Ok(retry_response)
     }
 
-    async fn ensure_success(
-        &self,
-        response: reqwest::Response,
-    ) -> Result<reqwest::Response, BalomaError> {
+    async fn ensure_success(&self, response: HeldResponse) -> Result<HeldResponse, BalomaError> {
         if response.status().is_success() {
             return Ok(response);
         }
@@ -430,7 +464,7 @@ impl BacklogClient {
 
     async fn parse_response<T: DeserializeOwned>(
         &self,
-        response: reqwest::Response,
+        response: HeldResponse,
     ) -> Result<T, BalomaError> {
         let status = response.status();
         if status.is_success() {
@@ -580,8 +614,8 @@ mod tests {
 
         let client = client_for(&server);
         let err = client.get_myself().await.unwrap_err();
-        assert_eq!(err.code, "authentication_error");
-        assert_eq!(err.exit_code, 3);
+        assert_eq!(err.code(), "authentication_error");
+        assert_eq!(err.exit_code(), 3);
         mock.assert();
     }
 
@@ -597,8 +631,8 @@ mod tests {
 
         let client = client_for(&server);
         let err = client.get_myself().await.unwrap_err();
-        assert_eq!(err.code, "not_found");
-        assert_eq!(err.exit_code, 4);
+        assert_eq!(err.code(), "not_found");
+        assert_eq!(err.exit_code(), 4);
         mock.assert();
     }
 
@@ -663,7 +697,7 @@ mod tests {
 
         let client = client_for(&server);
         let err = client.get_myself().await.unwrap_err();
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.code(), "not_found");
         assert_eq!(err.message, "対象が見つかりません");
         let errors = err.errors.expect("expected errors");
         assert_eq!(errors.len(), 2);
@@ -787,7 +821,7 @@ mod tests {
         let secret = "network-error-secret-key";
         let client = client_with_key("http://127.0.0.1:1", secret);
         let err = client.get_myself().await.unwrap_err();
-        assert_eq!(err.code, "network_error");
+        assert_eq!(err.code(), "network_error");
         assert!(!err.message.contains(secret));
     }
 
@@ -942,9 +976,10 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(
-                err.code, "invalid_request",
+                err.code(),
+                "invalid_request",
                 "path {path:?} returned {}",
-                err.code
+                err.code()
             );
             assert!(
                 err.message
@@ -985,6 +1020,6 @@ mod tests {
             .request_raw(reqwest::Method::GET, "/users", &[])
             .await
             .unwrap_err();
-        assert_ne!(err.code, "invalid_request");
+        assert_ne!(err.code(), "invalid_request");
     }
 }
