@@ -19,9 +19,13 @@ async fn main() -> std::process::ExitCode {
         match cli::run(cli).await {
             Ok(exit_code) => exit_code_from_i32(exit_code),
             Err(err) => {
-                logging::log_error(&err);
-                let _ = output.write_error(&err);
-                exit_code_from_i32(err.exit_code)
+                if err.is_broken_pipe() {
+                    std::process::ExitCode::SUCCESS
+                } else {
+                    logging::log_error(&err);
+                    let _ = output.write_error(&err);
+                    exit_code_from_i32(err.exit_code())
+                }
             }
         }
     }

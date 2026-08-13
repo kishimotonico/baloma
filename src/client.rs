@@ -614,8 +614,8 @@ mod tests {
 
         let client = client_for(&server);
         let err = client.get_myself().await.unwrap_err();
-        assert_eq!(err.code, "authentication_error");
-        assert_eq!(err.exit_code, 3);
+        assert_eq!(err.code(), "authentication_error");
+        assert_eq!(err.exit_code(), 3);
         mock.assert();
     }
 
@@ -631,8 +631,8 @@ mod tests {
 
         let client = client_for(&server);
         let err = client.get_myself().await.unwrap_err();
-        assert_eq!(err.code, "not_found");
-        assert_eq!(err.exit_code, 4);
+        assert_eq!(err.code(), "not_found");
+        assert_eq!(err.exit_code(), 4);
         mock.assert();
     }
 
@@ -697,7 +697,7 @@ mod tests {
 
         let client = client_for(&server);
         let err = client.get_myself().await.unwrap_err();
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.code(), "not_found");
         assert_eq!(err.message, "対象が見つかりません");
         let errors = err.errors.expect("expected errors");
         assert_eq!(errors.len(), 2);
@@ -821,7 +821,7 @@ mod tests {
         let secret = "network-error-secret-key";
         let client = client_with_key("http://127.0.0.1:1", secret);
         let err = client.get_myself().await.unwrap_err();
-        assert_eq!(err.code, "network_error");
+        assert_eq!(err.code(), "network_error");
         assert!(!err.message.contains(secret));
     }
 
@@ -976,9 +976,10 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(
-                err.code, "invalid_request",
+                err.code(),
+                "invalid_request",
                 "path {path:?} returned {}",
-                err.code
+                err.code()
             );
             assert!(
                 err.message
@@ -1019,6 +1020,6 @@ mod tests {
             .request_raw(reqwest::Method::GET, "/users", &[])
             .await
             .unwrap_err();
-        assert_ne!(err.code, "invalid_request");
+        assert_ne!(err.code(), "invalid_request");
     }
 }

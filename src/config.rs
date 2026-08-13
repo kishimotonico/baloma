@@ -638,14 +638,14 @@ api_key = "local-key"
 done_statuses = ["処理済み"]
 "#;
         let error = merge_config_with_local(None, Some(local), &env(&[])).unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("unknown field"));
     }
 
     #[test]
     fn global_config_rejects_unknown_fields() {
         let error = merge_config(Some("unknown = true\n"), &env(&[])).unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("unknown field"));
     }
 
@@ -659,7 +659,7 @@ done_statuses = ["処理済み"]
 
         let error = save_to_path(&Config::default(), &path).unwrap_err();
 
-        assert_eq!(error.code, "internal_error");
+        assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(marker).unwrap(), "keep me");
         assert!(path.is_dir());
     }
@@ -677,20 +677,20 @@ done_statuses = ["処理済み"]
         let global = directory.path().join("global.toml");
         fs::write(&global, [0xff, 0xfe]).unwrap();
         let error = read_optional_config(&global, "設定ファイル").unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("設定ファイルを読み込めません"));
 
         let local = directory.path().join("local.toml");
         fs::write(&local, [0xff, 0xfe]).unwrap();
         let error = read_optional_config(&local, LOCAL_CONFIG_FILE).unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains(".baloma.tomlを読み込めません"));
 
         let parent_file = directory.path().join("not-a-directory");
         fs::write(&parent_file, "content").unwrap();
         let error =
             read_optional_config(&parent_file.join("config.toml"), "設定ファイル").unwrap_err();
-        assert_eq!(error.code, "config_invalid");
+        assert_eq!(error.code(), "config_invalid");
     }
 
     #[test]
@@ -702,7 +702,7 @@ done_statuses = ["処理済み"]
 
         let error = save_to_path(&Config::default(), &path).unwrap_err();
 
-        assert_eq!(error.code, "internal_error");
+        assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
@@ -716,7 +716,7 @@ done_statuses = ["処理済み"]
 
         let error = save_to_path(&Config::default(), &path).unwrap_err();
 
-        assert_eq!(error.code, "internal_error");
+        assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }

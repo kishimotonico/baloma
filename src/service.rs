@@ -10,7 +10,7 @@ use crate::client::{
     BacklogClient, Param, filename_from_content_disposition, sanitize_download_filename,
 };
 use crate::config::{self, LoadedConfig, ResolvedConfig};
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ErrorKind};
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
 use crate::resolver::{Resolver, custom_field_item_id};
 use crate::secrets::ApiKey;
@@ -27,7 +27,7 @@ const ISSUE_NOT_FOUND_HINT: &str =
 /// client の汎用エラー(「対象が見つかりません」)を、課題キーの分かる
 /// メッセージに差し替える。文脈を知っているのはこの層だけなので、ここで補う。
 fn with_issue_context(err: BalomaError, issue_key: &str) -> BalomaError {
-    if err.code == "not_found" {
+    if err.kind == ErrorKind::NotFound {
         err.with_message_and_hint(
             format!("課題が見つかりません: {issue_key}"),
             Some(ISSUE_NOT_FOUND_HINT.to_string()),
@@ -2036,7 +2036,7 @@ mod tests {
         };
 
         let err = select_attachments(&all, &input).unwrap_err();
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.code(), "not_found");
     }
 
     #[test]
@@ -2051,7 +2051,7 @@ mod tests {
         };
 
         let err = select_attachments(&all, &input).unwrap_err();
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.code(), "not_found");
     }
 
     #[test]
@@ -2066,7 +2066,7 @@ mod tests {
         };
 
         let err = select_attachments(&all, &input).unwrap_err();
-        assert_eq!(err.code, "not_found");
+        assert_eq!(err.code(), "not_found");
         assert!(err.message.contains("複数一致"));
     }
 
