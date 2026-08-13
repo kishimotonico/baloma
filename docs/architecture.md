@@ -147,6 +147,13 @@ baloma/
 - 状態オブジェクト(`/projects/:key/statuses`)に完了扱いを示すフラグはない(`id` / `name` / `color` / `displayOrder` / `projectId` のみ)。完了扱いの判別は名前で行う(設定 `done_statuses`)
 - プロジェクト設定「「処理済み」以降を「完了」とみなす」は GET `/projects/:key` の `useResolvedForChart` として返る(リファレンス未記載)。バーンダウンチャート向けの設定であり、baloma は自動追従しない
 
+完了理由・親課題・日付
+
+- `resolutionId` は状態と独立している。「処理中」のまま完了理由だけを設定してもエラーにならず、値がそのまま入る。完了系の状態を要求しないので、CLI 側でも組み合わせを制限しない
+- 完了理由の ID は 0 始まり(対応済み = 0)。他の名前→ID 解決と違い、0 を「未設定」と扱うと取り違える
+- `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)
+- `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
+
 ユーザー
 
 - Nulab アカウント統合済みスペースでは、ユーザーの `userId` が null になりうる(同一スペース内でもユーザーごとに null かどうかが異なる)。ログイン ID に相当する安定した文字列は `nulabAccount.uniqueId` が担う。クラシックアカウントでは逆に `nulabAccount` が null になるため、両方を Option として扱う
