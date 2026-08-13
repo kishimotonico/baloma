@@ -1073,6 +1073,18 @@ fn write_project_mocks(server: &MockServer) {
     });
     server.mock(|when, then| {
         when.method(GET)
+            .path("/api/v2/resolutions")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([
+            {"id": 0, "name": "対応済み"},
+            {"id": 1, "name": "対応しない"},
+            {"id": 2, "name": "無効"},
+            {"id": 3, "name": "重複"},
+            {"id": 4, "name": "再現しない"},
+        ]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
             .path("/api/v2/projects/PROJ/customFields")
             .query_param("apiKey", "test-key");
         then.status(200).json_body(json!([]));
@@ -1237,6 +1249,183 @@ fn issue_update_without_changes_errors() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("変更する属性が指定されていません"));
+}
+
+#[test]
+fn issue_create_sends_parent_and_dates() {
+    let home = TestHome::new("issue_create_sends_parent_and_dates");
+    let server = MockServer::start();
+    write_project_mocks(&server);
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-100")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!({
+            "id": 100,
+            "projectId": 1,
+            "issueKey": "PROJ-100",
+            "summary": "親課題",
+            "description": "",
+            "issueType": { "id": 1, "name": "タスク" },
+            "status": { "id": 1, "projectId": 1, "name": "未対応" },
+            "priority": { "id": 3, "name": "中" },
+            "assignee": null,
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "created": "2026-07-23T06:10:15Z",
+            "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "updated": "2026-07-30T08:09:49Z",
+        }));
+    });
+
+    let create_mock = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("parentIssueId", "100")
+            .form_urlencoded_tuple("startDate", "2026-08-01")
+            .form_urlencoded_tuple("dueDate", "2026-09-30");
+        then.status(200).json_body(created_issue_response());
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "create",
+            "--project",
+            "PROJ",
+            "--type",
+            "タスク",
+            "--summary",
+            "新機能の実装",
+            "--parent",
+            "PROJ-100",
+            "--start-date",
+            "2026-08-01",
+            "--due-date",
+            "2026-09-30",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    create_mock.assert();
+}
+
+#[test]
+fn issue_create_rejects_invalid_due_date() {
+    let home = TestHome::new("issue_create_rejects_invalid_due_date");
+    let server = MockServer::start();
+    write_project_mocks(&server);
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "create",
+            "--project",
+            "PROJ",
+            "--type",
+            "タスク",
+            "--summary",
+            "新機能の実装",
+            "--due-date",
+            "2026-9-30",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("期限日の書式が不正です"));
+}
+
+#[test]
+fn issue_update_sends_resolution_parent_and_clears_due_date() {
+    let home = TestHome::new("issue_update_sends_resolution_parent_and_clears_due_date");
+    let server = MockServer::start();
+    write_project_mocks(&server);
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-100")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!({
+            "id": 100,
+            "projectId": 1,
+            "issueKey": "PROJ-100",
+            "summary": "親課題",
+            "description": "",
+            "issueType": { "id": 1, "name": "タスク" },
+            "status": { "id": 1, "projectId": 1, "name": "未対応" },
+            "priority": { "id": 3, "name": "中" },
+            "assignee": null,
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "created": "2026-07-23T06:10:15Z",
+            "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "updated": "2026-07-30T08:09:49Z",
+        }));
+    });
+
+    let update_mock = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/api/v2/issues/PROJ-99")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("resolutionId", "0")
+            .form_urlencoded_tuple("parentIssueId", "100")
+            .form_urlencoded_tuple("dueDate", "");
+        then.status(200).json_body(created_issue_response());
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "update",
+            "PROJ-99",
+            "--resolution",
+            "対応済み",
+            "--parent",
+            "PROJ-100",
+            "--due-date",
+            "",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    update_mock.assert();
+}
+
+#[test]
+fn issue_update_resolution_not_found_lists_candidates() {
+    let home = TestHome::new("issue_update_resolution_not_found_lists_candidates");
+    let server = MockServer::start();
+    write_project_mocks(&server);
+
+    let output = baloma(&home)
+        .args(["issue", "update", "PROJ-99", "--resolution", "不明"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("完了理由が見つかりません: 不明"));
+    assert!(stderr.contains("完了理由: 対応済み, 対応しない, 無効, 重複, 再現しない"));
 }
 
 #[test]

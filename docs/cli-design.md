@@ -81,7 +81,8 @@ baloma issue comment list PROJ-123
 # 作成
 baloma issue create --project PROJ --type タスク --summary "新機能の実装"
 baloma issue create --project PROJ --type バグ --summary "ログインできない" \
-  --body-file ./draft.md --priority 高 --assignee @me
+  --body-file ./draft.md --priority 高 --assignee @me \
+  --parent PROJ-100 --start-date 2026-08-01 --due-date 2026-09-30
 
 # カスタム属性(繰り返し指定可)
 baloma issue create --project PROJ --type タスク --summary "リリース作業" \
@@ -90,6 +91,8 @@ baloma issue create --project PROJ --type タスク --summary "リリース作�
 # 更新(create と同じ属性に --status を加えたものを指定できる)
 baloma issue update PROJ-123 --status 処理中
 baloma issue update PROJ-123 --summary "修正版タイトル" --body-file ./updated.md
+baloma issue update PROJ-123 --status 完了 --resolution 対応済み
+baloma issue update PROJ-123 --parent PROJ-50 --due-date ""
 
 # コメント追加
 baloma issue comment add PROJ-123 --body "対応しました"
@@ -97,9 +100,11 @@ baloma issue comment add PROJ-123 --body-file ./reply.md
 ```
 
 - `--priority` を省略した場合は「中」を自動補完します(API では優先度が必須のため)
+- `--parent` は親課題の課題キーを指定します。`--start-date` / `--due-date` は `yyyy-MM-dd` 形式です
+- `--resolution` は更新時のみ指定でき、完了理由名を指定します(対応済み/対応しない/無効/重複/再現しない)
 - カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。値は型を問わず人間が読む表記で書き、リスト選択の項目名は内部で ID に解決します(日付は `2026-09-30`、数値は `42`、リスト選択は項目名)
 - 複数の値を取る属性(複数リスト、チェックボックス)は同じ属性名を繰り返して指定します(`--field "影響範囲=全体" --field "影響範囲=一部"`)。単一の値しか取れない属性を複数回指定した場合はエラーにします。リスト属性の「その他直接入力」には対応せず、項目一覧にない値はエラーにします
-- 値を空にすると(`--field "環境="`)その属性をクリアします
+- 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""` など)その属性をクリアします
 
 ## 添付ファイル
 

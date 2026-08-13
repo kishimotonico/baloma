@@ -15,7 +15,7 @@ const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const CACHE_FILE_NAME: &str = "resolver.json";
 /// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
 /// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
-const CACHE_FORMAT_VERSION: u32 = 2;
+const CACHE_FORMAT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +87,13 @@ pub(crate) struct CachedPriority {
     name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CachedResolution {
+    id: u64,
+    name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ProjectCacheEntry {
@@ -112,6 +119,8 @@ struct ResolverCacheData {
     myself_last_updated: Option<u64>,
     priorities: Vec<CachedPriority>,
     priorities_last_updated: Option<u64>,
+    resolutions: Vec<CachedResolution>,
+    resolutions_last_updated: Option<u64>,
     projects: HashMap<String, ProjectCacheEntry>,
 }
 
@@ -123,6 +132,8 @@ impl Default for ResolverCacheData {
             myself_last_updated: None,
             priorities: vec![],
             priorities_last_updated: None,
+            resolutions: vec![],
+            resolutions_last_updated: None,
             projects: HashMap::new(),
         }
     }
@@ -195,6 +206,18 @@ impl ResolverCache {
             .map(|p| p.id)
     }
 
+    pub fn get_resolution_id(&self, name: &str) -> Option<u64> {
+        match self.data.resolutions_last_updated {
+            Some(ts) if !is_expired(ts) => {}
+            _ => return None,
+        }
+        self.data
+            .resolutions
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| r.id)
+    }
+
     pub fn status_names(&self, project_key: &str) -> Vec<String> {
         self.data
             .projects
@@ -234,6 +257,14 @@ impl ResolverCache {
             .priorities
             .iter()
             .map(|p| p.name.clone())
+            .collect()
+    }
+
+    pub fn resolution_names(&self) -> Vec<String> {
+        self.data
+            .resolutions
+            .iter()
+            .map(|r| r.name.clone())
             .collect()
     }
 
@@ -354,6 +385,13 @@ impl ResolverCache {
         let now = now_secs();
         self.data.priorities = priorities;
         self.data.priorities_last_updated = Some(now);
+        self.save();
+    }
+
+    pub fn set_resolutions(&mut self, resolutions: Vec<CachedResolution>) {
+        let now = now_secs();
+        self.data.resolutions = resolutions;
+        self.data.resolutions_last_updated = Some(now);
         self.save();
     }
 
@@ -519,6 +557,29 @@ impl Resolver {
         let candidates = cache.priority_names();
         Err(BalomaError::resolver_not_found(
             ResolverKind::Priority,
+            name,
+            &candidates,
+        ))
+    }
+
+    #[tracing::instrument(skip_all, fields(resolution = %name))]
+    pub async fn resolve_resolution_id(&self, name: &str) -> Result<u64, BalomaError> {
+        if let Some(id) = self.cache.lock().unwrap().get_resolution_id(name) {
+            tracing::debug!(id, source = "cache", "resolved resolution");
+            return Ok(id);
+        }
+
+        self.refresh_resolutions().await?;
+
+        let cache = self.cache.lock().unwrap();
+        if let Some(id) = cache.get_resolution_id(name) {
+            tracing::debug!(id, source = "api", "resolved resolution");
+            return Ok(id);
+        }
+
+        let candidates = cache.resolution_names();
+        Err(BalomaError::resolver_not_found(
+            ResolverKind::Resolution,
             name,
             &candidates,
         ))
@@ -691,6 +752,19 @@ impl Resolver {
             })
             .collect();
         self.cache.lock().unwrap().set_priorities(cached);
+        Ok(())
+    }
+
+    async fn refresh_resolutions(&self) -> Result<(), BalomaError> {
+        let resolutions = self.client.get_resolutions().await?;
+        let cached: Vec<CachedResolution> = resolutions
+            .iter()
+            .map(|r| CachedResolution {
+                id: r.id,
+                name: r.name.clone(),
+            })
+            .collect();
+        self.cache.lock().unwrap().set_resolutions(cached);
         Ok(())
     }
 }
@@ -1117,6 +1191,36 @@ mod tests {
         let err = resolver.resolve_priority_id("不明").await.unwrap_err();
         assert_eq!(err.message, "優先度が見つかりません: 不明");
         assert_eq!(err.hint.as_deref(), Some("優先度: 高, 中, 低"));
+    }
+
+    #[tokio::test]
+    async fn resolve_resolution_id_hits_cache_and_reports_candidates() {
+        use httpmock::prelude::*;
+        use serde_json::json;
+
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/resolutions")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 0, "name": "対応済み"},
+                {"id": 1, "name": "対応しない"},
+            ]));
+        });
+
+        let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
+        let cache_path = temp_cache_path("resolution-resolve");
+        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+
+        let id = resolver.resolve_resolution_id("対応済み").await.unwrap();
+        assert_eq!(id, 0);
+
+        let err = resolver.resolve_resolution_id("不明").await.unwrap_err();
+        assert_eq!(err.message, "完了理由が見つかりません: 不明");
+        assert_eq!(err.hint.as_deref(), Some("完了理由: 対応済み, 対応しない"));
+
+        let _ = fs::remove_file(&cache_path);
     }
 
     #[tokio::test]

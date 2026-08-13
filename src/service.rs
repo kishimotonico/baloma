@@ -117,6 +117,9 @@ pub struct IssueCreateInput {
     pub description: Option<String>,
     pub priority: Option<String>,
     pub assignee: Option<String>,
+    pub parent: Option<String>,
+    pub start_date: Option<String>,
+    pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
 }
 
@@ -138,6 +141,10 @@ pub struct IssueUpdateInput {
     pub status: Option<String>,
     pub priority: Option<String>,
     pub assignee: Option<String>,
+    pub resolution: Option<String>,
+    pub parent: Option<String>,
+    pub start_date: Option<String>,
+    pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
 }
 
@@ -609,6 +616,12 @@ impl Service {
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
 
+        params.extend(self.parent_issue_params(input.parent.as_deref()).await?);
+        params.extend(issue_date_params(
+            input.start_date.as_deref(),
+            input.due_date.as_deref(),
+        )?);
+
         params.extend(
             self.resolve_custom_field_params(&project_key, &input.fields)
                 .await?,
@@ -664,6 +677,21 @@ impl Service {
                 .await?;
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
+
+        if let Some(resolution) = &input.resolution {
+            if resolution.is_empty() {
+                params.push(Param::new("resolutionId", String::new()));
+            } else {
+                let resolution_id = self.resolver.resolve_resolution_id(resolution).await?;
+                params.push(Param::new("resolutionId", resolution_id.to_string()));
+            }
+        }
+
+        params.extend(self.parent_issue_params(input.parent.as_deref()).await?);
+        params.extend(issue_date_params(
+            input.start_date.as_deref(),
+            input.due_date.as_deref(),
+        )?);
 
         params.extend(
             self.resolve_custom_field_params(&project_key, &input.fields)
@@ -785,6 +813,24 @@ impl Service {
             .to_vec();
 
         Ok(ApiResponse { is_json, body })
+    }
+
+    /// 親課題の課題キーを ID に解決する。循環や自己指定の事前検証はせず、
+    /// API のエラーに任せる。空文字はクリア指定なので解決しにいかない。
+    async fn parent_issue_params(&self, parent: Option<&str>) -> Result<Vec<Param>, BalomaError> {
+        let Some(parent_key) = parent else {
+            return Ok(Vec::new());
+        };
+
+        if parent_key.is_empty() {
+            return Ok(vec![Param::new("parentIssueId", String::new())]);
+        }
+
+        let parent_issue = self.get_issue(parent_key).await?;
+        Ok(vec![Param::new(
+            "parentIssueId",
+            parent_issue.id.to_string(),
+        )])
     }
 
     async fn resolve_custom_field_params(
@@ -1018,6 +1064,31 @@ fn project_key_from_issue_key(issue_key: &str) -> Result<String, BalomaError> {
     Ok(project.to_uppercase())
 }
 
+/// 日付オプションを API のパラメータにする。空文字はクリア指定なので
+/// 書式検証をせずそのまま渡す(カスタム属性の `--field "環境="` と同じ扱い)。
+fn issue_date_params(
+    start_date: Option<&str>,
+    due_date: Option<&str>,
+) -> Result<Vec<Param>, BalomaError> {
+    let mut params = Vec::new();
+
+    for (label, name, value) in [
+        ("開始日", "startDate", start_date),
+        ("期限日", "dueDate", due_date),
+    ] {
+        let Some(value) = value else { continue };
+        if !value.is_empty() && !is_valid_date(value) {
+            return Err(BalomaError::invalid_request(
+                format!("{label}の書式が不正です: {value}"),
+                Some("yyyy-MM-dd 形式で指定してください(例: 2026-09-30)".to_string()),
+            ));
+        }
+        params.push(Param::new(name, value.to_string()));
+    }
+
+    Ok(params)
+}
+
 /// 送ったファイルを、課題に増えた添付と名前・サイズで1対1に対応付ける。
 ///
 /// 増えた件数を数えるだけだと、添付一覧を取ってから更新するまでの間に
@@ -1107,6 +1178,8 @@ fn is_valid_numeric(value: &str) -> bool {
 
 /// API は yyyy-MM-dd の桁数どおりを要求する。strptime は `2026-9-30` のような
 /// ゼロ埋めなしも通すため、長さで先に弾く。
+/// `strptime` は `2026-9-3` のような桁数の足りない表記も通すため、
+/// 長さで `yyyy-MM-dd` に固定する
 fn is_valid_date(value: &str) -> bool {
     value.len() == 10 && jiff::civil::Date::strptime("%Y-%m-%d", value).is_ok()
 }
@@ -2146,6 +2219,18 @@ mod tests {
         });
         server.mock(|when, then| {
             when.method(GET)
+                .path("/api/v2/resolutions")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 0, "name": "対応済み"},
+                {"id": 1, "name": "対応しない"},
+                {"id": 2, "name": "無効"},
+                {"id": 3, "name": "重複"},
+                {"id": 4, "name": "再現しない"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
                 .path("/api/v2/users/myself")
                 .query_param("apiKey", "test-key");
             then.status(200).json_body(json!({
@@ -2200,6 +2285,9 @@ mod tests {
                 description: None,
                 priority: None,
                 assignee: None,
+                parent: None,
+                start_date: None,
+                due_date: None,
                 fields: vec![],
             })
             .await
@@ -2235,6 +2323,9 @@ mod tests {
                 description: None,
                 priority: Some("高".to_string()),
                 assignee: Some("@me".to_string()),
+                parent: None,
+                start_date: None,
+                due_date: None,
                 fields: vec![],
             })
             .await
@@ -2274,6 +2365,9 @@ mod tests {
                 description: None,
                 priority: None,
                 assignee: None,
+                parent: None,
+                start_date: None,
+                due_date: None,
                 fields: vec![
                     CustomFieldAssignment {
                         name: "環境".to_string(),
@@ -2309,6 +2403,9 @@ mod tests {
                 description: None,
                 priority: None,
                 assignee: None,
+                parent: None,
+                start_date: None,
+                due_date: None,
                 fields: vec![CustomFieldAssignment {
                     name: "環境".to_string(),
                     values: vec!["本番".to_string(), "ステージング".to_string()],
@@ -2321,6 +2418,217 @@ mod tests {
             err.message
                 .contains("カスタム属性「環境」は複数の値を持てません")
         );
+    }
+
+    #[tokio::test]
+    async fn create_issue_sends_parent_and_dates() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-100")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(issue_json("PROJ-100", 100));
+        });
+
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("parentIssueId", "100")
+                .form_urlencoded_tuple("startDate", "2026-08-01")
+                .form_urlencoded_tuple("dueDate", "2026-09-30");
+            then.status(200)
+                .header("content-type", "application/json")
+                .json_body(created_issue_json());
+        });
+
+        service
+            .create_issue(IssueCreateInput {
+                project: Some("PROJ".to_string()),
+                issue_type: "タスク".to_string(),
+                summary: "新機能".to_string(),
+                description: None,
+                priority: None,
+                assignee: None,
+                parent: Some("PROJ-100".to_string()),
+                start_date: Some("2026-08-01".to_string()),
+                due_date: Some("2026-09-30".to_string()),
+                fields: vec![],
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_clears_parent_and_dates_with_empty_string() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("parentIssueId", "")
+                .form_urlencoded_tuple("startDate", "")
+                .form_urlencoded_tuple("dueDate", "");
+            then.status(200)
+                .header("content-type", "application/json")
+                .json_body(created_issue_json());
+        });
+
+        service
+            .create_issue(IssueCreateInput {
+                project: Some("PROJ".to_string()),
+                issue_type: "タスク".to_string(),
+                summary: "新機能".to_string(),
+                description: None,
+                priority: None,
+                assignee: None,
+                parent: Some(String::new()),
+                start_date: Some(String::new()),
+                due_date: Some(String::new()),
+                fields: vec![],
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_rejects_invalid_due_date() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let err = service
+            .create_issue(IssueCreateInput {
+                project: Some("PROJ".to_string()),
+                issue_type: "タスク".to_string(),
+                summary: "新機能".to_string(),
+                description: None,
+                priority: None,
+                assignee: None,
+                parent: None,
+                start_date: None,
+                due_date: Some("2026-9-30".to_string()),
+                fields: vec![],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("期限日の書式が不正です"));
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("yyyy-MM-dd 形式で指定してください(例: 2026-09-30)")
+        );
+    }
+
+    #[tokio::test]
+    async fn update_issue_resolves_resolution_and_sends_id_zero() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("resolutionId", "0");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        service
+            .update_issue(IssueUpdateInput {
+                issue_key: "PROJ-99".to_string(),
+                summary: None,
+                description: None,
+                issue_type: None,
+                status: None,
+                priority: None,
+                assignee: None,
+                resolution: Some("対応済み".to_string()),
+                parent: None,
+                start_date: None,
+                due_date: None,
+                fields: vec![],
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_resolution_not_found_lists_candidates() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let err = service
+            .update_issue(IssueUpdateInput {
+                issue_key: "PROJ-99".to_string(),
+                summary: None,
+                description: None,
+                issue_type: None,
+                status: None,
+                priority: None,
+                assignee: None,
+                resolution: Some("不明".to_string()),
+                parent: None,
+                start_date: None,
+                due_date: None,
+                fields: vec![],
+            })
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.message, "完了理由が見つかりません: 不明");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("完了理由: 対応済み, 対応しない, 無効, 重複, 再現しない")
+        );
+    }
+
+    #[tokio::test]
+    async fn update_issue_clears_resolution_with_empty_string() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("resolutionId", "");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        service
+            .update_issue(IssueUpdateInput {
+                issue_key: "PROJ-99".to_string(),
+                summary: None,
+                description: None,
+                issue_type: None,
+                status: None,
+                priority: None,
+                assignee: None,
+                resolution: Some(String::new()),
+                parent: None,
+                start_date: None,
+                due_date: None,
+                fields: vec![],
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
     }
 
     #[tokio::test]

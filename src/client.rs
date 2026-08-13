@@ -6,8 +6,8 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::error::BalomaError;
 use crate::models::{
-    Attachment, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project, Status,
-    UploadedAttachment, User,
+    Attachment, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project, Resolution,
+    Status, UploadedAttachment, User,
 };
 use crate::secrets::{ApiKey, mask_secrets};
 
@@ -142,6 +142,10 @@ impl BacklogClient {
 
     pub async fn get_priorities(&self) -> Result<Vec<Priority>, BalomaError> {
         self.get("priorities").await
+    }
+
+    pub async fn get_resolutions(&self) -> Result<Vec<Resolution>, BalomaError> {
+        self.get("resolutions").await
     }
 
     pub async fn get_issues(&self, params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
