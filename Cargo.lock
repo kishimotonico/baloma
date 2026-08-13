@@ -136,6 +136,7 @@ dependencies = [
 name = "baloma"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "clap",
  "content_disposition",
  "directories",
