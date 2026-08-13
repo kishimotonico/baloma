@@ -1,8 +1,8 @@
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct ApiKey(String);
 
@@ -11,7 +11,7 @@ impl ApiKey {
         Self(value.into())
     }
 
-    pub fn expose(&self) -> &str {
+    pub(crate) fn expose(&self) -> &str {
         &self.0
     }
 }
@@ -149,11 +149,8 @@ mod tests {
     }
 
     #[test]
-    fn api_key_serde_roundtrip() {
-        let key = ApiKey::new("test-key");
-        let json = serde_json::to_string(&key).unwrap();
-        assert_eq!(json, "\"test-key\"");
-        let decoded: ApiKey = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded, key);
+    fn api_key_deserializes_from_json() {
+        let decoded: ApiKey = serde_json::from_str("\"test-key\"").unwrap();
+        assert_eq!(decoded, ApiKey::new("test-key"));
     }
 }
