@@ -2,14 +2,14 @@
 
 baloma: Backlog Mini Agent — a compact CLI for AI agents to work with Backlog issues.
 
-[Backlog](https://backlog.com/ja/) の課題を読み書きする、コンパクトな非公式 CLI です。AI エージェントが開発フローの中で課題を扱えるようにすることを目的にしていて、人間がコマンドを打つのは初期セットアップと設定変更だけを想定しています。
+[Backlog](https://backlog.com/ja/) の課題を読み書きする、コンパクトな非公式 CLI です。Claude CodeやCodexなどのAIエージェントがBacklogの課題を簡単に扱えるようにすることを目的にしています。
 
 ## 特徴
 
-- APIやMCP経由では扱いづらい添付ファイルを含めて、課題の本文・コメントを1コマンドでまとめて取得できます
+- APIやMCPでは扱いづらい添付ファイルを含め、課題を1コマンドでまとめて取得できます
 - 状態・種別・担当者・カスタム属性は日本語の名前のまま(`--type バグ`, `--assignee @me`)指定できます
-- 課題に関する以外の機能はありません
-- Rust 製のシングルバイナリで、Windows を含むクロスプラットフォームで動きます
+- Rust 製のシングルバイナリで、Windows を含むクロスプラットフォームで動きます（未検証）
+- 課題の読み書き以外の機能はありません。必要な場合は`baloma api`でAPIを直接使うか、[nulab/bee](https://github.com/nulab/bee)を使うなどしてください。
 
 ## インストール
 
@@ -29,11 +29,9 @@ cargo install --path .
 baloma auth login
 ```
 
-コマンドの一覧と詳細は `baloma --help` と [CLI 設計](docs/cli-design.md) を参照してください。
-
 ## AI エージェントから使う
 
-AI エージェントに使ってもらうためのスキル([Agent Skills](https://agentskills.io/) 形式)を用意しています。導入すると、「課題」や「チケット」の話題が出たときにエージェントが baloma を適切に使うようになります。[skills CLI](https://github.com/vercel-labs/skills) では次のコマンドで導入できます。
+AI エージェントにbalomaを使ってもらうためのスキルを用意しています。導入すると、「課題」や「チケット」の話題が出たときにエージェントが baloma を使うようになります。[skills CLI](https://github.com/vercel-labs/skills) を使って次のコマンドで導入できます。
 
 ```bash
 npx skills add kishimotonico/baloma
