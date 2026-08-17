@@ -2,14 +2,14 @@
 
 baloma: Backlog Mini Agent — a compact CLI for AI agents to work with Backlog issues.
 
-[Backlog](https://backlog.com/ja/) の課題を読み書きする、コンパクトな非公式 CLI です。Claude CodeやCodexなどのAIエージェントがBacklogの課題を簡単に扱えるようにすることを目的にしています。
+[Backlog](https://backlog.com/ja/) の課題を読み書きする、コンパクトな非公式 CLI です。Claude Code や Codex などの AI エージェントが Backlog の課題を簡単に扱えるようにすることを目的にしています。
 
 ## 特徴
 
-- APIやMCPでは扱いづらい添付ファイルを含め、課題を1コマンドでまとめて取得できます
+- API や MCP では扱いづらい添付ファイルを含め、課題を1コマンドでまとめて取得できます
 - 状態・種別・担当者・カスタム属性は日本語の名前のまま(`--type バグ`, `--assignee @me`)指定できます
-- Rust 製のシングルバイナリで、Windows を含むクロスプラットフォームで動きます（未検証）
-- 課題の読み書き以外の機能はありません。必要な場合は`baloma api`でAPIを直接使うか、[nulab/bee](https://github.com/nulab/bee)を使うなどしてください。
+- Rust 製のシングルバイナリで、Windows を含むクロスプラットフォームで動くはずです(未検証)
+- 課題の読み書き以外の機能はありません(必要なら `baloma api` で API を直接使うか、[nulab/bee](https://github.com/nulab/bee) を使うなどしてください)
 
 ## インストール
 
@@ -23,7 +23,7 @@ cargo install --path .
 
 ## セットアップ
 
-対話形式でスペースURLとAPIキーを設定します。設定は `~/.config/baloma/config.toml` に保存されます。環境変数(`BALOMA_SPACE_URL` / `BALOMA_API_KEY`)でも設定できます。そのほかの設定項目は [config.md](docs/config.md) を参照してください。
+対話形式でスペース URL と API キーを設定します。設定は `~/.config/baloma/config.toml` に保存されます。環境変数(`BALOMA_SPACE_URL` / `BALOMA_API_KEY`)でも設定できます。そのほかの設定項目は [config.md](docs/config.md) を参照してください。
 
 ```bash
 baloma auth login
@@ -31,7 +31,7 @@ baloma auth login
 
 ## AI エージェントから使う
 
-AI エージェントにbalomaを使ってもらうためのスキルを用意しています。導入すると、「課題」や「チケット」の話題が出たときにエージェントが baloma を使うようになります。[skills CLI](https://github.com/vercel-labs/skills) を使って次のコマンドで導入できます。
+AI エージェントに baloma を使ってもらうためのスキルを用意しています。導入すると、「課題」や「チケット」の話題が出たときにエージェントが baloma を使うようになります。[skills CLI](https://github.com/vercel-labs/skills) を使って次のコマンドで導入できます。
 
 ```bash
 npx skills add kishimotonico/baloma
