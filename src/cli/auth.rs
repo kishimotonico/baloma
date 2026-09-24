@@ -138,8 +138,8 @@ fn prompt_space_url(existing: Option<&str>) -> Result<String, BalomaError> {
         None => "スペース URL: ".to_string(),
     };
 
-    print!("{prompt}");
-    io::stdout()
+    eprint!("{prompt}");
+    io::stderr()
         .flush()
         .map_err(|e| BalomaError::internal_error(e.to_string()))?;
     let mut input = String::new();
