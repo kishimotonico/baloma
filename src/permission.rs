@@ -273,31 +273,14 @@ impl PermissionLayers {
         }
     }
 
-    /// 効いているグローバル設定ファイルのパス。`auth status` の表示に使う(現段階では未参照)。
-    #[allow(dead_code)]
+    /// 効いているグローバル設定ファイルのパス。
     pub fn global_config_path(&self) -> Option<&Path> {
         self.global_path.as_deref()
     }
 
     /// 効いているローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
-    /// `auth status` の表示に使う(現段階では未参照)。
-    #[allow(dead_code)]
     pub fn local_config_path(&self) -> Option<&Path> {
         self.local_path.as_deref()
-    }
-
-    /// グローバル設定に `[permissions]` そのものがあるかどうか。
-    /// `auth status` の表示に使う(現段階では未参照)。
-    #[allow(dead_code)]
-    pub fn has_global_config(&self) -> bool {
-        self.global.is_some()
-    }
-
-    /// ローカル設定に `[permissions]` そのものがあるかどうか。
-    /// `auth status` の表示に使う(現段階では未参照)。
-    #[allow(dead_code)]
-    pub fn has_local_config(&self) -> bool {
-        self.local.is_some()
     }
 
     /// グローバル層でのプロジェクト `project_key` の権限。個別設定 → `default` →
@@ -363,8 +346,6 @@ impl PermissionLayers {
     }
 
     /// グローバル・ローカルのいずれかで個別設定が書かれているプロジェクトキーの一覧。
-    /// `auth status` の表示に使う(現段階では未参照)。
-    #[allow(dead_code)]
     pub fn configured_project_keys(&self) -> BTreeSet<String> {
         let mut keys = BTreeSet::new();
         if let Some(config) = &self.global {
@@ -645,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn accessors_expose_config_paths_and_presence() {
+    fn accessors_expose_config_paths_and_project_keys() {
         let global_path = PathBuf::from("/home/user/.config/baloma/config.toml");
         let local_path = PathBuf::from("/repo/.baloma.toml");
         let global = PermissionConfig::parse(&map(&[("MYAPP", &["issue:read"])])).unwrap();
@@ -659,8 +640,6 @@ mod tests {
 
         assert_eq!(layers.global_config_path(), Some(global_path.as_path()));
         assert_eq!(layers.local_config_path(), Some(local_path.as_path()));
-        assert!(layers.has_global_config());
-        assert!(layers.has_local_config());
         assert_eq!(
             layers.configured_project_keys(),
             BTreeSet::from(["MYAPP".to_string(), "INFRA".to_string()])
@@ -672,8 +651,6 @@ mod tests {
         let layers = PermissionLayers::default();
         assert_eq!(layers.global_config_path(), None);
         assert_eq!(layers.local_config_path(), None);
-        assert!(!layers.has_global_config());
-        assert!(!layers.has_local_config());
         assert!(layers.configured_project_keys().is_empty());
     }
 

@@ -396,16 +396,15 @@ impl Service {
         Ok(all)
     }
 
-    /// `issue view` の入口。権限を検査してから課題を取得する。
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
-    pub async fn view_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
+    pub async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
         self.permissions()
             .check_project(issue_key.project_key(), &[ISSUE_READ])?;
-        self.get_issue(issue_key).await
+        self.fetch_issue(issue_key).await
     }
 
-    /// 課題の取得(権限検査なし)。`--parent` の解決や export など、内部の読み取りに使う。
-    pub async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
+    /// 権限を検査せずに課題を取得する。`--parent` の解決など、書き込みに伴う内部の読み取りに使う。
+    async fn fetch_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
         self.client
             .get_issue(issue_key)
             .await
@@ -889,7 +888,7 @@ impl Service {
             Some(ClearableIssueKey::Key(key)) => key,
         };
 
-        let parent_issue = self.get_issue(parent_key).await?;
+        let parent_issue = self.fetch_issue(parent_key).await?;
         Ok(vec![Param::new(
             "parentIssueId",
             parent_issue.id.to_string(),
