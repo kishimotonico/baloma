@@ -216,7 +216,7 @@ impl Service {
     pub fn from_loaded(loaded: &LoadedConfig) -> Result<Self, BalomaError> {
         let resolved = loaded.resolve()?;
         let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?;
-        let resolver = Resolver::new(client.clone());
+        let resolver = Resolver::new(client.clone(), &resolved.space_url, &resolved.api_key);
 
         Ok(Self {
             client,
@@ -238,7 +238,7 @@ impl Service {
             done_statuses: done_statuses.unwrap_or_else(config::default_done_statuses),
         };
         let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?;
-        let resolver = Resolver::new(client.clone());
+        let resolver = Resolver::new(client.clone(), &resolved.space_url, &resolved.api_key);
 
         Ok(Self {
             client,
