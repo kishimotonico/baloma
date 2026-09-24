@@ -8,7 +8,7 @@
 //! ため、`PermissionLayers` の一部の公開 API は本体コードから未参照。
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -198,15 +198,10 @@ impl PermissionConfig {
     /// - 権限文字列は `リソース:操作` の形式で、未知の値は設定エラー
     /// - `api:*` は `default` にだけ書ける。個別設定に書くと設定エラー
     /// - 権限の重複は許容する(`HashSet` で吸収)。`[]` は全拒否として扱う
-    pub fn parse(raw: &HashMap<String, Vec<String>>) -> Result<Self, BalomaError> {
-        // HashMap のイテレーション順は不定なので、複数のキーが不正なときの
-        // エラーメッセージを再現可能にするためキー順に処理する
-        let mut entries: Vec<(&String, &Vec<String>)> = raw.iter().collect();
-        entries.sort_by(|a, b| a.0.cmp(b.0));
-
+    pub fn parse(raw: &BTreeMap<String, Vec<String>>) -> Result<Self, BalomaError> {
         let mut config = Self::default();
 
-        for (key, values) in entries {
+        for (key, values) in raw {
             let is_default = key == DEFAULT_KEY;
             if !is_default && !is_valid_project_key(key) {
                 return Err(BalomaError::config_invalid_with_hint(
@@ -418,7 +413,7 @@ mod tests {
         s.parse().unwrap()
     }
 
-    fn map(entries: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
+    fn map(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
         entries
             .iter()
             .map(|(k, v)| {

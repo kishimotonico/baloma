@@ -1,6 +1,6 @@
 #[cfg(test)]
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ pub struct Config {
     /// `[permissions]` の生のテーブル(キー→権限文字列の配列)。検証は行わず、
     /// そのまま保持して書き戻しに使う。検証済みの形は `LoadedConfig` が持つ。
     #[serde(default)]
-    pub permissions: Option<HashMap<String, Vec<String>>>,
+    pub permissions: Option<BTreeMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,7 +440,7 @@ struct LocalConfigFile {
     #[serde(default)]
     done_statuses: Option<Vec<String>>,
     #[serde(default)]
-    permissions: Option<HashMap<String, Vec<String>>>,
+    permissions: Option<BTreeMap<String, Vec<String>>>,
 }
 
 fn apply_local_config(loaded: &mut LoadedConfig, content: &str) -> Result<(), BalomaError> {
@@ -803,7 +803,7 @@ default = ["issue:read", "comment:read"]
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
 
-        let mut permissions = HashMap::new();
+        let mut permissions = BTreeMap::new();
         permissions.insert("default".to_string(), vec!["issue:read".to_string()]);
         permissions.insert("MYAPP".to_string(), vec!["issue:write".to_string()]);
         let config = Config {
@@ -829,13 +829,24 @@ default = ["issue:read", "comment:read"]
         assert_eq!(after_logout.default_project.as_deref(), Some("MYAPP"));
     }
 
-    /// `/tmp` 配下のみを使うと、環境によっては `/tmp` 自体やその祖先に予期しない
-    /// `.git` が置かれていて探索の境界がずれることがあるため、`/dev/shm`(tmpfs)を
-    /// 使って現実のファイルシステムの雑音から切り離す。
     fn isolated_tempdir() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .tempdir_in("/dev/shm")
-            .unwrap_or_else(|_| tempfile::tempdir().unwrap())
+        tempfile::tempdir().unwrap()
+    }
+
+    /// tempdir の祖先(自身を含む)に `.git` があるかどうか。開発者の環境によっては
+    /// `/tmp` の祖先に `.git` が置かれていることがあり、「git 管理外」を前提にした
+    /// テストはそのままでは成り立たない。該当する環境ではテストを早期 return でスキップする。
+    fn has_git_ancestor(path: &Path) -> bool {
+        let mut dir = path;
+        loop {
+            if dir.join(".git").exists() {
+                return true;
+            }
+            match dir.parent() {
+                Some(parent) => dir = parent,
+                None => return false,
+            }
+        }
     }
 
     #[test]
@@ -882,6 +893,10 @@ default = ["issue:read", "comment:read"]
     #[test]
     fn find_local_config_path_stops_at_home_when_no_git() {
         let directory = isolated_tempdir();
+        // tempdir の祖先に .git があると「git 管理外」の前提が崩れるためスキップする
+        if has_git_ancestor(directory.path()) {
+            return;
+        }
         let home = directory.path().join("home").join("user");
         let nested = home.join("work").join("repo");
         fs::create_dir_all(&nested).unwrap();
@@ -894,6 +909,10 @@ default = ["issue:read", "comment:read"]
     #[test]
     fn find_local_config_path_only_current_dir_without_git_or_home() {
         let directory = isolated_tempdir();
+        // tempdir の祖先に .git があると「git 管理外」の前提が崩れるためスキップする
+        if has_git_ancestor(directory.path()) {
+            return;
+        }
         let outside_home = directory.path().join("elsewhere");
         let nested = outside_home.join("work").join("repo");
         fs::create_dir_all(&nested).unwrap();
@@ -909,6 +928,10 @@ default = ["issue:read", "comment:read"]
     #[test]
     fn find_local_config_path_current_dir_only_finds_file_there() {
         let directory = isolated_tempdir();
+        // tempdir の祖先に .git があると「git 管理外」の前提が崩れるためスキップする
+        if has_git_ancestor(directory.path()) {
+            return;
+        }
         let outside_home = directory.path().join("elsewhere");
         fs::create_dir_all(&outside_home).unwrap();
         let other_home = directory.path().join("home").join("someone-else");
