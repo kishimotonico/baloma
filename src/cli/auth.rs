@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashSet};
+
 use clap::{Args, Subcommand};
 
 use super::CLI_HELP_TEMPLATE;
@@ -7,6 +9,7 @@ use crate::config::{self, Config, ConfigSource, LoadedConfig};
 use crate::error::BalomaError;
 use crate::models::User;
 use crate::output::{Output, OutputFormat};
+use crate::permission::{Action, Permission, PermissionLayers, Resource};
 use crate::secrets::ApiKey;
 use crate::service::Service;
 
@@ -122,10 +125,17 @@ async fn status(output: &Output) -> Result<(), BalomaError> {
     let loaded = config::load()?;
     let service = Service::from_loaded(&loaded)?;
     let user = service.current_user().await?;
+    let permissions = permission_status(service.permissions());
 
     match output.format() {
-        OutputFormat::Text => output.write_text_lines(&status_text_lines(&loaded, &user))?,
-        OutputFormat::Json => output.write_json_data(&status_json(&loaded, &user))?,
+        OutputFormat::Text => {
+            let mut lines = status_text_lines(&loaded, &user);
+            lines.extend(permission_status_text_lines(&permissions));
+            output.write_text_lines(&lines)?;
+        }
+        OutputFormat::Json => {
+            output.write_json_data(&status_json(&loaded, &user, permissions))?;
+        }
     }
 
     Ok(())
@@ -199,12 +209,13 @@ fn status_text_lines(loaded: &LoadedConfig, user: &User) -> Vec<String> {
     lines
 }
 
-fn status_json(loaded: &LoadedConfig, user: &User) -> StatusResult {
+fn status_json(loaded: &LoadedConfig, user: &User, permissions: PermissionStatus) -> StatusResult {
     StatusResult {
         space_url: loaded.config.space_url.clone().unwrap_or_default(),
         api_key_source: loaded.api_key_source.map(source_label),
         user: user.into(),
         default_project: loaded.config.default_project.clone(),
+        permissions: permissions.into(),
     }
 }
 
@@ -213,6 +224,92 @@ fn source_label(source: ConfigSource) -> &'static str {
         ConfigSource::Env => "env",
         ConfigSource::File => "file",
     }
+}
+
+/// 権限の並び順は固定(issue → comment → attachment → api、read → write)。
+const PERMISSION_ORDER: [Permission; 8] = [
+    Permission::new(Resource::Issue, Action::Read),
+    Permission::new(Resource::Issue, Action::Write),
+    Permission::new(Resource::Comment, Action::Read),
+    Permission::new(Resource::Comment, Action::Write),
+    Permission::new(Resource::Attachment, Action::Read),
+    Permission::new(Resource::Attachment, Action::Write),
+    Permission::new(Resource::Api, Action::Read),
+    Permission::new(Resource::Api, Action::Write),
+];
+
+fn ordered_permission_strings(permissions: &HashSet<Permission>) -> Vec<String> {
+    PERMISSION_ORDER
+        .iter()
+        .filter(|permission| permissions.contains(permission))
+        .map(Permission::to_string)
+        .collect()
+}
+
+/// `auth status` で表示する権限まわりの情報。テキスト・JSON 両方の出力元になる。
+struct PermissionStatus {
+    global_config_path: Option<String>,
+    local_config_path: Option<String>,
+    default: Vec<String>,
+    api: Vec<String>,
+    projects: BTreeMap<String, Vec<String>>,
+}
+
+fn permission_status(layers: &PermissionLayers) -> PermissionStatus {
+    let projects = layers
+        .configured_project_keys()
+        .into_iter()
+        .map(|key| {
+            let permissions =
+                ordered_permission_strings(&layers.effective_project_permissions(&key));
+            (key, permissions)
+        })
+        .collect();
+
+    PermissionStatus {
+        global_config_path: layers.global_config_path().map(|p| p.display().to_string()),
+        local_config_path: layers.local_config_path().map(|p| p.display().to_string()),
+        default: ordered_permission_strings(&layers.effective_default_permissions()),
+        api: ordered_permission_strings(&layers.effective_api_permissions()),
+        projects,
+    }
+}
+
+fn format_permission_list(permissions: &[String]) -> String {
+    if permissions.is_empty() {
+        "なし".to_string()
+    } else {
+        permissions.join(", ")
+    }
+}
+
+fn permission_status_text_lines(status: &PermissionStatus) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "グローバル設定: {}",
+            status
+                .global_config_path
+                .as_deref()
+                .unwrap_or("解決できません")
+        ),
+        format!(
+            "ローカル設定: {}",
+            status.local_config_path.as_deref().unwrap_or("なし")
+        ),
+        format!("既定権限: {}", format_permission_list(&status.default)),
+        format!("API権限: {}", format_permission_list(&status.api)),
+    ];
+
+    if status.projects.is_empty() {
+        lines.push("プロジェクト別権限: なし".to_string());
+    } else {
+        lines.push("プロジェクト別権限:".to_string());
+        for (key, permissions) in &status.projects {
+            lines.push(format!("  {key}: {}", format_permission_list(permissions)));
+        }
+    }
+
+    lines
 }
 
 #[derive(Serialize)]
@@ -266,6 +363,29 @@ struct StatusResult {
     user: UserSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_project: Option<String>,
+    permissions: PermissionStatusJson,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionStatusJson {
+    global_config: Option<String>,
+    local_config: Option<String>,
+    default: Vec<String>,
+    api: Vec<String>,
+    projects: BTreeMap<String, Vec<String>>,
+}
+
+impl From<PermissionStatus> for PermissionStatusJson {
+    fn from(status: PermissionStatus) -> Self {
+        Self {
+            global_config: status.global_config_path,
+            local_config: status.local_config_path,
+            default: status.default,
+            api: status.api,
+            projects: status.projects,
+        }
+    }
 }
 
 #[cfg(test)]
