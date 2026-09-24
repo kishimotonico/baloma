@@ -11,6 +11,7 @@ use crate::client::{
 };
 use crate::config::{self, LoadedConfig, ResolvedConfig};
 use crate::error::{BalomaError, ErrorKind};
+pub use crate::issue_key::{ClearableIssueKey, IssueKey};
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
 use crate::resolver::{Resolver, custom_field_item_id};
 use crate::secrets::ApiKey;
@@ -26,7 +27,7 @@ const ISSUE_NOT_FOUND_HINT: &str =
 
 /// client の汎用エラー(「対象が見つかりません」)を、課題キーの分かる
 /// メッセージに差し替える。文脈を知っているのはこの層だけなので、ここで補う。
-fn with_issue_context(err: BalomaError, issue_key: &str) -> BalomaError {
+fn with_issue_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
     if err.kind == ErrorKind::NotFound {
         err.with_message_and_hint(
             format!("課題が見つかりません: {issue_key}"),
@@ -63,7 +64,7 @@ pub struct IssueListResult {
 
 #[derive(Debug, Clone)]
 pub struct CommentListInput {
-    pub issue_key: String,
+    pub issue_key: IssueKey,
     pub count: u32,
     pub all: bool,
 }
@@ -77,7 +78,7 @@ pub struct CommentListResult {
 
 #[derive(Debug, Clone)]
 pub struct AttachmentListInput {
-    pub issue_key: String,
+    pub issue_key: IssueKey,
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +89,7 @@ pub struct AttachmentListResult {
 
 #[derive(Debug, Clone)]
 pub struct AttachmentDownloadInput {
-    pub issue_key: String,
+    pub issue_key: IssueKey,
     pub all: bool,
     pub ids: Vec<u64>,
     pub names: Vec<String>,
@@ -117,7 +118,7 @@ pub struct IssueCreateInput {
     pub description: Option<String>,
     pub priority: Option<String>,
     pub assignee: Option<String>,
-    pub parent: Option<String>,
+    pub parent: Option<ClearableIssueKey>,
     pub start_date: Option<String>,
     pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
@@ -134,7 +135,7 @@ pub struct CustomFieldAssignment {
 
 #[derive(Debug, Clone)]
 pub struct IssueUpdateInput {
-    pub issue_key: String,
+    pub issue_key: IssueKey,
     pub summary: Option<String>,
     pub description: Option<String>,
     pub issue_type: Option<String>,
@@ -142,7 +143,7 @@ pub struct IssueUpdateInput {
     pub priority: Option<String>,
     pub assignee: Option<String>,
     pub resolution: Option<String>,
-    pub parent: Option<String>,
+    pub parent: Option<ClearableIssueKey>,
     pub start_date: Option<String>,
     pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
@@ -150,7 +151,7 @@ pub struct IssueUpdateInput {
 
 #[derive(Debug, Clone)]
 pub struct CommentAddInput {
-    pub issue_key: String,
+    pub issue_key: IssueKey,
     pub content: String,
     pub attachment_paths: Vec<PathBuf>,
 }
@@ -163,7 +164,7 @@ pub struct CommentAddResult {
 
 #[derive(Debug, Clone)]
 pub struct AttachAddInput {
-    pub issue_key: String,
+    pub issue_key: IssueKey,
     pub file_paths: Vec<PathBuf>,
 }
 
@@ -376,7 +377,7 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
-    pub async fn get_issue(&self, issue_key: &str) -> Result<Issue, BalomaError> {
+    pub async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
         self.client
             .get_issue(issue_key)
             .await
@@ -441,7 +442,10 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
-    pub async fn fetch_all_comments(&self, issue_key: &str) -> Result<Vec<Comment>, BalomaError> {
+    pub async fn fetch_all_comments(
+        &self,
+        issue_key: &IssueKey,
+    ) -> Result<Vec<Comment>, BalomaError> {
         let mut all: Vec<Comment> = Vec::new();
         let mut min_id: Option<u64> = None;
 
@@ -499,7 +503,7 @@ impl Service {
 
     pub(crate) async fn fetch_issue_attachments(
         &self,
-        issue_key: &str,
+        issue_key: &IssueKey,
     ) -> Result<Vec<Attachment>, BalomaError> {
         self.client
             .get_issue_attachments(issue_key)
@@ -509,7 +513,7 @@ impl Service {
 
     pub(crate) async fn download_issue_attachments(
         &self,
-        issue_key: &str,
+        issue_key: &IssueKey,
         output_dir: &Path,
         attachments: &[Attachment],
         naming: AttachmentNaming,
@@ -528,7 +532,7 @@ impl Service {
         let claimed = Arc::new(Mutex::new(HashSet::<String>::new()));
         let output_dir = output_dir.to_path_buf();
         let client = self.client.clone();
-        let issue_key = issue_key.to_string();
+        let issue_key = issue_key.clone();
 
         try_join_all(attachments.iter().cloned().map(|attachment| {
             let issue_key = issue_key.clone();
@@ -616,7 +620,7 @@ impl Service {
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
 
-        params.extend(self.parent_issue_params(input.parent.as_deref()).await?);
+        params.extend(self.parent_issue_params(input.parent.as_ref()).await?);
         params.extend(issue_date_params(
             input.start_date.as_deref(),
             input.due_date.as_deref(),
@@ -637,7 +641,7 @@ impl Service {
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub async fn update_issue(&self, input: IssueUpdateInput) -> Result<Issue, BalomaError> {
         let issue_key = input.issue_key.clone();
-        let project_key = project_key_from_issue_key(&issue_key)?;
+        let project_key = issue_key.project_key().to_string();
 
         let mut params = Vec::new();
 
@@ -687,7 +691,7 @@ impl Service {
             }
         }
 
-        params.extend(self.parent_issue_params(input.parent.as_deref()).await?);
+        params.extend(self.parent_issue_params(input.parent.as_ref()).await?);
         params.extend(issue_date_params(
             input.start_date.as_deref(),
             input.due_date.as_deref(),
@@ -743,7 +747,10 @@ impl Service {
             attachments = uploaded.len(),
             "comment added"
         );
-        Ok(CommentAddResult { comment, issue_key })
+        Ok(CommentAddResult {
+            comment,
+            issue_key: issue_key.to_string(),
+        })
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
@@ -816,15 +823,18 @@ impl Service {
     }
 
     /// 親課題の課題キーを ID に解決する。循環や自己指定の事前検証はせず、
-    /// API のエラーに任せる。空文字はクリア指定なので解決しにいかない。
-    async fn parent_issue_params(&self, parent: Option<&str>) -> Result<Vec<Param>, BalomaError> {
-        let Some(parent_key) = parent else {
-            return Ok(Vec::new());
+    /// API のエラーに任せる。クリア指定なら解決しにいかない。
+    async fn parent_issue_params(
+        &self,
+        parent: Option<&ClearableIssueKey>,
+    ) -> Result<Vec<Param>, BalomaError> {
+        let parent_key = match parent {
+            None => return Ok(Vec::new()),
+            Some(ClearableIssueKey::Clear) => {
+                return Ok(vec![Param::new("parentIssueId", String::new())]);
+            }
+            Some(ClearableIssueKey::Key(key)) => key,
         };
-
-        if parent_key.is_empty() {
-            return Ok(vec![Param::new("parentIssueId", String::new())]);
-        }
 
         let parent_issue = self.get_issue(parent_key).await?;
         Ok(vec![Param::new(
@@ -925,7 +935,7 @@ pub(crate) fn select_attachments(
 
 async fn download_attachment(
     client: &BacklogClient,
-    issue_key: &str,
+    issue_key: &IssueKey,
     output_dir: &Path,
     attachment: Attachment,
     naming: AttachmentNaming,
@@ -1046,22 +1056,6 @@ fn validate_api_path(path: &str) -> Result<(), BalomaError> {
         ));
     }
     Ok(())
-}
-
-fn project_key_from_issue_key(issue_key: &str) -> Result<String, BalomaError> {
-    let (project, number) = issue_key.rsplit_once('-').ok_or_else(|| {
-        BalomaError::invalid_request(
-            format!("課題キーの書式が不正です: {issue_key}"),
-            Some("PROJ-123 のような形式で指定してください".to_string()),
-        )
-    })?;
-    if number.parse::<u64>().is_err() {
-        return Err(BalomaError::invalid_request(
-            format!("課題キーの書式が不正です: {issue_key}"),
-            Some("PROJ-123 のような形式で指定してください".to_string()),
-        ));
-    }
-    Ok(project.to_uppercase())
 }
 
 /// 日付オプションを API のパラメータにする。空文字はクリア指定なので
@@ -1228,6 +1222,11 @@ mod tests {
     use crate::models::Attachment;
 
     static ENV_MUTEX: Mutex<()> = Mutex::const_new(());
+
+    /// テスト用の課題キー(必ず妥当な形式なので unwrap してよい)。
+    fn ik(s: &str) -> IssueKey {
+        s.parse().unwrap()
+    }
 
     fn service_for(server: &MockServer) -> Service {
         Service::with_credentials(
@@ -1399,7 +1398,7 @@ mod tests {
             then.status(200).json_body(json!(comment_batch(&page3_ids)));
         });
 
-        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        let comments = service.fetch_all_comments(&ik("PROJ-123")).await.unwrap();
         let ids: Vec<u64> = comments.iter().map(|c| c.id).collect();
         assert_eq!(ids, (1..=205).collect::<Vec<u64>>());
 
@@ -1452,7 +1451,7 @@ mod tests {
             then.status(200).json_body(json!(comment_batch(&page3_ids)));
         });
 
-        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        let comments = service.fetch_all_comments(&ik("PROJ-123")).await.unwrap();
         let ids: Vec<u64> = comments.iter().map(|c| c.id).collect();
         assert_eq!(ids, (1..=250).collect::<Vec<u64>>());
     }
@@ -1490,7 +1489,7 @@ mod tests {
             then.status(200).json_body(json!(comment_batch(&page2_ids)));
         });
 
-        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        let comments = service.fetch_all_comments(&ik("PROJ-123")).await.unwrap();
         assert_eq!(comments.len(), 130);
 
         page1_mock.assert();
@@ -1512,7 +1511,7 @@ mod tests {
             then.status(200).json_body(json!([]));
         });
 
-        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        let comments = service.fetch_all_comments(&ik("PROJ-123")).await.unwrap();
         assert!(comments.is_empty());
         empty_mock.assert();
     }
@@ -1549,7 +1548,7 @@ mod tests {
             then.status(200).json_body(json!(comment_batch(&page_ids)));
         });
 
-        let comments = service.fetch_all_comments("PROJ-123").await.unwrap();
+        let comments = service.fetch_all_comments(&ik("PROJ-123")).await.unwrap();
         let ids: Vec<u64> = comments.iter().map(|c| c.id).collect();
         assert_eq!(ids, page_ids);
 
@@ -1888,7 +1887,7 @@ mod tests {
 
         let result = service
             .list_comments(CommentListInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 count: 20,
                 all: false,
             })
@@ -1920,7 +1919,7 @@ mod tests {
 
         let result = service
             .list_comments(CommentListInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 count: 20,
                 all: false,
             })
@@ -1960,7 +1959,7 @@ mod tests {
 
         let result = service
             .list_comments(CommentListInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 count: 100,
                 all: false,
             })
@@ -2001,7 +2000,7 @@ mod tests {
 
         let result = service
             .list_comments(CommentListInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 count: 100,
                 all: false,
             })
@@ -2019,7 +2018,7 @@ mod tests {
     fn select_attachments_all_returns_every_attachment() {
         let all = sample_attachments();
         let input = AttachmentDownloadInput {
-            issue_key: "PROJ-123".to_string(),
+            issue_key: ik("PROJ-123"),
             all: true,
             ids: vec![],
             names: vec![],
@@ -2034,7 +2033,7 @@ mod tests {
     fn select_attachments_by_id() {
         let all = sample_attachments();
         let input = AttachmentDownloadInput {
-            issue_key: "PROJ-123".to_string(),
+            issue_key: ik("PROJ-123"),
             all: false,
             ids: vec![200],
             names: vec![],
@@ -2050,7 +2049,7 @@ mod tests {
     fn select_attachments_by_id_deduplicates() {
         let all = sample_attachments();
         let input = AttachmentDownloadInput {
-            issue_key: "PROJ-123".to_string(),
+            issue_key: ik("PROJ-123"),
             all: false,
             ids: vec![100, 100],
             names: vec![],
@@ -2066,7 +2065,7 @@ mod tests {
     fn select_attachments_by_name() {
         let all = sample_attachments();
         let input = AttachmentDownloadInput {
-            issue_key: "PROJ-123".to_string(),
+            issue_key: ik("PROJ-123"),
             all: false,
             ids: vec![],
             names: vec!["spec.pdf".to_string()],
@@ -2082,7 +2081,7 @@ mod tests {
     fn select_attachments_id_and_name_merged_without_duplicate() {
         let all = sample_attachments();
         let input = AttachmentDownloadInput {
-            issue_key: "PROJ-123".to_string(),
+            issue_key: ik("PROJ-123"),
             all: false,
             ids: vec![100],
             names: vec!["spec.pdf".to_string()],
@@ -2099,7 +2098,7 @@ mod tests {
     fn select_attachments_by_id_not_found() {
         let all = sample_attachments();
         let input = AttachmentDownloadInput {
-            issue_key: "PROJ-123".to_string(),
+            issue_key: ik("PROJ-123"),
             all: false,
             ids: vec![999],
             names: vec![],
@@ -2114,7 +2113,7 @@ mod tests {
     fn select_attachments_by_name_not_found() {
         let all = sample_attachments();
         let input = AttachmentDownloadInput {
-            issue_key: "PROJ-123".to_string(),
+            issue_key: ik("PROJ-123"),
             all: false,
             ids: vec![],
             names: vec!["missing.txt".to_string()],
@@ -2129,7 +2128,7 @@ mod tests {
     fn select_attachments_by_name_ambiguous() {
         let all = sample_attachments();
         let input = AttachmentDownloadInput {
-            issue_key: "PROJ-123".to_string(),
+            issue_key: ik("PROJ-123"),
             all: false,
             ids: vec![],
             names: vec!["design.png".to_string()],
@@ -2451,7 +2450,7 @@ mod tests {
                 description: None,
                 priority: None,
                 assignee: None,
-                parent: Some("PROJ-100".to_string()),
+                parent: Some(ClearableIssueKey::Key(ik("PROJ-100"))),
                 start_date: Some("2026-08-01".to_string()),
                 due_date: Some("2026-09-30".to_string()),
                 fields: vec![],
@@ -2488,7 +2487,7 @@ mod tests {
                 description: None,
                 priority: None,
                 assignee: None,
-                parent: Some(String::new()),
+                parent: Some(ClearableIssueKey::Clear),
                 start_date: Some(String::new()),
                 due_date: Some(String::new()),
                 fields: vec![],
@@ -2544,7 +2543,7 @@ mod tests {
 
         service
             .update_issue(IssueUpdateInput {
-                issue_key: "PROJ-99".to_string(),
+                issue_key: ik("PROJ-99"),
                 summary: None,
                 description: None,
                 issue_type: None,
@@ -2571,7 +2570,7 @@ mod tests {
 
         let err = service
             .update_issue(IssueUpdateInput {
-                issue_key: "PROJ-99".to_string(),
+                issue_key: ik("PROJ-99"),
                 summary: None,
                 description: None,
                 issue_type: None,
@@ -2610,7 +2609,7 @@ mod tests {
 
         service
             .update_issue(IssueUpdateInput {
-                issue_key: "PROJ-99".to_string(),
+                issue_key: ik("PROJ-99"),
                 summary: None,
                 description: None,
                 issue_type: None,
@@ -2663,7 +2662,7 @@ mod tests {
 
         let err = service
             .add_comment(CommentAddInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 content: "添付します".to_string(),
                 attachment_paths: vec![file_path],
             })
@@ -2706,7 +2705,7 @@ mod tests {
 
         let err = service
             .add_attachments(AttachAddInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 file_paths: vec![file_path],
             })
             .await
@@ -2756,7 +2755,7 @@ mod tests {
 
         let result = service
             .add_attachments(AttachAddInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 file_paths: vec![file_path],
             })
             .await
@@ -2805,7 +2804,7 @@ mod tests {
 
         let err = service
             .add_attachments(AttachAddInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 file_paths: vec![file_path],
             })
             .await
@@ -2824,7 +2823,7 @@ mod tests {
 
         let err = service
             .add_attachments(AttachAddInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 file_paths: vec![file_path],
             })
             .await
@@ -2843,7 +2842,7 @@ mod tests {
 
         let err = service
             .add_attachments(AttachAddInput {
-                issue_key: "PROJ-123".to_string(),
+                issue_key: ik("PROJ-123"),
                 file_paths: vec![file_path],
             })
             .await
