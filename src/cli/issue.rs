@@ -10,9 +10,9 @@ use crate::output::{
     Output, OutputFormat, attach_added_json, attachment_download_json, export_json,
 };
 use crate::service::{
-    AttachAddInput, AttachmentDownloadInput, AttachmentListInput, CommentAddInput,
-    CommentListInput, CustomFieldAssignment, IssueCreateInput, IssueListInput, IssueUpdateInput,
-    Service, default_count,
+    AttachAddInput, AttachmentDownloadInput, AttachmentListInput, ClearableIssueKey,
+    CommentAddInput, CommentListInput, CustomFieldAssignment, IssueCreateInput, IssueKey,
+    IssueListInput, IssueUpdateInput, Service, default_count,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -102,7 +102,7 @@ pub struct ListArgs {
 pub struct ViewArgs {
     /// 課題キー(例: PROJ-123)
     #[arg(help_heading = "引数")]
-    pub issue_key: String,
+    pub issue_key: IssueKey,
 }
 
 #[derive(Args)]
@@ -142,7 +142,7 @@ pub struct CreateArgs {
 
     /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
     #[arg(long)]
-    pub parent: Option<String>,
+    pub parent: Option<ClearableIssueKey>,
 
     /// 開始日(`yyyy-MM-dd`)。空文字でクリア
     #[arg(long = "start-date")]
@@ -166,7 +166,7 @@ pub struct CreateArgs {
 pub struct UpdateArgs {
     /// 課題キー(例: PROJ-123)
     #[arg(help_heading = "引数")]
-    pub issue_key: String,
+    pub issue_key: IssueKey,
 
     /// 件名
     #[arg(long)]
@@ -202,7 +202,7 @@ pub struct UpdateArgs {
 
     /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
     #[arg(long)]
-    pub parent: Option<String>,
+    pub parent: Option<ClearableIssueKey>,
 
     /// 開始日(`yyyy-MM-dd`)。空文字でクリア
     #[arg(long = "start-date")]
@@ -263,7 +263,7 @@ pub enum CommentCommand {
 pub struct CommentAddArgs {
     /// 課題キー(例: PROJ-123)
     #[arg(help_heading = "引数")]
-    pub issue_key: String,
+    pub issue_key: IssueKey,
 
     /// 本文
     #[arg(long, conflicts_with = "body_file")]
@@ -284,7 +284,7 @@ pub struct CommentAddArgs {
 pub struct CommentListArgs {
     /// 課題キー(例: PROJ-123)
     #[arg(help_heading = "引数")]
-    pub issue_key: String,
+    pub issue_key: IssueKey,
 
     /// 取得件数(1〜100、既定 20)
     #[arg(long, default_value_t = default_count(), value_parser = clap::value_parser!(u32).range(1..=100))]
@@ -322,7 +322,7 @@ pub enum AttachCommand {
 pub struct AttachAddArgs {
     /// 課題キー(例: PROJ-123)
     #[arg(help_heading = "引数")]
-    pub issue_key: String,
+    pub issue_key: IssueKey,
 
     /// 添付するファイル(1つ以上)
     #[arg(required = true, help_heading = "引数")]
@@ -334,7 +334,7 @@ pub struct AttachAddArgs {
 pub struct AttachListArgs {
     /// 課題キー(例: PROJ-123)
     #[arg(help_heading = "引数")]
-    pub issue_key: String,
+    pub issue_key: IssueKey,
 }
 
 #[derive(Args)]
@@ -349,7 +349,7 @@ pub struct AttachListArgs {
 pub struct AttachDownloadArgs {
     /// 課題キー(例: PROJ-123)
     #[arg(help_heading = "引数")]
-    pub issue_key: String,
+    pub issue_key: IssueKey,
 
     /// すべての添付ファイルをダウンロードする(`--id` / `--name` と併用不可)
     #[arg(long, group = "selector", conflicts_with_all = ["ids", "names"])]
@@ -377,7 +377,7 @@ pub struct AttachDownloadArgs {
 pub struct ExportArgs {
     /// 課題キー(例: PROJ-123、複数指定可)
     #[arg(required = true, help_heading = "引数")]
-    pub issue_keys: Vec<String>,
+    pub issue_keys: Vec<IssueKey>,
 
     /// 出力先ディレクトリ(既定は ~/.cache/baloma/export/)
     #[arg(short = 'o')]
@@ -863,7 +863,7 @@ mod tests {
     fn update_without_changes_is_rejected_at_runtime() {
         // clap では検出できないため、ハンドラで no_changes_specified を返す
         let args = super::UpdateArgs {
-            issue_key: "PROJ-1".to_string(),
+            issue_key: "PROJ-1".parse().unwrap(),
             summary: None,
             body: None,
             body_file: None,

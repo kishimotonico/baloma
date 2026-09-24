@@ -7,6 +7,7 @@ pub(crate) mod client;
 pub(crate) mod config;
 pub(crate) mod error;
 pub(crate) mod export;
+pub(crate) mod issue_key;
 pub(crate) mod models;
 pub(crate) mod resolver;
 pub(crate) mod secrets;

@@ -1575,3 +1575,79 @@ fn issue_attach_add_text_and_json() {
     assert_eq!(parsed["data"][0]["name"], "screenshot.png");
     update_mock.assert_calls(2);
 }
+
+#[test]
+fn issue_view_rejects_invalid_issue_key_without_sending_request() {
+    // 課題キーは clap の value_parser で検証するため、`../...` のような不正な
+    // 入力は HTTP リクエストを送らずに失敗するべき(別エンドポイントへ到達しない)
+    let home = TestHome::new("issue_view_rejects_invalid_issue_key");
+    let server = MockServer::start();
+
+    let catch_all_mock = server.mock(|when, then| {
+        when.method(GET);
+        then.status(200).body("{}");
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "view", "../etc"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("課題キーの書式が不正です"));
+    catch_all_mock.assert_calls(0);
+}
+
+#[test]
+fn issue_update_rejects_invalid_parent_without_sending_request() {
+    let home = TestHome::new("issue_update_rejects_invalid_parent");
+    let server = MockServer::start();
+
+    let catch_all_mock = server.mock(|when, then| {
+        when.method(GET);
+        then.status(200).body("{}");
+    });
+    let catch_all_patch_mock = server.mock(|when, then| {
+        when.method(PATCH);
+        then.status(200).body("{}");
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "update", "PROJ-1", "--parent", "../etc"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("課題キーの書式が不正です"));
+    catch_all_mock.assert_calls(0);
+    catch_all_patch_mock.assert_calls(0);
+}
+
+#[test]
+fn issue_export_rejects_invalid_issue_key_without_sending_request() {
+    let home = TestHome::new("issue_export_rejects_invalid_issue_key");
+    let server = MockServer::start();
+
+    let catch_all_mock = server.mock(|when, then| {
+        when.method(GET);
+        then.status(200).body("{}");
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "export", "PROJ-1/comments"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("課題キーの書式が不正です"));
+    catch_all_mock.assert_calls(0);
+}

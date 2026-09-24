@@ -10,12 +10,13 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 
 use crate::error::BalomaError;
+use crate::issue_key::IssueKey;
 use crate::models::{ChangeLogEntry, Comment, Issue, issue_url};
 use crate::service::{AttachmentNaming, Service};
 
 #[derive(Debug, Clone)]
 pub struct ExportInput {
-    pub issue_keys: Vec<String>,
+    pub issue_keys: Vec<IssueKey>,
     pub output_dir: PathBuf,
     pub no_attachments: bool,
     pub full: bool,
@@ -90,7 +91,8 @@ pub async fn export_issues(
         Ok(results) => results,
         Err(err) => {
             if keys.len() > 1 {
-                return Err(BalomaError::export_fetch_failed(&keys, err));
+                let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
+                return Err(BalomaError::export_fetch_failed(&key_strings, err));
             }
             return Err(err);
         }
@@ -202,18 +204,19 @@ fn replace_error(message: String, replaced_keys: &[String], all_keys: &[String])
     BalomaError::export_replace_failed(message, replaced_keys, &pending_keys)
 }
 
-/// 大文字小文字を無視して課題キーの重複を取り除く(順序は維持)。
-fn dedupe_keys(keys: &[String]) -> Vec<String> {
+/// 課題キーの重複を取り除く(順序は維持)。プロジェクトキーは `IssueKey` が
+/// 大文字に正規化済みなので、大文字小文字は意識しなくてよい。
+fn dedupe_keys(keys: &[IssueKey]) -> Vec<IssueKey> {
     let mut seen = HashSet::new();
     keys.iter()
-        .filter(|key| seen.insert(key.to_uppercase()))
+        .filter(|key| seen.insert((*key).clone()))
         .cloned()
         .collect()
 }
 
 async fn export_one_issue(
     service: &Service,
-    issue_key: &str,
+    issue_key: &IssueKey,
     temp_root: &Path,
     space_url: &str,
     no_attachments: bool,
@@ -558,12 +561,12 @@ mod tests {
 
     #[test]
     fn dedupe_keys_ignores_case_and_keeps_order() {
-        let keys = vec![
-            "PROJ-1".to_string(),
-            "proj-1".to_string(),
-            "PROJ-2".to_string(),
-        ];
-        assert_eq!(dedupe_keys(&keys), vec!["PROJ-1", "PROJ-2"]);
+        let keys: Vec<IssueKey> = vec!["PROJ-1", "proj-1", "PROJ-2"]
+            .into_iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let deduped: Vec<String> = dedupe_keys(&keys).iter().map(ToString::to_string).collect();
+        assert_eq!(deduped, vec!["PROJ-1", "PROJ-2"]);
     }
 
     #[test]
