@@ -524,7 +524,7 @@ async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
 
 async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
     let service = Service::from_config()?;
-    let issue = service.get_issue(&args.issue_key).await?;
+    let issue = service.view_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
     match output.format() {

@@ -3,10 +3,6 @@
 //! `Permission` は `issue:read` のような `リソース:操作` 形式の1つの許可、
 //! `PermissionConfig` は1つの設定ファイル内の `[permissions]`(既定権限 + 個別設定)、
 //! `PermissionLayers` はグローバル層とローカル層から実効権限を求めて検査する型。
-//!
-//! この段階(モデルと設定読み込み)では各コマンドの入口からの検査呼び出しをまだ配線しない
-//! ため、`PermissionLayers` の一部の公開 API は本体コードから未参照。
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -277,22 +273,29 @@ impl PermissionLayers {
         }
     }
 
-    /// 効いているグローバル設定ファイルのパス。
+    /// 効いているグローバル設定ファイルのパス。`auth status` の表示に使う(現段階では未参照)。
+    #[allow(dead_code)]
     pub fn global_config_path(&self) -> Option<&Path> {
         self.global_path.as_deref()
     }
 
     /// 効いているローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
+    /// `auth status` の表示に使う(現段階では未参照)。
+    #[allow(dead_code)]
     pub fn local_config_path(&self) -> Option<&Path> {
         self.local_path.as_deref()
     }
 
     /// グローバル設定に `[permissions]` そのものがあるかどうか。
+    /// `auth status` の表示に使う(現段階では未参照)。
+    #[allow(dead_code)]
     pub fn has_global_config(&self) -> bool {
         self.global.is_some()
     }
 
     /// ローカル設定に `[permissions]` そのものがあるかどうか。
+    /// `auth status` の表示に使う(現段階では未参照)。
+    #[allow(dead_code)]
     pub fn has_local_config(&self) -> bool {
         self.local.is_some()
     }
@@ -360,6 +363,8 @@ impl PermissionLayers {
     }
 
     /// グローバル・ローカルのいずれかで個別設定が書かれているプロジェクトキーの一覧。
+    /// `auth status` の表示に使う(現段階では未参照)。
+    #[allow(dead_code)]
     pub fn configured_project_keys(&self) -> BTreeSet<String> {
         let mut keys = BTreeSet::new();
         if let Some(config) = &self.global {

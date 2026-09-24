@@ -13,7 +13,7 @@ use crate::config::{self, LoadedConfig, ResolvedConfig};
 use crate::error::{BalomaError, ErrorKind};
 pub use crate::issue_key::{ClearableIssueKey, IssueKey};
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
-use crate::permission::PermissionLayers;
+use crate::permission::{Action, Permission, PermissionLayers, Resource};
 use crate::resolver::{Resolver, custom_field_item_id};
 use crate::secrets::ApiKey;
 
@@ -25,6 +25,17 @@ const DEFAULT_PRIORITY: &str = "中";
 
 const ISSUE_NOT_FOUND_HINT: &str =
     "課題キーを確認するか、baloma issue list で一覧を確認してください";
+
+/// 各操作が要求する権限(docs/config.md「権限制御」の権限表に対応)。
+pub(crate) const ISSUE_READ: Permission = Permission::new(Resource::Issue, Action::Read);
+pub(crate) const ISSUE_WRITE: Permission = Permission::new(Resource::Issue, Action::Write);
+pub(crate) const COMMENT_READ: Permission = Permission::new(Resource::Comment, Action::Read);
+pub(crate) const COMMENT_WRITE: Permission = Permission::new(Resource::Comment, Action::Write);
+pub(crate) const ATTACHMENT_READ: Permission = Permission::new(Resource::Attachment, Action::Read);
+pub(crate) const ATTACHMENT_WRITE: Permission =
+    Permission::new(Resource::Attachment, Action::Write);
+const API_READ: Permission = Permission::new(Resource::Api, Action::Read);
+const API_WRITE: Permission = Permission::new(Resource::Api, Action::Write);
 
 /// client の汎用エラー(「対象が見つかりません」)を、課題キーの分かる
 /// メッセージに差し替える。文脈を知っているのはこの層だけなので、ここで補う。
@@ -258,8 +269,7 @@ impl Service {
         &self.resolved.space_url
     }
 
-    /// 実効権限の検査に使う。第2段階で各操作の入口から呼ぶ(この段階では未参照)。
-    #[allow(dead_code)]
+    /// 実効権限の検査に使う。
     pub fn permissions(&self) -> &PermissionLayers {
         &self.resolved.permissions
     }
@@ -279,6 +289,8 @@ impl Service {
     #[tracing::instrument(skip_all)]
     pub async fn list_issues(&self, input: IssueListInput) -> Result<IssueListResult, BalomaError> {
         let project_key = self.resolve_project_key(input.project)?;
+        self.permissions()
+            .check_project(&project_key, &[ISSUE_READ])?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
         let mut params: Vec<Param> = vec![Param::new("projectId[]", project_id.to_string())];
@@ -384,7 +396,15 @@ impl Service {
         Ok(all)
     }
 
+    /// `issue view` の入口。権限を検査してから課題を取得する。
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
+    pub async fn view_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
+        self.permissions()
+            .check_project(issue_key.project_key(), &[ISSUE_READ])?;
+        self.get_issue(issue_key).await
+    }
+
+    /// 課題の取得(権限検査なし)。`--parent` の解決や export など、内部の読み取りに使う。
     pub async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
         self.client
             .get_issue(issue_key)
@@ -398,6 +418,8 @@ impl Service {
         input: CommentListInput,
     ) -> Result<CommentListResult, BalomaError> {
         let issue_key = input.issue_key.clone();
+        self.permissions()
+            .check_project(issue_key.project_key(), &[COMMENT_READ])?;
         let count = clamp_count(input.count);
 
         if input.all {
@@ -504,6 +526,8 @@ impl Service {
         &self,
         input: AttachmentListInput,
     ) -> Result<AttachmentListResult, BalomaError> {
+        self.permissions()
+            .check_project(input.issue_key.project_key(), &[ATTACHMENT_READ])?;
         let attachments = self.fetch_issue_attachments(&input.issue_key).await?;
         let count = attachments.len();
         Ok(AttachmentListResult { attachments, count })
@@ -568,6 +592,8 @@ impl Service {
         input: AttachmentDownloadInput,
     ) -> Result<AttachmentDownloadResult, BalomaError> {
         let issue_key = input.issue_key.clone();
+        self.permissions()
+            .check_project(issue_key.project_key(), &[ATTACHMENT_READ])?;
         let all_attachments = self.fetch_issue_attachments(&issue_key).await?;
 
         let selected = select_attachments(&all_attachments, &input)?;
@@ -599,6 +625,8 @@ impl Service {
     #[tracing::instrument(skip_all)]
     pub async fn create_issue(&self, input: IssueCreateInput) -> Result<Issue, BalomaError> {
         let project_key = self.resolve_project_key(input.project)?;
+        self.permissions()
+            .check_project(&project_key, &[ISSUE_WRITE])?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
         let issue_type_id = self
@@ -650,6 +678,8 @@ impl Service {
     pub async fn update_issue(&self, input: IssueUpdateInput) -> Result<Issue, BalomaError> {
         let issue_key = input.issue_key.clone();
         let project_key = issue_key.project_key().to_string();
+        self.permissions()
+            .check_project(&project_key, &[ISSUE_WRITE])?;
 
         let mut params = Vec::new();
 
@@ -727,6 +757,12 @@ impl Service {
         input: CommentAddInput,
     ) -> Result<CommentAddResult, BalomaError> {
         let issue_key = input.issue_key.clone();
+        let mut required = vec![COMMENT_WRITE];
+        if !input.attachment_paths.is_empty() {
+            required.push(ATTACHMENT_WRITE);
+        }
+        self.permissions()
+            .check_project(issue_key.project_key(), &required)?;
         validate_attachment_files(&input.attachment_paths).await?;
 
         let uploaded = self.upload_files(&input.attachment_paths).await?;
@@ -767,6 +803,8 @@ impl Service {
         input: AttachAddInput,
     ) -> Result<AttachAddResult, BalomaError> {
         let issue_key = input.issue_key.clone();
+        self.permissions()
+            .check_project(issue_key.project_key(), &[ATTACHMENT_WRITE])?;
         validate_attachment_files(&input.file_paths).await?;
 
         let existing = self.fetch_issue_attachments(&issue_key).await?;
@@ -799,6 +837,13 @@ impl Service {
 
     #[tracing::instrument(skip_all)]
     pub async fn api_request(&self, input: ApiRequestInput) -> Result<ApiResponse, BalomaError> {
+        let required = if input.method.eq_ignore_ascii_case("GET") {
+            API_READ
+        } else {
+            API_WRITE
+        };
+        self.permissions().check_api(required)?;
+
         let path = input.path.trim().to_string();
         validate_api_path(&path)?;
         let params: Vec<Param> = input
