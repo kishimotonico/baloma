@@ -52,6 +52,8 @@ export BALOMA_SPACE_URL="https://example.backlog.com"
 export BALOMA_API_KEY="xxxx"
 ```
 
+`auth status` は認証情報に加えて、効いている設定ファイルと実効権限(既定・api・プロジェクト別)も表示します(詳細は [config.md](config.md) の「権限制御」を参照)。
+
 ## 課題を読む
 
 ```bash
