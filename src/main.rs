@@ -50,15 +50,18 @@ fn handle_parse_error(err: clap::Error) -> std::process::ExitCode {
         err.exit();
     }
 
+    // 非 UTF-8 の引数でも panic しないよう args_os を使う(サブコマンド名や `--json` は ASCII なので読めない引数は無視してよい)
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let args = || raw_args.iter().filter_map(|arg| arg.to_str());
+
     logging::init(false);
-    let baloma_err = cli::usage_error_from_clap(&err);
+    let baloma_err = cli::usage_error_from_clap(&err, args());
     {
         let _span = logging::invocation_span("unknown").entered();
         logging::log_error(&baloma_err);
     }
 
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    if !cli::json_flag_requested(raw_args.iter().map(String::as_str)) {
+    if !cli::json_flag_requested(args()) {
         err.exit();
     }
 

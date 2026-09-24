@@ -97,11 +97,14 @@ pub async fn run(cli: Cli) -> Result<i32, crate::error::BalomaError> {
 
 /// clap のパース失敗を `--json` のエラーエンベロープで返せるように変換する。
 /// message は clap のレンダリング結果から `error: ` 接頭辞と Usage / help 以降を除いた要点、
-/// hint は Usage 行から読み取れたサブコマンドがあればその `--help` を、なければ全体の `--help` を案内する。
-pub fn usage_error_from_clap(err: &clap::Error) -> crate::error::BalomaError {
+/// hint は argv から辿れたサブコマンドの `--help` を案内する。`args` はプログラム名を除いた argv。
+pub fn usage_error_from_clap<'a>(
+    err: &clap::Error,
+    args: impl IntoIterator<Item = &'a str>,
+) -> crate::error::BalomaError {
     let full_text = strip_ansi(&err.render().to_string());
     let message = clap_error_message(err, &full_text);
-    let hint = clap_error_hint(&full_text);
+    let hint = clap_error_hint(args);
     crate::error::BalomaError::usage_error(message, Some(hint))
 }
 
@@ -127,34 +130,35 @@ fn clap_error_message(err: &clap::Error, full_text: &str) -> String {
     body[..end].trim().to_string()
 }
 
-fn clap_error_hint(full_text: &str) -> String {
-    match extract_subcommand_path(full_text) {
-        Some(path) => format!("baloma {path} --help で使い方を確認してください"),
-        None => "baloma --help で使い方を確認してください".to_string(),
+fn clap_error_hint<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
+    let path = subcommand_path(args);
+    if path.is_empty() {
+        "baloma --help で使い方を確認してください".to_string()
+    } else {
+        format!(
+            "baloma {} --help で使い方を確認してください",
+            path.join(" ")
+        )
     }
 }
 
-/// レンダリングされたエラー文中の `Usage: baloma ...` / `使い方: baloma ...` 行から、
-/// オプションや値のプレースホルダーより前にあるサブコマンド名の並びを取り出す。
-fn extract_subcommand_path(text: &str) -> Option<String> {
-    let line = text
-        .lines()
-        .find(|l| l.starts_with("Usage: baloma") || l.starts_with("使い方: baloma"))?;
-    let rest = line
-        .strip_prefix("Usage: baloma")
-        .or_else(|| line.strip_prefix("使い方: baloma"))?
-        .trim_start();
+/// argv をコマンドツリーと照らし合わせ、指定されたサブコマンドの並びを取り出す。
+/// パースに失敗した引数列でも、サブコマンド名までは辿れる。
+fn subcommand_path<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    use clap::CommandFactory;
 
-    let path: Vec<&str> = rest
-        .split_whitespace()
-        .take_while(|token| !token.starts_with(['[', '<', '-']))
-        .collect();
-
-    if path.is_empty() {
-        None
-    } else {
-        Some(path.join(" "))
+    let mut command = Cli::command();
+    let mut path = Vec::new();
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if let Some(sub) = command.find_subcommand(arg).cloned() {
+            path.push(sub.get_name().to_string());
+            command = sub;
+        }
     }
+    path
 }
 
 /// clap のエラー出力は端末でのみ色付けされるが、念のため ANSI エスケープを除去してから使う。
@@ -205,17 +209,16 @@ mod tests {
         assert!(names.iter().any(|n| n == "issue"), "subcommands: {names:?}");
     }
 
-    fn parse_err(args: &[&str]) -> clap::Error {
+    fn usage_error_for(args: &[&str]) -> crate::error::BalomaError {
         match Cli::try_parse_from(args) {
             Ok(_) => panic!("expected a parse error for {args:?}"),
-            Err(err) => err,
+            Err(err) => usage_error_from_clap(&err, args[1..].iter().copied()),
         }
     }
 
     #[test]
     fn usage_error_reports_unknown_flag_without_usage_footer() {
-        let err = parse_err(&["baloma", "--nonexistent"]);
-        let baloma_err = usage_error_from_clap(&err);
+        let baloma_err = usage_error_for(&["baloma", "--nonexistent"]);
 
         assert_eq!(baloma_err.code(), "usage_error");
         assert_eq!(baloma_err.exit_code(), 2);
@@ -231,8 +234,7 @@ mod tests {
 
     #[test]
     fn usage_error_reports_subcommand_in_hint_for_missing_argument() {
-        let err = parse_err(&["baloma", "issue", "view"]);
-        let baloma_err = usage_error_from_clap(&err);
+        let baloma_err = usage_error_for(&["baloma", "issue", "view"]);
 
         assert!(baloma_err.message.contains("ISSUE_KEY"));
         assert_eq!(
@@ -242,9 +244,19 @@ mod tests {
     }
 
     #[test]
+    fn usage_error_reports_subcommand_in_hint_for_invalid_value() {
+        let baloma_err = usage_error_for(&["baloma", "--json", "issue", "view", "../x"]);
+
+        assert!(baloma_err.message.contains("課題キーの書式が不正です"));
+        assert_eq!(
+            baloma_err.hint.as_deref(),
+            Some("baloma issue view --help で使い方を確認してください")
+        );
+    }
+
+    #[test]
     fn usage_error_for_missing_subcommand_keeps_about_and_usage_only() {
-        let err = parse_err(&["baloma", "issue"]);
-        let baloma_err = usage_error_from_clap(&err);
+        let baloma_err = usage_error_for(&["baloma", "issue"]);
 
         assert_eq!(
             baloma_err.message,
@@ -258,8 +270,7 @@ mod tests {
 
     #[test]
     fn usage_error_message_has_no_ansi_escapes() {
-        let err = parse_err(&["baloma", "issue", "view", "--unknown"]);
-        let baloma_err = usage_error_from_clap(&err);
+        let baloma_err = usage_error_for(&["baloma", "issue", "view", "--unknown"]);
 
         assert!(!baloma_err.message.contains('\u{1b}'));
         assert!(baloma_err.message.contains("--unknown"));
