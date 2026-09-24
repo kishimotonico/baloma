@@ -280,11 +280,13 @@ $ baloma issue view PROJ-999
 }
 ```
 
+未知のフラグや必須引数の不足など、引数のパース自体に失敗した場合も対象です。`--json` が指定されているかは argv から判定するため、パースが失敗してもこのエラー形式で返せます(`--json` が指定されていなければ、従来どおり clap 標準のヘルプ形式の出力です)。`--help` / `--version` の表示は対象外です。
+
 Backlog API の数値エラーコード(1〜13)は `not_found` のような文字列コードに変換し、API が複数エラーを返した場合は先頭を `code` に使って全件を JSON に含めます。終了コードはエラー種別ごとに次のとおりです。
 
 | 終了コード | 意味 | 主な code |
 |---|---|---|
-| 2 | 入力や設定の誤り | invalid_request |
+| 2 | 入力や設定の誤り、引数のパース失敗 | invalid_request, usage_error |
 | 3 | 認証エラー | authentication_error, mfa_required |
 | 4 | 対象が見つからない | not_found |
 | 5 | 権限・契約の制限 | forbidden, access_denied, licence_error |

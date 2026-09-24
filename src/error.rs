@@ -29,6 +29,8 @@ pub enum ErrorKind {
     MfaRequired,
     RateLimited,
     ApiError,
+    /// 引数のパースに失敗したとき(未知のフラグ、必須引数の欠落など)。
+    UsageError,
     /// パイプの読み手が先に閉じたとき。メッセージを出さず終了コード 0 で静かに終わる。
     BrokenPipe,
 }
@@ -54,6 +56,7 @@ impl ErrorKind {
             Self::MfaRequired => "mfa_required",
             Self::RateLimited => "rate_limited",
             Self::ApiError => "api_error",
+            Self::UsageError => "usage_error",
             Self::BrokenPipe => "broken_pipe",
         }
     }
@@ -63,7 +66,10 @@ impl ErrorKind {
             Self::InternalError => 1,
             Self::BacklogInternalError => 7,
             Self::ConfigMissing | Self::AuthenticationError | Self::MfaRequired => 3,
-            Self::ConfigInvalid | Self::ProjectRequired | Self::InvalidRequest => 2,
+            Self::ConfigInvalid
+            | Self::ProjectRequired
+            | Self::InvalidRequest
+            | Self::UsageError => 2,
             Self::NotFound => 4,
             Self::LicenceError | Self::LicenceExpired | Self::AccessDenied | Self::Forbidden => 5,
             Self::RateLimited => 6,
@@ -281,6 +287,11 @@ impl BalomaError {
 
     pub fn invalid_request(message: impl Into<String>, hint: Option<String>) -> Self {
         Self::new(ErrorKind::InvalidRequest, message, hint)
+    }
+
+    /// 引数のパース失敗(clap のエラー)を JSON エラーとして返すためのコンストラクタ。
+    pub fn usage_error(message: impl Into<String>, hint: Option<String>) -> Self {
+        Self::new(ErrorKind::UsageError, message, hint)
     }
 
     pub fn body_file_read_error(path: &std::path::Path, cause: &std::io::Error) -> Self {
