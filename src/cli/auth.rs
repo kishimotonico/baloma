@@ -270,7 +270,7 @@ struct StatusResult {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     use super::*;
 
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn login_save_config_preserves_permissions_from_file() {
-        let mut permissions = HashMap::new();
+        let mut permissions = BTreeMap::new();
         permissions.insert("default".to_string(), vec!["issue:read".to_string()]);
         let file_config = Config {
             space_url: Some("https://old.backlog.com".to_string()),
