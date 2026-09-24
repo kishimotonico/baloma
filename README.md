@@ -13,7 +13,7 @@ baloma: Backlog Mini Agent — a compact CLI for AI agents to work with Backlog 
 
 ## インストール
 
-現時点ではソースからビルドします(Rust 1.86 以上)。バイナリ配布は準備中です。
+現時点ではソースからビルドします(Rust 1.88 以上)。バイナリ配布は準備中です。
 
 ```bash
 git clone https://github.com/kishimotonico/baloma.git
