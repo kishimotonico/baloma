@@ -9,6 +9,7 @@ pub(crate) mod error;
 pub(crate) mod export;
 pub(crate) mod issue_key;
 pub(crate) mod models;
+pub(crate) mod permission;
 pub(crate) mod resolver;
 pub(crate) mod secrets;
 pub(crate) mod service;

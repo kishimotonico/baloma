@@ -10,6 +10,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::error::BalomaError;
+use crate::permission::{PermissionConfig, PermissionLayers};
 use crate::secrets::ApiKey;
 
 const ENV_SPACE_URL: &str = "BALOMA_SPACE_URL";
@@ -46,6 +47,10 @@ pub struct Config {
     pub default_project: Option<String>,
     #[serde(default)]
     pub done_statuses: Option<Vec<String>>,
+    /// `[permissions]` の生のテーブル(キー→権限文字列の配列)。検証は行わず、
+    /// そのまま保持して書き戻しに使う。検証済みの形は `LoadedConfig` が持つ。
+    #[serde(default)]
+    pub permissions: Option<HashMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +66,9 @@ pub struct ResolvedConfig {
     pub api_key: ApiKey,
     pub default_project: Option<String>,
     pub done_statuses: Vec<String>,
+    /// この段階では未参照(第2段階で service の入口から検査に使う)。
+    #[allow(dead_code)]
+    pub permissions: PermissionLayers,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -71,6 +79,14 @@ pub struct LoadedConfig {
     pub default_project_source: Option<ConfigSource>,
     /// `.baloma.toml` 由来の done_statuses 上書き。設定ファイル側の `config.done_statuses` とは別。
     local_done_statuses: Option<Vec<String>>,
+    /// グローバル設定ファイルのパス。存在しなくても `config_file_path()` が解決できれば持つ。
+    global_config_path: Option<PathBuf>,
+    /// グローバル設定の `[permissions]` を検証した形。`[permissions]` がなければ `None`。
+    global_permissions: Option<PermissionConfig>,
+    /// 探索で見つかったローカル設定ファイルのパス。見つからなければ `None`。
+    local_config_path: Option<PathBuf>,
+    /// ローカル設定の `[permissions]` を検証した形。`[permissions]` がなければ `None`。
+    local_permissions: Option<PermissionConfig>,
 }
 
 impl LoadedConfig {
@@ -98,6 +114,12 @@ impl LoadedConfig {
             api_key,
             default_project: self.config.default_project.clone(),
             done_statuses: self.resolved_done_statuses(),
+            permissions: PermissionLayers::new(
+                self.global_config_path.clone(),
+                self.global_permissions.clone(),
+                self.local_config_path.clone(),
+                self.local_permissions.clone(),
+            ),
         })
     }
 }
@@ -107,13 +129,17 @@ pub fn config_file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Result<LoadedConfig, BalomaError> {
-    let file_content = config_file_path()
-        .map(|path| read_optional_config(&path, "設定ファイル"))
+    let global_path = config_file_path();
+    let file_content = global_path
+        .as_deref()
+        .map(|path| read_optional_config(path, "設定ファイル"))
         .transpose()?
         .flatten();
     let env = std::env::vars().collect::<HashMap<_, _>>();
     let mut loaded = merge_config(file_content.as_deref(), &env)?;
-    if let Some(content) = local_config_content()? {
+    loaded.global_config_path = global_path;
+    if let Some((path, content)) = local_config_file()? {
+        loaded.local_config_path = Some(path);
         apply_local_config(&mut loaded, &content)?;
     }
     Ok(loaded)
@@ -185,6 +211,21 @@ pub fn save_to_path(config: &Config, path: &Path) -> Result<PathBuf, BalomaError
             ),
         );
     }
+    if let Some(permissions) = &config.permissions {
+        let mut table = toml::map::Map::new();
+        for (key, values) in permissions {
+            table.insert(
+                key.clone(),
+                toml::Value::Array(
+                    values
+                        .iter()
+                        .map(|value| toml::Value::String(value.clone()))
+                        .collect(),
+                ),
+            );
+        }
+        data.insert("permissions".to_string(), toml::Value::Table(table));
+    }
 
     let content = toml::to_string(&data).map_err(|e| {
         BalomaError::internal_error(format!("設定ファイルをシリアライズできません: {e}"))
@@ -255,6 +296,10 @@ pub fn merge_config(
             loaded.default_project_source = Some(ConfigSource::File);
         }
         loaded.config.done_statuses = file.done_statuses.clone();
+        loaded.config.permissions = file.permissions.clone();
+        if let Some(raw) = &file.permissions {
+            loaded.global_permissions = Some(PermissionConfig::parse(raw)?);
+        }
     }
 
     if let Some(url) = env.get(ENV_SPACE_URL).and_then(|v| non_empty(v)) {
@@ -288,6 +333,7 @@ fn parse_file_config(content: &str) -> Result<Config, BalomaError> {
         .map(ApiKey::new);
     config.default_project = raw.default_project.as_deref().and_then(non_empty);
     config.done_statuses = raw.done_statuses;
+    config.permissions = raw.permissions;
 
     Ok(config)
 }
@@ -333,19 +379,59 @@ fn persist_temp_config(file: tempfile::NamedTempFile, path: &Path) -> Result<(),
     })
 }
 
-fn local_config_path() -> Result<PathBuf, BalomaError> {
-    std::env::current_dir()
-        .map(|dir| dir.join(LOCAL_CONFIG_FILE))
-        .map_err(|error| {
-            BalomaError::config_invalid(format!(
-                "{LOCAL_CONFIG_FILE} の場所を解決できません: {error}"
-            ))
-        })
+/// カレントディレクトリから探索を始め、見つかった `.baloma.toml` とその内容を返す。
+/// 空のファイル(トリムして空文字)は「見つからなかった」のと同じ扱いにする。
+fn local_config_file() -> Result<Option<(PathBuf, String)>, BalomaError> {
+    let start = std::env::current_dir().map_err(|error| {
+        BalomaError::config_invalid(format!(
+            "{LOCAL_CONFIG_FILE} の場所を解決できません: {error}"
+        ))
+    })?;
+    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    let Some(path) = find_local_config_path(&start, home.as_deref()) else {
+        return Ok(None);
+    };
+    let content = read_optional_config(&path, LOCAL_CONFIG_FILE)?;
+    Ok(content.map(|content| (path, content)))
 }
 
-fn local_config_content() -> Result<Option<String>, BalomaError> {
-    let path = local_config_path()?;
-    read_optional_config(&path, LOCAL_CONFIG_FILE)
+/// `start` から親へ辿り、最初に見つかった `.baloma.toml` のパスを返す純粋関数。
+///
+/// 辿るのは `.git`(ディレクトリまたはファイル)を持つ最初の祖先まで(そのディレクトリを
+/// 含む)。git 管理外なら `home` まで、`home` 配下でもなければ `start` だけを見る。
+pub(crate) fn find_local_config_path(start: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let boundary = local_search_boundary(start, home);
+    let mut dir = start;
+    loop {
+        let candidate = dir.join(LOCAL_CONFIG_FILE);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if dir == boundary {
+            return None;
+        }
+        dir = dir.parent()?;
+    }
+}
+
+/// 探索の上限ディレクトリを決める。`.git` を持つ最初の祖先(自身を含む)があればそこまで、
+/// なければ `start` が `home` 配下であれば `home` まで、どちらでもなければ `start` 自身。
+fn local_search_boundary(start: &Path, home: Option<&Path>) -> PathBuf {
+    let mut dir = start;
+    loop {
+        if dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent,
+            None => break,
+        }
+    }
+
+    match home {
+        Some(home) if start.starts_with(home) => home.to_path_buf(),
+        _ => start.to_path_buf(),
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -353,6 +439,8 @@ fn local_config_content() -> Result<Option<String>, BalomaError> {
 struct LocalConfigFile {
     #[serde(default)]
     done_statuses: Option<Vec<String>>,
+    #[serde(default)]
+    permissions: Option<HashMap<String, Vec<String>>>,
 }
 
 fn apply_local_config(loaded: &mut LoadedConfig, content: &str) -> Result<(), BalomaError> {
@@ -361,6 +449,9 @@ fn apply_local_config(loaded: &mut LoadedConfig, content: &str) -> Result<(), Ba
     })?;
     if let Some(done_statuses) = local.done_statuses {
         loaded.local_done_statuses = Some(done_statuses);
+    }
+    if let Some(raw) = &local.permissions {
+        loaded.local_permissions = Some(PermissionConfig::parse(raw)?);
     }
     Ok(())
 }
@@ -650,8 +741,187 @@ done_statuses = ["処理済み"]
     }
 
     #[test]
-    fn save_failure_keeps_existing_path() {
+    fn permissions_are_parsed_and_validated_from_global_config() {
+        let file = r#"
+[permissions]
+default = ["issue:read", "comment:read"]
+MYAPP = ["issue:read", "issue:write"]
+"#;
+        let loaded = merge_config(Some(file), &env(&[])).unwrap();
+        assert!(loaded.global_permissions.is_some());
+        assert_eq!(
+            loaded.config.permissions.as_ref().unwrap().get("MYAPP"),
+            Some(&vec!["issue:read".to_string(), "issue:write".to_string()])
+        );
+    }
+
+    #[test]
+    fn permissions_invalid_key_is_config_invalid() {
+        let file = r#"
+[permissions]
+myapp = ["issue:read"]
+"#;
+        let error = merge_config(Some(file), &env(&[])).unwrap_err();
+        assert_eq!(error.code(), "config_invalid");
+        assert!(error.message.contains("myapp"));
+    }
+
+    #[test]
+    fn permissions_api_in_individual_setting_is_config_invalid() {
+        let local = r#"
+[permissions]
+MYAPP = ["api:read"]
+"#;
+        let error = merge_config_with_local(None, Some(local), &env(&[])).unwrap_err();
+        assert_eq!(error.code(), "config_invalid");
+        assert!(error.message.contains("MYAPP"));
+    }
+
+    #[test]
+    fn resolved_config_intersects_global_and_local_permissions() {
+        let file = r#"
+space_url = "https://example.backlog.com"
+api_key = "key"
+
+[permissions]
+INFRA = ["issue:read", "issue:write"]
+"#;
+        let local = r#"
+[permissions]
+default = ["issue:read", "comment:read"]
+"#;
+        let loaded = merge_config_with_local(Some(file), Some(local), &env(&[])).unwrap();
+        let resolved = loaded.resolve().unwrap();
+        assert_eq!(
+            resolved.permissions.effective_project_permissions("INFRA"),
+            std::collections::HashSet::from(["issue:read".parse().unwrap()])
+        );
+    }
+
+    #[test]
+    fn login_permissions_survive_save_and_parse_round_trip() {
         let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+
+        let mut permissions = HashMap::new();
+        permissions.insert("default".to_string(), vec!["issue:read".to_string()]);
+        permissions.insert("MYAPP".to_string(), vec!["issue:write".to_string()]);
+        let config = Config {
+            space_url: Some("https://example.backlog.com".to_string()),
+            api_key: Some(ApiKey::new("old-key")),
+            default_project: Some("MYAPP".to_string()),
+            done_statuses: None,
+            permissions: Some(permissions.clone()),
+        };
+        save_to_path(&config, &path).unwrap();
+
+        // logout はここまでのファイルを丸ごと読み、api_key だけ差し替えて書き戻す
+        let content = fs::read_to_string(&path).unwrap();
+        let mut reloaded = parse_file_config(&content).unwrap();
+        assert_eq!(reloaded.permissions, Some(permissions.clone()));
+        reloaded.api_key = None;
+        save_to_path(&reloaded, &path).unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        let after_logout = parse_file_config(&content).unwrap();
+        assert_eq!(after_logout.permissions, Some(permissions));
+        assert_eq!(after_logout.api_key, None);
+        assert_eq!(after_logout.default_project.as_deref(), Some("MYAPP"));
+    }
+
+    /// `/tmp` 配下のみを使うと、環境によっては `/tmp` 自体やその祖先に予期しない
+    /// `.git` が置かれていて探索の境界がずれることがあるため、`/dev/shm`(tmpfs)を
+    /// 使って現実のファイルシステムの雑音から切り離す。
+    fn isolated_tempdir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .tempdir_in("/dev/shm")
+            .unwrap_or_else(|_| tempfile::tempdir().unwrap())
+    }
+
+    #[test]
+    fn find_local_config_path_stops_at_git_directory() {
+        let directory = isolated_tempdir();
+        let root = directory.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let nested = root.join("a").join("b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(root.join(".baloma.toml"), "done_statuses = []\n").unwrap();
+
+        let found = find_local_config_path(&nested, None);
+        assert_eq!(found, Some(root.join(".baloma.toml")));
+    }
+
+    #[test]
+    fn find_local_config_path_treats_git_file_as_boundary() {
+        // worktree では .git はファイル
+        let directory = isolated_tempdir();
+        let root = directory.path();
+        fs::write(root.join(".git"), "gitdir: /somewhere/else\n").unwrap();
+        let nested = root.join("a");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(root.join(".baloma.toml"), "done_statuses = []\n").unwrap();
+
+        let found = find_local_config_path(&nested, None);
+        assert_eq!(found, Some(root.join(".baloma.toml")));
+    }
+
+    #[test]
+    fn find_local_config_path_found_at_intermediate_level() {
+        let directory = isolated_tempdir();
+        let root = directory.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let mid = root.join("a");
+        let nested = mid.join("b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(mid.join(".baloma.toml"), "done_statuses = []\n").unwrap();
+
+        let found = find_local_config_path(&nested, None);
+        assert_eq!(found, Some(mid.join(".baloma.toml")));
+    }
+
+    #[test]
+    fn find_local_config_path_stops_at_home_when_no_git() {
+        let directory = isolated_tempdir();
+        let home = directory.path().join("home").join("user");
+        let nested = home.join("work").join("repo");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(home.join(".baloma.toml"), "done_statuses = []\n").unwrap();
+
+        let found = find_local_config_path(&nested, Some(&home));
+        assert_eq!(found, Some(home.join(".baloma.toml")));
+    }
+
+    #[test]
+    fn find_local_config_path_only_current_dir_without_git_or_home() {
+        let directory = isolated_tempdir();
+        let outside_home = directory.path().join("elsewhere");
+        let nested = outside_home.join("work").join("repo");
+        fs::create_dir_all(&nested).unwrap();
+        let other_home = directory.path().join("home").join("someone-else");
+        fs::create_dir_all(&other_home).unwrap();
+        // .baloma.toml があっても探索範囲外(カレントだけを見る)なので見つからない
+        fs::write(outside_home.join(".baloma.toml"), "done_statuses = []\n").unwrap();
+
+        let found = find_local_config_path(&nested, Some(&other_home));
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn find_local_config_path_current_dir_only_finds_file_there() {
+        let directory = isolated_tempdir();
+        let outside_home = directory.path().join("elsewhere");
+        fs::create_dir_all(&outside_home).unwrap();
+        let other_home = directory.path().join("home").join("someone-else");
+        fs::create_dir_all(&other_home).unwrap();
+        fs::write(outside_home.join(".baloma.toml"), "done_statuses = []\n").unwrap();
+
+        let found = find_local_config_path(&outside_home, Some(&other_home));
+        assert_eq!(found, Some(outside_home.join(".baloma.toml")));
+    }
+
+    #[test]
+    fn save_failure_keeps_existing_path() {
+        let directory = isolated_tempdir();
         let path = directory.path().join("config.toml");
         let marker = path.join("existing");
         fs::create_dir(&path).unwrap();
@@ -666,7 +936,7 @@ done_statuses = ["処理済み"]
 
     #[test]
     fn read_optional_config_distinguishes_missing_and_invalid_utf8() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = isolated_tempdir();
         let missing = directory.path().join("missing.toml");
         assert!(
             read_optional_config(&missing, "設定ファイル")
@@ -695,7 +965,7 @@ done_statuses = ["処理済み"]
 
     #[test]
     fn injected_write_failure_keeps_existing_file_and_removes_temp_file() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = isolated_tempdir();
         let path = directory.path().join("config.toml");
         fs::write(&path, "original = true\n").unwrap();
         FAIL_NEXT_WRITE.with(|fail| fail.set(true));
@@ -709,7 +979,7 @@ done_statuses = ["処理済み"]
 
     #[test]
     fn injected_persist_failure_keeps_existing_file_and_removes_temp_file() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = isolated_tempdir();
         let path = directory.path().join("config.toml");
         fs::write(&path, "original = true\n").unwrap();
         FAIL_NEXT_PERSIST.with(|fail| fail.set(true));

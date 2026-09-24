@@ -25,6 +25,7 @@ baloma/
     ├── service.rs      # アプリケーションサービス層(各操作の本体)
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
     ├── config.rs       # 設定の読込とマージ
+    ├── permission.rs   # 権限モデルと実効権限の解決
     ├── client.rs       # Backlog API クライアント
     ├── secrets.rs      # API キーの保持型とマスク処理
     ├── logging.rs      # ファイルログの初期化と古いログの削除
@@ -86,7 +87,13 @@ baloma/
 ### config
 
 - グローバル設定 `~/.config/baloma/config.toml`、環境変数 `BALOMA_*`、ローカル設定 `.baloma.toml` を読み、優先順位に従ってマージした `Config` を返す
-- 詳細は [config.md](config.md)
+- ローカル設定はカレントディレクトリから親へ辿って探す。詳細は [config.md](config.md)
+
+### permission
+
+- 権限(`issue:read` のような `リソース:操作`)と、1ファイル内の `[permissions]`(既定権限 + プロジェクトごとの個別設定)の型
+- グローバル層・ローカル層それぞれの `[permissions]` から、プロジェクトごと・api の実効権限を求める。検査 API はプロジェクト単位・api 単位に権限を満たすか確かめ、足りなければ `permission_denied` を返す
+- 詳細は [config.md](config.md) の「権限制御」
 
 ### client
 
