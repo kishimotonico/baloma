@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::error::BalomaError;
+use crate::issue_key::IssueKey;
 use crate::models::{
     Attachment, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project, Resolution,
     Status, UploadedAttachment, User,
@@ -152,34 +153,34 @@ impl BacklogClient {
         self.get_with_query("issues", params).await
     }
 
-    pub async fn get_issue(&self, issue_key_or_id: &str) -> Result<Issue, BalomaError> {
-        let path = format!("issues/{issue_key_or_id}");
+    pub async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
+        let path = format!("issues/{issue_key}");
         self.get(&path).await
     }
 
     pub async fn get_issue_comments(
         &self,
-        issue_key_or_id: &str,
+        issue_key: &IssueKey,
         params: &[Param],
     ) -> Result<Vec<Comment>, BalomaError> {
-        let path = format!("issues/{issue_key_or_id}/comments");
+        let path = format!("issues/{issue_key}/comments");
         self.get_with_query(&path, params).await
     }
 
     pub async fn get_issue_attachments(
         &self,
-        issue_key_or_id: &str,
+        issue_key: &IssueKey,
     ) -> Result<Vec<Attachment>, BalomaError> {
-        let path = format!("issues/{issue_key_or_id}/attachments");
+        let path = format!("issues/{issue_key}/attachments");
         self.get(&path).await
     }
 
     pub async fn download_issue_attachment(
         &self,
-        issue_key_or_id: &str,
+        issue_key: &IssueKey,
         attachment_id: u64,
     ) -> Result<HeldResponse, BalomaError> {
-        let path = format!("issues/{issue_key_or_id}/attachments/{attachment_id}");
+        let path = format!("issues/{issue_key}/attachments/{attachment_id}");
         let url = self.build_url(&path, &[])?;
         let log_path = url.path();
         let response = self
@@ -224,19 +225,19 @@ impl BacklogClient {
 
     pub async fn update_issue(
         &self,
-        issue_key_or_id: &str,
+        issue_key: &IssueKey,
         params: &[Param],
     ) -> Result<Issue, BalomaError> {
-        let path = format!("issues/{issue_key_or_id}");
+        let path = format!("issues/{issue_key}");
         self.patch_form(&path, params).await
     }
 
     pub async fn add_comment(
         &self,
-        issue_key_or_id: &str,
+        issue_key: &IssueKey,
         params: &[Param],
     ) -> Result<Comment, BalomaError> {
-        let path = format!("issues/{issue_key_or_id}/comments");
+        let path = format!("issues/{issue_key}/comments");
         self.post_form(&path, params).await
     }
 

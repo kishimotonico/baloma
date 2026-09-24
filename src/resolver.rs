@@ -1,21 +1,24 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::client::BacklogClient;
 use crate::error::{BalomaError, ResolverKind};
 use crate::models::{CustomFieldDefinition, User};
+use crate::secrets::ApiKey;
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
-const CACHE_FILE_NAME: &str = "resolver.json";
 /// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
 /// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
-const CACHE_FORMAT_VERSION: u32 = 3;
+const CACHE_FORMAT_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +118,9 @@ struct ProjectCacheEntry {
 struct ResolverCacheData {
     /// フィールド欠落時はパース失敗となり、キャッシュ全体が破棄される
     version: u32,
+    /// 現在の API キーの SHA-256 指紋。不一致なら myself_id 等が別ユーザーのものになり得るため
+    /// キャッシュ全体を破棄する。生の API キーは保存しない
+    api_key_fingerprint: String,
     myself_id: Option<u64>,
     myself_last_updated: Option<u64>,
     priorities: Vec<CachedPriority>,
@@ -124,10 +130,11 @@ struct ResolverCacheData {
     projects: HashMap<String, ProjectCacheEntry>,
 }
 
-impl Default for ResolverCacheData {
-    fn default() -> Self {
+impl ResolverCacheData {
+    fn empty(api_key_fingerprint: String) -> Self {
         Self {
             version: CACHE_FORMAT_VERSION,
+            api_key_fingerprint,
             myself_id: None,
             myself_last_updated: None,
             priorities: vec![],
@@ -146,15 +153,18 @@ struct ResolverCache {
 }
 
 impl ResolverCache {
-    pub fn new() -> Self {
-        let path = cache_file_path().unwrap_or_else(|| PathBuf::from(CACHE_FILE_NAME));
-        let data = load_from_file(&path);
+    pub fn new(space_url: &str, api_key: &ApiKey) -> Self {
+        let path =
+            cache_file_path(space_url).unwrap_or_else(|| PathBuf::from(cache_file_name(space_url)));
+        let fingerprint = api_key_fingerprint(api_key);
+        let data = load_from_file(&path, &fingerprint);
         Self { path, data }
     }
 
     #[cfg(test)]
-    pub fn with_path(path: PathBuf) -> Self {
-        let data = load_from_file(&path);
+    pub fn with_path(path: PathBuf, api_key: &ApiKey) -> Self {
+        let fingerprint = api_key_fingerprint(api_key);
+        let data = load_from_file(&path, &fingerprint);
         Self { path, data }
     }
 
@@ -317,9 +327,9 @@ impl ResolverCache {
             .or_default();
         entry.id = project_id;
         entry.project_last_updated = Some(now_secs());
-        self.save();
     }
 
+    /// テスト専用。プロジェクトのメタデータを一括設定し、最後に一度だけ保存する
     #[cfg(test)]
     pub fn set_project_metadata_for_test(
         &mut self,
@@ -335,6 +345,7 @@ impl ResolverCache {
         self.set_users(project_key, users);
         self.set_issue_types(project_key, issue_types);
         self.set_custom_fields(project_key, custom_fields);
+        self.save();
     }
 
     pub fn set_statuses(&mut self, project_key: &str, statuses: Vec<CachedStatus>) {
@@ -345,7 +356,6 @@ impl ResolverCache {
             .or_default();
         entry.statuses = statuses;
         entry.statuses_last_updated = Some(now_secs());
-        self.save();
     }
 
     pub fn set_users(&mut self, project_key: &str, users: Vec<CachedUser>) {
@@ -356,7 +366,6 @@ impl ResolverCache {
             .or_default();
         entry.users = users;
         entry.users_last_updated = Some(now_secs());
-        self.save();
     }
 
     pub fn set_issue_types(&mut self, project_key: &str, issue_types: Vec<CachedIssueType>) {
@@ -367,7 +376,6 @@ impl ResolverCache {
             .or_default();
         entry.issue_types = issue_types;
         entry.issue_types_last_updated = Some(now_secs());
-        self.save();
     }
 
     pub fn set_custom_fields(&mut self, project_key: &str, custom_fields: Vec<CachedCustomField>) {
@@ -378,37 +386,31 @@ impl ResolverCache {
             .or_default();
         entry.custom_fields = custom_fields;
         entry.custom_fields_last_updated = Some(now_secs());
-        self.save();
     }
 
     pub fn set_priorities(&mut self, priorities: Vec<CachedPriority>) {
         let now = now_secs();
         self.data.priorities = priorities;
         self.data.priorities_last_updated = Some(now);
-        self.save();
     }
 
     pub fn set_resolutions(&mut self, resolutions: Vec<CachedResolution>) {
         let now = now_secs();
         self.data.resolutions = resolutions;
         self.data.resolutions_last_updated = Some(now);
-        self.save();
     }
 
     pub fn set_myself_id(&mut self, id: u64) {
         let now = now_secs();
         self.data.myself_id = Some(id);
         self.data.myself_last_updated = Some(now);
-        self.save();
     }
 
+    /// 同期的にファイルへ書き込む。テスト専用。
+    /// `Resolver` からの呼び出しは Mutex の外で `persist_cache` を使う
+    #[cfg(test)]
     fn save(&self) {
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&self.data) {
-            let _ = fs::write(&self.path, json);
-        }
+        write_cache_to_disk(&self.path, &self.data);
     }
 }
 
@@ -418,21 +420,33 @@ pub struct Resolver {
 }
 
 impl Resolver {
-    pub fn new(client: BacklogClient) -> Self {
+    pub fn new(client: BacklogClient, space_url: &str, api_key: &ApiKey) -> Self {
         Self {
             client,
-            cache: Mutex::new(ResolverCache::new()),
+            cache: Mutex::new(ResolverCache::new(space_url, api_key)),
         }
     }
 
     /// キャッシュの置き場所を指定して作る。テストが開発者の
     /// `~/.cache/baloma/` を読み書きしないようにするため。
     #[cfg(test)]
-    fn with_cache_path(client: BacklogClient, path: PathBuf) -> Self {
+    fn with_cache_path(client: BacklogClient, path: PathBuf, api_key: &ApiKey) -> Self {
         Self {
             client,
-            cache: Mutex::new(ResolverCache::with_path(path)),
+            cache: Mutex::new(ResolverCache::with_path(path, api_key)),
         }
+    }
+
+    /// クロージャを Mutex 内で実行して結果を返しつつ、書き込み用に
+    /// キャッシュのパスとデータのスナップショットを取る。ファイル I/O は
+    /// Mutex の外(`persist_cache`)で行い、同期 I/O が tokio ワーカーを止めないようにする
+    fn mutate_cache<T>(
+        &self,
+        f: impl FnOnce(&mut ResolverCache) -> T,
+    ) -> (T, PathBuf, ResolverCacheData) {
+        let mut cache = self.cache.lock().unwrap();
+        let result = f(&mut cache);
+        (result, cache.path.clone(), cache.data.clone())
     }
 
     #[tracing::instrument(skip_all, fields(project = %project_key))]
@@ -667,17 +681,16 @@ impl Resolver {
         }
 
         let user = self.client.get_myself().await?;
-        self.cache.lock().unwrap().set_myself_id(user.id);
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_myself_id(user.id));
+        persist_cache(path, data).await;
         tracing::debug!(id = user.id, source = "api", "resolved myself");
         Ok(user.id)
     }
 
     async fn refresh_project(&self, project_key: &str) -> Result<(), BalomaError> {
         let project = self.client.get_project(project_key).await?;
-        self.cache
-            .lock()
-            .unwrap()
-            .set_project(project_key, project.id);
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_project(project_key, project.id));
+        persist_cache(path, data).await;
         Ok(())
     }
 
@@ -690,14 +703,16 @@ impl Resolver {
                 name: s.name.clone(),
             })
             .collect();
-        self.cache.lock().unwrap().set_statuses(project_key, cached);
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_statuses(project_key, cached));
+        persist_cache(path, data).await;
         Ok(())
     }
 
     async fn refresh_users(&self, project_key: &str) -> Result<(), BalomaError> {
         let users = self.client.get_project_users(project_key).await?;
         let cached: Vec<CachedUser> = users.iter().map(CachedUser::from).collect();
-        self.cache.lock().unwrap().set_users(project_key, cached);
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_users(project_key, cached));
+        persist_cache(path, data).await;
         Ok(())
     }
 
@@ -710,10 +725,8 @@ impl Resolver {
                 name: t.name.clone(),
             })
             .collect();
-        self.cache
-            .lock()
-            .unwrap()
-            .set_issue_types(project_key, cached);
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_issue_types(project_key, cached));
+        persist_cache(path, data).await;
         Ok(())
     }
 
@@ -735,10 +748,9 @@ impl Resolver {
                     .collect(),
             })
             .collect();
-        self.cache
-            .lock()
-            .unwrap()
-            .set_custom_fields(project_key, cached);
+        let (_, path, data) =
+            self.mutate_cache(|cache| cache.set_custom_fields(project_key, cached));
+        persist_cache(path, data).await;
         Ok(())
     }
 
@@ -751,7 +763,8 @@ impl Resolver {
                 name: p.name.clone(),
             })
             .collect();
-        self.cache.lock().unwrap().set_priorities(cached);
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_priorities(cached));
+        persist_cache(path, data).await;
         Ok(())
     }
 
@@ -764,7 +777,8 @@ impl Resolver {
                 name: r.name.clone(),
             })
             .collect();
-        self.cache.lock().unwrap().set_resolutions(cached);
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_resolutions(cached));
+        persist_cache(path, data).await;
         Ok(())
     }
 }
@@ -803,18 +817,111 @@ fn to_custom_field_definition(field: CachedCustomField) -> CustomFieldDefinition
     }
 }
 
-fn cache_file_path() -> Option<PathBuf> {
-    ProjectDirs::from("", "", "baloma").map(|dirs| dirs.cache_dir().join(CACHE_FILE_NAME))
+fn cache_file_path(space_url: &str) -> Option<PathBuf> {
+    ProjectDirs::from("", "", "baloma")
+        .map(|dirs| dirs.cache_dir().join(cache_file_name(space_url)))
 }
 
-fn load_from_file(path: &Path) -> ResolverCacheData {
+/// スペースごとにキャッシュファイルを分けるためのファイル名。スペース URL のホスト名を使う。
+/// ホストが取れない・不正な URL のときは "unknown" にまとめる(スペースを跨いだ取り違えは
+/// 起きない。取得できたキャッシュがあってもフィンガープリントの不一致で破棄されるため)
+fn cache_file_name(space_url: &str) -> String {
+    let host = Url::parse(space_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string());
+    format!("resolver-{}.json", sanitize_for_filename(&host))
+}
+
+/// ファイル名として安全な文字(英数字・`.`・`-`)以外を `_` に置換する
+fn sanitize_for_filename(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// 現在の API キーの SHA-256 指紋(16進)。生の値はキャッシュに保存しない
+fn api_key_fingerprint(api_key: &ApiKey) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(api_key.expose().as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+fn load_from_file(path: &Path, expected_fingerprint: &str) -> ResolverCacheData {
     let content = fs::read_to_string(path).unwrap_or_default();
     if content.trim().is_empty() {
-        return ResolverCacheData::default();
+        return ResolverCacheData::empty(expected_fingerprint.to_string());
     }
     match serde_json::from_str::<ResolverCacheData>(&content) {
-        Ok(data) if data.version == CACHE_FORMAT_VERSION => data,
-        _ => ResolverCacheData::default(),
+        Ok(data)
+            if data.version == CACHE_FORMAT_VERSION
+                && data.api_key_fingerprint == expected_fingerprint =>
+        {
+            data
+        }
+        _ => ResolverCacheData::empty(expected_fingerprint.to_string()),
+    }
+}
+
+/// キャッシュを同一ディレクトリの一時ファイル経由でアトミックに書き込む。設定ファイル
+/// (`config::save_to_path`)と同じ手順(tempfile → persist)。保存失敗はコマンドを失敗
+/// させず、`tracing::warn!` に残すだけにする
+fn write_cache_to_disk(path: &Path, data: &ResolverCacheData) {
+    if let Err(error) = try_write_cache_to_disk(path, data) {
+        tracing::warn!(%error, path = %path.display(), "resolver キャッシュの保存に失敗しました");
+    }
+}
+
+fn try_write_cache_to_disk(path: &Path, data: &ResolverCacheData) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+
+    let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
+
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file_mut()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    {
+        file.as_file_mut()
+            .set_permissions(fs::Permissions::readonly(false))
+            .map_err(|e| e.to_string())?;
+    }
+
+    file.persist(path)
+        .map(|_| ())
+        .map_err(|e| e.error.to_string())
+}
+
+/// `write_cache_to_disk` を Mutex の外・tokio ワーカーを塞がない `spawn_blocking` で実行する
+async fn persist_cache(path: PathBuf, data: ResolverCacheData) {
+    let result = tokio::task::spawn_blocking(move || write_cache_to_disk(&path, &data)).await;
+    if let Err(join_error) = result {
+        tracing::warn!(error = %join_error, "resolver キャッシュの保存タスクが失敗しました");
     }
 }
 
@@ -851,20 +958,28 @@ mod tests {
     /// テスト専用のキャッシュファイルのパス。開発者の `~/.cache/baloma/` を
     /// 読み書きしないよう、Resolver を作るテストは必ずこれを使う。
     /// 前回の実行で同じ PID が割り当てられても影響が出ないよう、先に消しておく。
+    /// キャッシュ保存時に親ディレクトリの権限を 0700 に変更するため、共有の一時
+    /// ディレクトリ(`/tmp` 等)へ直接ファイルを置かず、テスト専用のサブディレクトリを使う。
     fn temp_cache_path(label: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "baloma-resolver-test-{}-{}",
-            std::process::id(),
-            label
-        ));
+        let dir = std::env::temp_dir().join(format!("baloma-resolver-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join(format!("{label}.json"));
         let _ = fs::remove_file(&path);
         path
+    }
+
+    fn test_api_key() -> ApiKey {
+        ApiKey::new("test-key")
+    }
+
+    fn test_fingerprint() -> String {
+        api_key_fingerprint(&test_api_key())
     }
 
     #[test]
     fn cache_ttl_expires_after_24_hours() {
         let path = temp_cache_path("ttl");
-        let mut cache = ResolverCache::with_path(path.clone());
+        let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
         cache.set_project_metadata_for_test(
             "PROJ",
             1,
@@ -878,14 +993,14 @@ mod tests {
         assert_eq!(cache.get_status_id("PROJ", "未対応"), Some(1));
 
         // TTL を過ぎたエントリは無いものとして扱われ、再取得を促す
-        let mut data = load_from_file(&path);
+        let mut data = load_from_file(&path, &test_fingerprint());
         let entry = data.projects.get_mut("PROJ").unwrap();
         entry.project_last_updated = Some(now_secs() - CACHE_TTL_SECS - 1);
         entry.statuses_last_updated = Some(now_secs() - CACHE_TTL_SECS - 1);
         entry.users_last_updated = Some(now_secs() - CACHE_TTL_SECS - 1);
         fs::write(&path, serde_json::to_string(&data).unwrap()).unwrap();
 
-        let cache = ResolverCache::with_path(path.clone());
+        let cache = ResolverCache::with_path(path.clone(), &test_api_key());
         assert!(cache.get_project_id("PROJ").is_none());
         assert!(cache.get_status_id("PROJ", "未対応").is_none());
         assert!(cache.find_user_matches("PROJ", "山田太郎").is_empty());
@@ -896,7 +1011,7 @@ mod tests {
     #[test]
     fn cache_ttl_is_independent_per_project_metadata_kind() {
         let path = temp_cache_path("independent-ttl");
-        let mut cache = ResolverCache::with_path(path.clone());
+        let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
         cache.set_project_metadata_for_test(
             "PROJ",
             1,
@@ -911,12 +1026,12 @@ mod tests {
             vec![],
         );
 
-        let mut data = load_from_file(&path);
+        let mut data = load_from_file(&path, &test_fingerprint());
         data.projects.get_mut("PROJ").unwrap().statuses_last_updated =
             Some(now_secs() - CACHE_TTL_SECS - 1);
         fs::write(&path, serde_json::to_string(&data).unwrap()).unwrap();
 
-        let cache = ResolverCache::with_path(path.clone());
+        let cache = ResolverCache::with_path(path.clone(), &test_api_key());
         assert_eq!(cache.get_project_id("PROJ"), Some(1));
         assert!(cache.get_status_id("PROJ", "未対応").is_none());
         assert_eq!(cache.find_user_matches("PROJ", "yamada").len(), 1);
@@ -927,7 +1042,7 @@ mod tests {
     #[test]
     fn project_caches_are_isolated() {
         let path = temp_cache_path("isolated");
-        let mut cache = ResolverCache::with_path(path.clone());
+        let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
 
         cache.set_project_metadata_for_test(
             "A",
@@ -957,24 +1072,91 @@ mod tests {
     #[test]
     fn cache_with_version_mismatch_is_discarded() {
         let path = temp_cache_path("version-mismatch");
-        let mut cache = ResolverCache::with_path(path.clone());
+        let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
         cache.set_project_metadata_for_test("PROJ", 1, vec![], vec![], vec![], vec![]);
         assert_eq!(cache.get_project_id("PROJ"), Some(1));
 
-        let mut data = load_from_file(&path);
+        let mut data = load_from_file(&path, &test_fingerprint());
         data.version = CACHE_FORMAT_VERSION + 1;
         fs::write(&path, serde_json::to_string(&data).unwrap()).unwrap();
 
-        let cache = ResolverCache::with_path(path.clone());
+        let cache = ResolverCache::with_path(path.clone(), &test_api_key());
         assert_eq!(cache.get_project_id("PROJ"), None);
 
         let _ = fs::remove_file(&path);
     }
 
+    /// API キーが変わるとキャッシュ全体が破棄される(myself_id 等が別ユーザーのものになるため)
+    #[test]
+    fn cache_is_discarded_when_api_key_changes() {
+        let path = temp_cache_path("api-key-change");
+        let key_a = ApiKey::new("key-a");
+        let mut cache = ResolverCache::with_path(path.clone(), &key_a);
+        cache.set_project_metadata_for_test(
+            "PROJ",
+            1,
+            statuses(&[("未対応", 1)]),
+            vec![],
+            vec![],
+            vec![],
+        );
+        assert_eq!(cache.get_project_id("PROJ"), Some(1));
+
+        // 別の API キーで読むと、TTL 内でも別ユーザーとして扱い破棄する
+        let key_b = ApiKey::new("key-b");
+        let cache = ResolverCache::with_path(path.clone(), &key_b);
+        assert_eq!(cache.get_project_id("PROJ"), None);
+
+        // 元のキーに戻せば読み直せる
+        let cache = ResolverCache::with_path(path.clone(), &key_a);
+        assert_eq!(cache.get_project_id("PROJ"), Some(1));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    /// スペース(ホスト)ごとにキャッシュファイル名が分かれ、混ざらない
+    #[test]
+    fn cache_file_name_differs_per_space() {
+        let a = cache_file_name("https://a.backlog.com");
+        let b = cache_file_name("https://b.backlog.jp");
+        assert_ne!(a, b);
+        assert_eq!(a, "resolver-a.backlog.com.json");
+        assert_eq!(b, "resolver-b.backlog.jp.json");
+    }
+
+    /// 同じスペースなら常に同じファイル名になる(ポートやパス正規化の揺れがあっても
+    /// ホストが同じなら同一ファイルを指す)
+    #[test]
+    fn cache_file_name_is_stable_for_same_host() {
+        assert_eq!(
+            cache_file_name("https://example.backlog.com"),
+            cache_file_name("https://example.backlog.com")
+        );
+    }
+
+    /// ファイル名として安全な文字(英数字・`.`・`-`)以外は `_` に置換する
+    #[test]
+    fn sanitize_for_filename_replaces_unsafe_characters() {
+        assert_eq!(
+            sanitize_for_filename("example.backlog.com"),
+            "example.backlog.com"
+        );
+        assert_eq!(sanitize_for_filename("ex ample!host"), "ex_ample_host");
+        assert_eq!(sanitize_for_filename("a/b:c?d"), "a_b_c_d");
+        assert_eq!(sanitize_for_filename("[::1]"), "___1_");
+    }
+
+    /// URL としてホストが取れないときは "unknown" にまとめる(取り違えは、
+    /// フィンガープリント不一致で結局破棄されるので実害はない)
+    #[test]
+    fn cache_file_name_falls_back_to_unknown_for_unparseable_url() {
+        assert_eq!(cache_file_name("not a url"), "resolver-unknown.json");
+    }
+
     #[test]
     fn user_matches_by_name_login_id_or_unique_id() {
         let path = temp_cache_path("user-match");
-        let mut cache = ResolverCache::with_path(path.clone());
+        let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
 
         let users = vec![CachedUser {
             id: 2,
@@ -1003,7 +1185,7 @@ mod tests {
     #[test]
     fn duplicate_user_names_produce_multiple_matches() {
         let path = temp_cache_path("duplicate");
-        let mut cache = ResolverCache::with_path(path.clone());
+        let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
 
         let users = vec![
             CachedUser {
@@ -1031,7 +1213,7 @@ mod tests {
     fn corrupt_cache_file_is_treated_as_empty() {
         let path = temp_cache_path("corrupt");
         fs::write(&path, "not json").unwrap();
-        let cache = ResolverCache::with_path(path.clone());
+        let cache = ResolverCache::with_path(path.clone(), &test_api_key());
         assert!(cache.get_project_id("PROJ").is_none());
         let _ = fs::remove_file(&path);
     }
@@ -1039,7 +1221,7 @@ mod tests {
     #[test]
     fn status_names_lists_candidates() {
         let path = temp_cache_path("status-names");
-        let mut cache = ResolverCache::with_path(path.clone());
+        let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
         cache.set_project_metadata_for_test(
             "PROJ",
             1,
@@ -1059,7 +1241,7 @@ mod tests {
     #[test]
     fn custom_field_caches_are_isolated_per_project() {
         let path = temp_cache_path("custom-field-isolated");
-        let mut cache = ResolverCache::with_path(path.clone());
+        let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
 
         let a_fields = vec![CachedCustomField {
             id: 1,
@@ -1125,7 +1307,7 @@ mod tests {
 
         let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
         let cache_path = temp_cache_path("status-exclude");
-        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+        let resolver = Resolver::with_cache_path(client, cache_path.clone(), &test_api_key());
 
         let ids = resolver
             .status_ids_excluding("PROJ", &["完了".to_string(), "存在しない状態".to_string()])
@@ -1145,7 +1327,7 @@ mod tests {
 
         let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
         let cache_path = temp_cache_path("issue-type-resolve");
-        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+        let resolver = Resolver::with_cache_path(client, cache_path.clone(), &test_api_key());
 
         let id = resolver
             .resolve_issue_type_id("PROJ", "タスク")
@@ -1183,7 +1365,7 @@ mod tests {
 
         let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
         let cache_path = temp_cache_path("priority-resolve");
-        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+        let resolver = Resolver::with_cache_path(client, cache_path.clone(), &test_api_key());
 
         let id = resolver.resolve_priority_id("中").await.unwrap();
         assert_eq!(id, 3);
@@ -1211,7 +1393,7 @@ mod tests {
 
         let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
         let cache_path = temp_cache_path("resolution-resolve");
-        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+        let resolver = Resolver::with_cache_path(client, cache_path.clone(), &test_api_key());
 
         let id = resolver.resolve_resolution_id("対応済み").await.unwrap();
         assert_eq!(id, 0);
@@ -1232,7 +1414,7 @@ mod tests {
 
         let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
         let cache_path = temp_cache_path("custom-field-resolve");
-        let resolver = Resolver::with_cache_path(client, cache_path.clone());
+        let resolver = Resolver::with_cache_path(client, cache_path.clone(), &test_api_key());
 
         let field = resolver.resolve_custom_field("PROJ", "環境").await.unwrap();
         assert_eq!(field.id, 10);
