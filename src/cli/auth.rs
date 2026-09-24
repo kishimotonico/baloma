@@ -81,12 +81,13 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     Ok(())
 }
 
+/// 既存ファイルの内容をベースに認証情報だけ差し替える。フィールドを1つずつ
+/// 組み立て直すと、新しく増えた設定(permissions など)を書き忘れて落としかねないため。
 fn login_save_config(file_config: &Config, space_url: String, api_key: ApiKey) -> Config {
     Config {
         space_url: Some(space_url),
         api_key: Some(api_key),
-        default_project: file_config.default_project.clone(),
-        done_statuses: file_config.done_statuses.clone(),
+        ..file_config.clone()
     }
 }
 
@@ -269,6 +270,8 @@ struct StatusResult {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     #[test]
@@ -278,6 +281,7 @@ mod tests {
             api_key: Some(ApiKey::new("old-key")),
             default_project: Some("MYAPP".to_string()),
             done_statuses: Some(vec!["処理済み".to_string(), "完了".to_string()]),
+            permissions: None,
         };
 
         let to_save = login_save_config(
@@ -303,5 +307,27 @@ mod tests {
         );
 
         assert_eq!(to_save.done_statuses, None);
+    }
+
+    #[test]
+    fn login_save_config_preserves_permissions_from_file() {
+        let mut permissions = HashMap::new();
+        permissions.insert("default".to_string(), vec!["issue:read".to_string()]);
+        let file_config = Config {
+            space_url: Some("https://old.backlog.com".to_string()),
+            api_key: Some(ApiKey::new("old-key")),
+            default_project: Some("MYAPP".to_string()),
+            done_statuses: None,
+            permissions: Some(permissions.clone()),
+        };
+
+        let to_save = login_save_config(
+            &file_config,
+            "https://example.backlog.com".to_string(),
+            ApiKey::new("new-key"),
+        );
+
+        assert_eq!(to_save.permissions, Some(permissions));
+        assert_eq!(to_save.default_project.as_deref(), Some("MYAPP"));
     }
 }

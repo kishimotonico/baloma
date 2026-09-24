@@ -13,6 +13,7 @@ use crate::config::{self, LoadedConfig, ResolvedConfig};
 use crate::error::{BalomaError, ErrorKind};
 pub use crate::issue_key::{ClearableIssueKey, IssueKey};
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
+use crate::permission::PermissionLayers;
 use crate::resolver::{Resolver, custom_field_item_id};
 use crate::secrets::ApiKey;
 
@@ -237,6 +238,7 @@ impl Service {
             api_key,
             default_project,
             done_statuses: done_statuses.unwrap_or_else(config::default_done_statuses),
+            permissions: PermissionLayers::default(),
         };
         let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?;
         let resolver = Resolver::new(client.clone(), &resolved.space_url, &resolved.api_key);
@@ -254,6 +256,12 @@ impl Service {
 
     pub fn space_url(&self) -> &str {
         &self.resolved.space_url
+    }
+
+    /// 実効権限の検査に使う。第2段階で各操作の入口から呼ぶ(この段階では未参照)。
+    #[allow(dead_code)]
+    pub fn permissions(&self) -> &PermissionLayers {
+        &self.resolved.permissions
     }
 
     pub fn resolve_project_key(&self, project: Option<String>) -> Result<String, BalomaError> {
