@@ -11,6 +11,7 @@ baloma の設計・開発に関するドキュメントです。使い方はリ�
 
 このほかに次の資料があります。
 
+- [CONTEXT.md](../CONTEXT.md) — 用語集。仕様やコードで使う言葉の定義
 - [decisions/](decisions/) — 意思決定の記録。技術選定や仕様判断の経緯
 - [architecture-review.md](architecture-review.md) — 2026-08-26 時点の設計レビュー
 - references/ — 開発時に参照する外部資料の置き場(Backlog API リファレンスのローカルコピーなど。Git 管理外)

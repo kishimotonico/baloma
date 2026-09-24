@@ -227,7 +227,7 @@ baloma api /issues -f "projectId[]=123" -f "statusId[]=1" -f "statusId[]=2"
 - 成功時は `--json` の有無にかかわらずレスポンスを stdout に出す(JSON なら整形する)。`--json` はエラー出力の形式にのみ影響する
 - JSON でないレスポンス(画像など)は生バイトのまま出す。端末へ直接出そうとした場合はエラーにし、リダイレクトを促す
 
-将来の権限制御では `api` コマンドも対象にする構想です([config.md](config.md) の検討事項を参照)。
+権限制御では GET が `api:read`、それ以外が `api:write` の対象です([config.md](config.md) の権限制御を参照)。
 
 ## リクエストログの集計
 
@@ -289,7 +289,7 @@ Backlog API の数値エラーコード(1〜13)は `not_found` のような文�
 | 2 | 入力や設定の誤り、引数のパース失敗 | invalid_request, usage_error |
 | 3 | 認証エラー | authentication_error, mfa_required |
 | 4 | 対象が見つからない | not_found |
-| 5 | 権限・契約の制限 | forbidden, access_denied, licence_error |
+| 5 | 権限・契約の制限 | permission_denied, forbidden, access_denied, licence_error |
 | 6 | レートリミット | rate_limited |
 | 7 | API・ネットワークの障害 | api_error, too_large_file, internal_error |
 
