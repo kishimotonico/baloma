@@ -85,7 +85,7 @@ baloma/
 
 ### config
 
-- グローバル設定 `~/.config/baloma/config.toml` と環境変数 `BALOMA_*` を読み、優先順位に従ってマージした `Config` を返す(将来はリポジトリローカル設定 `.baloma.toml` もここでマージする)
+- グローバル設定 `~/.config/baloma/config.toml`、環境変数 `BALOMA_*`、ローカル設定 `.baloma.toml` を読み、優先順位に従ってマージした `Config` を返す
 - 詳細は [config.md](config.md)
 
 ### client
