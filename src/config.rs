@@ -66,8 +66,6 @@ pub struct ResolvedConfig {
     pub api_key: ApiKey,
     pub default_project: Option<String>,
     pub done_statuses: Vec<String>,
-    /// この段階では未参照(第2段階で service の入口から検査に使う)。
-    #[allow(dead_code)]
     pub permissions: PermissionLayers,
 }
 
