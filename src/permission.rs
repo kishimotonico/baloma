@@ -4,15 +4,17 @@
 //! `PermissionConfig` は1つの設定ファイル内の `[permissions]`(既定権限 + 個別設定)、
 //! `PermissionLayers` はグローバル層とローカル層から実効権限を求めて検査する型。
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::error::BalomaError;
+use crate::project_key::ProjectKey;
 
-/// 権限の対象リソース。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// 権限の対象リソース。並び順(issue → comment → attachment → api)は
+/// `Ord` の導出に使うため、宣言順を変えないこと。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Resource {
     Issue,
     Comment,
@@ -47,7 +49,8 @@ impl FromStr for Resource {
 }
 
 /// 権限の操作。read と write は独立していて、write は read を含まない。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// 並び順(read → write)は `Ord` の導出に使うため、宣言順を変えないこと。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Action {
     Read,
     Write,
@@ -76,7 +79,8 @@ impl FromStr for Action {
 }
 
 /// `issue:read` のような `リソース:操作` 形式の、一つの許可。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// フィールド順(resource → action)が `Ord` の導出結果を決めるため変えないこと。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Permission {
     resource: Resource,
     action: Action,
@@ -130,26 +134,9 @@ impl FromStr for Permission {
     }
 }
 
-/// グローバル設定に既定権限がないときの組み込みの既定権限。
-/// 課題・コメント・添付の読み書きと `api:read` を許し、`api:write` だけを許さない。
-pub fn builtin_default_permissions() -> HashSet<Permission> {
-    use Action::{Read, Write};
-    use Resource::{Api, Attachment, Comment, Issue};
-
-    [Issue, Comment, Attachment]
-        .into_iter()
-        .flat_map(|resource| {
-            [
-                Permission::new(resource, Read),
-                Permission::new(resource, Write),
-            ]
-        })
-        .chain([Permission::new(Api, Read)])
-        .collect()
-}
-
-/// すべての権限。ローカル設定で `default` が省略されたときの「制限なし」に使う。
-fn all_permissions() -> HashSet<Permission> {
+/// すべてのリソースの全権限を宣言順で列挙する。`builtin_default_permissions` と
+/// `all_permissions` の重複を避けるための共通部分。
+fn all_resource_action_pairs() -> impl Iterator<Item = Permission> {
     use Action::{Read, Write};
     use Resource::{Api, Attachment, Comment, Issue};
 
@@ -161,18 +148,19 @@ fn all_permissions() -> HashSet<Permission> {
                 Permission::new(resource, Write),
             ]
         })
+}
+
+/// グローバル設定に既定権限がないときの組み込みの既定権限。
+/// 課題・コメント・添付の読み書きと `api:read` を許し、`api:write` だけを許さない。
+pub fn builtin_default_permissions() -> BTreeSet<Permission> {
+    all_resource_action_pairs()
+        .filter(|permission| permission != &Permission::new(Resource::Api, Action::Write))
         .collect()
 }
 
-/// `key` が `[permissions]` の個別設定キーとして妥当か(Backlog のプロジェクトキー形式)。
-/// 英大文字で始まり、英大文字・数字・`_` からなる。
-fn is_valid_project_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_uppercase() => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+/// すべての権限。ローカル設定で `default` が省略されたときの「制限なし」に使う。
+fn all_permissions() -> BTreeSet<Permission> {
+    all_resource_action_pairs().collect()
 }
 
 const DEFAULT_KEY: &str = "default";
@@ -181,32 +169,37 @@ const DEFAULT_KEY: &str = "default";
 /// 個別設定(既定権限を丸ごと置き換える)を持つ。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PermissionConfig {
-    default: Option<HashSet<Permission>>,
-    projects: BTreeMap<String, HashSet<Permission>>,
+    default: Option<BTreeSet<Permission>>,
+    projects: BTreeMap<ProjectKey, BTreeSet<Permission>>,
 }
 
 impl PermissionConfig {
     /// TOML から読んだ生の `[permissions]`(キー→権限文字列の配列)を検証して構築する。
     ///
     /// 検証規則(config.md 準拠):
-    /// - キーは `default`(小文字のみ予約)か、Backlog のプロジェクトキー(英大文字始まり、
-    ///   英大文字・数字・`_`)。それ以外は設定エラー
+    /// - キーは `default`(小文字のみ予約。大文字化の前に判定する)か、Backlog の
+    ///   プロジェクトキー(英大文字始まり、英大文字・数字・`_`。大文字化はしない)。
+    ///   それ以外は設定エラー
     /// - 権限文字列は `リソース:操作` の形式で、未知の値は設定エラー
     /// - `api:*` は `default` にだけ書ける。個別設定に書くと設定エラー
-    /// - 権限の重複は許容する(`HashSet` で吸収)。`[]` は全拒否として扱う
+    /// - 権限の重複は許容する(`BTreeSet` で吸収)。`[]` は全拒否として扱う
     pub fn parse(raw: &BTreeMap<String, Vec<String>>) -> Result<Self, BalomaError> {
         let mut config = Self::default();
 
         for (key, values) in raw {
             let is_default = key == DEFAULT_KEY;
-            if !is_default && !is_valid_project_key(key) {
-                return Err(BalomaError::config_invalid_with_hint(
-                    format!("[permissions] のキーが不正です: {key}"),
-                    "default か、英大文字で始まり英大文字・数字・_ からなるプロジェクトキーを指定してください",
-                ));
-            }
+            let project_key = if is_default {
+                None
+            } else {
+                Some(ProjectKey::parse_strict(key).map_err(|_| {
+                    BalomaError::config_invalid_with_hint(
+                        format!("[permissions] のキーが不正です: {key}"),
+                        "default か、英大文字で始まり英大文字・数字・_ からなるプロジェクトキーを指定してください",
+                    )
+                })?)
+            };
 
-            let mut set = HashSet::with_capacity(values.len());
+            let mut set = BTreeSet::new();
             for value in values {
                 let permission: Permission = value.parse().map_err(|_| {
                     BalomaError::config_invalid_with_hint(
@@ -223,25 +216,25 @@ impl PermissionConfig {
                 set.insert(permission);
             }
 
-            if is_default {
-                config.default = Some(set);
+            if let Some(project_key) = project_key {
+                config.projects.insert(project_key, set);
             } else {
-                config.projects.insert(key.clone(), set);
+                config.default = Some(set);
             }
         }
 
         Ok(config)
     }
 
-    pub fn default_permissions(&self) -> Option<&HashSet<Permission>> {
+    pub fn default_permissions(&self) -> Option<&BTreeSet<Permission>> {
         self.default.as_ref()
     }
 
-    pub fn project_permissions(&self, project_key: &str) -> Option<&HashSet<Permission>> {
+    pub fn project_permissions(&self, project_key: &ProjectKey) -> Option<&BTreeSet<Permission>> {
         self.projects.get(project_key)
     }
 
-    pub fn project_keys(&self) -> impl Iterator<Item = &String> {
+    pub fn project_keys(&self) -> impl Iterator<Item = &ProjectKey> {
         self.projects.keys()
     }
 }
@@ -285,7 +278,7 @@ impl PermissionLayers {
 
     /// グローバル層でのプロジェクト `project_key` の権限。個別設定 → `default` →
     /// 組み込みの初期値の順に解決する。
-    fn global_project_permissions(&self, project_key: &str) -> HashSet<Permission> {
+    fn global_project_permissions(&self, project_key: &ProjectKey) -> BTreeSet<Permission> {
         match &self.global {
             Some(config) => config
                 .project_permissions(project_key)
@@ -297,7 +290,7 @@ impl PermissionLayers {
     }
 
     /// ローカル層でのプロジェクト `project_key` の権限。個別設定 → `default` → 制限なしの順に解決する。
-    fn local_project_permissions(&self, project_key: &str) -> HashSet<Permission> {
+    fn local_project_permissions(&self, project_key: &ProjectKey) -> BTreeSet<Permission> {
         match &self.local {
             Some(config) => config
                 .project_permissions(project_key)
@@ -309,20 +302,20 @@ impl PermissionLayers {
     }
 
     /// プロジェクト `project_key` の実効権限(グローバルとローカルの積集合)。
-    pub fn effective_project_permissions(&self, project_key: &str) -> HashSet<Permission> {
+    pub fn effective_project_permissions(&self, project_key: &ProjectKey) -> BTreeSet<Permission> {
         let global = self.global_project_permissions(project_key);
         let local = self.local_project_permissions(project_key);
         global.intersection(&local).copied().collect()
     }
 
-    fn global_default_permissions(&self) -> HashSet<Permission> {
+    fn global_default_permissions(&self) -> BTreeSet<Permission> {
         self.global
             .as_ref()
             .and_then(|config| config.default_permissions().cloned())
             .unwrap_or_else(builtin_default_permissions)
     }
 
-    fn local_default_permissions(&self) -> HashSet<Permission> {
+    fn local_default_permissions(&self) -> BTreeSet<Permission> {
         self.local
             .as_ref()
             .and_then(|config| config.default_permissions().cloned())
@@ -331,14 +324,14 @@ impl PermissionLayers {
 
     /// 既定権限の実効権限(グローバルの `default` か組み込みの初期値 と、
     /// ローカルの `default` か制限なし の積集合)。
-    pub fn effective_default_permissions(&self) -> HashSet<Permission> {
+    pub fn effective_default_permissions(&self) -> BTreeSet<Permission> {
         let global = self.global_default_permissions();
         let local = self.local_default_permissions();
         global.intersection(&local).copied().collect()
     }
 
     /// api の実効権限(既定権限の実効権限のうち `api:*` の部分)。
-    pub fn effective_api_permissions(&self) -> HashSet<Permission> {
+    pub fn effective_api_permissions(&self) -> BTreeSet<Permission> {
         self.effective_default_permissions()
             .into_iter()
             .filter(|permission| permission.resource() == Resource::Api)
@@ -346,7 +339,7 @@ impl PermissionLayers {
     }
 
     /// グローバル・ローカルのいずれかで個別設定が書かれているプロジェクトキーの一覧。
-    pub fn configured_project_keys(&self) -> BTreeSet<String> {
+    pub fn configured_project_keys(&self) -> BTreeSet<ProjectKey> {
         let mut keys = BTreeSet::new();
         if let Some(config) = &self.global {
             keys.extend(config.project_keys().cloned());
@@ -358,10 +351,9 @@ impl PermissionLayers {
     }
 
     /// プロジェクト `project_key` に対して `required` の権限をすべて満たすか確かめる。
-    /// `project_key` は呼び出し側で大文字正規化済みであること。
     pub fn check_project(
         &self,
-        project_key: &str,
+        project_key: &ProjectKey,
         required: &[Permission],
     ) -> Result<(), BalomaError> {
         let effective = self.effective_project_permissions(project_key);
@@ -374,7 +366,7 @@ impl PermissionLayers {
             Ok(())
         } else {
             Err(BalomaError::permission_denied_project(
-                project_key,
+                project_key.as_str(),
                 &missing,
             ))
         }
@@ -397,6 +389,10 @@ mod tests {
 
     fn perm(s: &str) -> Permission {
         s.parse().unwrap()
+    }
+
+    fn pk(s: &str) -> ProjectKey {
+        ProjectKey::parse_strict(s).unwrap()
     }
 
     fn map(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
@@ -457,16 +453,16 @@ mod tests {
         let config = PermissionConfig::parse(&raw).unwrap();
         assert_eq!(
             config.default_permissions().unwrap(),
-            &HashSet::from([perm("issue:read"), perm("comment:read")])
+            &BTreeSet::from([perm("issue:read"), perm("comment:read")])
         );
         assert_eq!(
-            config.project_permissions("MYAPP").unwrap(),
-            &HashSet::from([perm("issue:read"), perm("issue:write")])
+            config.project_permissions(&pk("MYAPP")).unwrap(),
+            &BTreeSet::from([perm("issue:read"), perm("issue:write")])
         );
         // DEFAULT is a valid project key distinct from the reserved lowercase "default"
         assert_eq!(
-            config.project_permissions("DEFAULT").unwrap(),
-            &HashSet::from([perm("issue:read")])
+            config.project_permissions(&pk("DEFAULT")).unwrap(),
+            &BTreeSet::from([perm("issue:read")])
         );
     }
 
@@ -501,11 +497,11 @@ mod tests {
         let config = PermissionConfig::parse(&raw).unwrap();
         assert_eq!(
             config.default_permissions().unwrap(),
-            &HashSet::from([perm("issue:read")])
+            &BTreeSet::from([perm("issue:read")])
         );
         assert_eq!(
-            config.project_permissions("MYAPP").unwrap(),
-            &HashSet::new()
+            config.project_permissions(&pk("MYAPP")).unwrap(),
+            &BTreeSet::new()
         );
     }
 
@@ -513,12 +509,12 @@ mod tests {
     fn effective_permissions_use_builtin_default_when_global_unconfigured() {
         let layers = PermissionLayers::default();
         assert_eq!(
-            layers.effective_project_permissions("MYAPP"),
+            layers.effective_project_permissions(&pk("MYAPP")),
             builtin_default_permissions()
         );
         assert_eq!(
             layers.effective_api_permissions(),
-            HashSet::from([perm("api:read")])
+            BTreeSet::from([perm("api:read")])
         );
     }
 
@@ -532,13 +528,13 @@ mod tests {
         let layers = PermissionLayers::new(None, Some(global), None, None);
 
         assert_eq!(
-            layers.effective_project_permissions("INFRA"),
-            HashSet::from([perm("issue:read")])
+            layers.effective_project_permissions(&pk("INFRA")),
+            BTreeSet::from([perm("issue:read")])
         );
         // MYAPP has no individual setting, falls back to default
         assert_eq!(
-            layers.effective_project_permissions("MYAPP"),
-            HashSet::from([
+            layers.effective_project_permissions(&pk("MYAPP")),
+            BTreeSet::from([
                 perm("issue:read"),
                 perm("issue:write"),
                 perm("comment:read")
@@ -553,12 +549,12 @@ mod tests {
 
         // MYAPP is restricted by its individual local setting
         assert_eq!(
-            layers.effective_project_permissions("MYAPP"),
-            HashSet::from([perm("issue:read")])
+            layers.effective_project_permissions(&pk("MYAPP")),
+            BTreeSet::from([perm("issue:read")])
         );
         // other projects are unrestricted locally, so global builtin default applies
         assert_eq!(
-            layers.effective_project_permissions("OTHER"),
+            layers.effective_project_permissions(&pk("OTHER")),
             builtin_default_permissions()
         );
     }
@@ -574,8 +570,8 @@ mod tests {
         let layers = PermissionLayers::new(None, Some(global), None, Some(local));
 
         assert_eq!(
-            layers.effective_project_permissions("INFRA"),
-            HashSet::from([perm("issue:read")])
+            layers.effective_project_permissions(&pk("INFRA")),
+            BTreeSet::from([perm("issue:read")])
         );
     }
 
@@ -588,7 +584,7 @@ mod tests {
         // local layer has no config, so it is unrestricted; global default allows both
         assert_eq!(
             layers.effective_api_permissions(),
-            HashSet::from([perm("api:read"), perm("api:write")])
+            BTreeSet::from([perm("api:read"), perm("api:write")])
         );
     }
 
@@ -598,7 +594,7 @@ mod tests {
         let layers = PermissionLayers::new(None, Some(global), None, None);
 
         let error = layers
-            .check_project("MYAPP", &[perm("issue:read"), perm("issue:write")])
+            .check_project(&pk("MYAPP"), &[perm("issue:read"), perm("issue:write")])
             .unwrap_err();
         assert_eq!(error.code(), "permission_denied");
         assert!(error.message.contains("MYAPP"));
@@ -611,7 +607,7 @@ mod tests {
         let layers = PermissionLayers::default();
         assert!(
             layers
-                .check_project("MYAPP", &[perm("issue:read"), perm("issue:write")])
+                .check_project(&pk("MYAPP"), &[perm("issue:read"), perm("issue:write")])
                 .is_ok()
         );
     }
@@ -642,7 +638,7 @@ mod tests {
         assert_eq!(layers.local_config_path(), Some(local_path.as_path()));
         assert_eq!(
             layers.configured_project_keys(),
-            BTreeSet::from(["MYAPP".to_string(), "INFRA".to_string()])
+            BTreeSet::from([pk("MYAPP"), pk("INFRA")])
         );
     }
 
@@ -662,8 +658,8 @@ mod tests {
             ("INFRA", &["issue:read"]),
         ]))
         .unwrap();
-        let mut keys: Vec<&String> = config.project_keys().collect();
+        let mut keys: Vec<&ProjectKey> = config.project_keys().collect();
         keys.sort();
-        assert_eq!(keys, vec!["INFRA", "MYAPP"]);
+        assert_eq!(keys, vec![&pk("INFRA"), &pk("MYAPP")]);
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use clap::{Args, Subcommand};
 
@@ -9,7 +9,7 @@ use crate::config::{self, Config, ConfigSource, LoadedConfig};
 use crate::error::BalomaError;
 use crate::models::User;
 use crate::output::{Output, OutputFormat};
-use crate::permission::{Action, Permission, PermissionLayers, Resource};
+use crate::permission::{Permission, PermissionLayers};
 use crate::secrets::ApiKey;
 use crate::service::Service;
 
@@ -226,24 +226,10 @@ fn source_label(source: ConfigSource) -> &'static str {
     }
 }
 
-/// 権限の並び順は固定(issue → comment → attachment → api、read → write)。
-const PERMISSION_ORDER: [Permission; 8] = [
-    Permission::new(Resource::Issue, Action::Read),
-    Permission::new(Resource::Issue, Action::Write),
-    Permission::new(Resource::Comment, Action::Read),
-    Permission::new(Resource::Comment, Action::Write),
-    Permission::new(Resource::Attachment, Action::Read),
-    Permission::new(Resource::Attachment, Action::Write),
-    Permission::new(Resource::Api, Action::Read),
-    Permission::new(Resource::Api, Action::Write),
-];
-
-fn ordered_permission_strings(permissions: &HashSet<Permission>) -> Vec<String> {
-    PERMISSION_ORDER
-        .iter()
-        .filter(|permission| permissions.contains(permission))
-        .map(Permission::to_string)
-        .collect()
+/// 権限の並び順は `Permission` の `Ord`(issue → comment → attachment → api、
+/// read → write)にそのまま従う。`BTreeSet` はその順で走査される。
+fn ordered_permission_strings(permissions: &BTreeSet<Permission>) -> Vec<String> {
+    permissions.iter().map(Permission::to_string).collect()
 }
 
 /// `auth status` で表示する権限まわりの情報。テキスト・JSON 両方の出力元になる。
@@ -262,7 +248,7 @@ fn permission_status(layers: &PermissionLayers) -> PermissionStatus {
         .map(|key| {
             let permissions =
                 ordered_permission_strings(&layers.effective_project_permissions(&key));
-            (key, permissions)
+            (key.to_string(), permissions)
         })
         .collect();
 
