@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::error::BalomaError;
 use crate::issue_key::IssueKey;
 use crate::models::{ChangeLogEntry, Comment, Issue, issue_url};
+use crate::project_key::ProjectKey;
 use crate::service::{ATTACHMENT_READ, AttachmentNaming, COMMENT_READ, ISSUE_READ, Service};
 
 #[derive(Debug, Clone)]
@@ -56,7 +57,7 @@ pub async fn export_issues(
     if !input.no_attachments {
         required.push(ATTACHMENT_READ);
     }
-    let mut project_keys: Vec<&str> = keys.iter().map(|key| key.project_key()).collect();
+    let mut project_keys: Vec<&ProjectKey> = keys.iter().map(|key| key.project_key()).collect();
     project_keys.sort_unstable();
     project_keys.dedup();
     for project_key in project_keys {

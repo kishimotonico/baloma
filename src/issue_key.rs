@@ -2,6 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::error::BalomaError;
+use crate::project_key::ProjectKey;
 
 const ISSUE_KEY_FORMAT_HINT: &str = "PROJ-123 のような形式で指定してください";
 
@@ -13,13 +14,13 @@ const ISSUE_KEY_FORMAT_HINT: &str = "PROJ-123 のような形式で指定して�
 /// 仕様上受け付けない。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct IssueKey {
-    project_key: String,
+    project_key: ProjectKey,
     number: u64,
 }
 
 impl IssueKey {
     /// この課題が属するプロジェクトのキー(大文字に正規化済み)。
-    pub fn project_key(&self) -> &str {
+    pub fn project_key(&self) -> &ProjectKey {
         &self.project_key
     }
 
@@ -71,22 +72,15 @@ impl FromStr for IssueKey {
     }
 }
 
-/// `<プロジェクトキー>-<番号>` を検証する。プロジェクトキーは英字で始まり、
-/// 英字・数字・`_` からなる(小文字は大文字に正規化)。番号は 1 以上の整数。
+/// `<プロジェクトキー>-<番号>` を検証する。プロジェクトキーの文法は
+/// [`ProjectKey::parse_relaxed`] に委ねる(小文字は大文字に正規化)。番号は 1 以上の整数。
 fn parse(s: &str) -> Option<IssueKey> {
     let (project, number) = s.rsplit_once('-')?;
-    if project.is_empty() || number.is_empty() {
+    if number.is_empty() {
         return None;
     }
 
-    let mut chars = project.chars();
-    let first = chars.next()?;
-    if !first.is_ascii_alphabetic() {
-        return None;
-    }
-    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return None;
-    }
+    let project_key = ProjectKey::parse_relaxed(project).ok()?;
 
     let number: u64 = number.parse().ok()?;
     if number == 0 {
@@ -94,7 +88,7 @@ fn parse(s: &str) -> Option<IssueKey> {
     }
 
     Some(IssueKey {
-        project_key: project.to_ascii_uppercase(),
+        project_key,
         number,
     })
 }
@@ -126,7 +120,7 @@ mod tests {
     #[test]
     fn parses_valid_key() {
         let key: IssueKey = "PROJ-123".parse().unwrap();
-        assert_eq!(key.project_key(), "PROJ");
+        assert_eq!(key.project_key().as_str(), "PROJ");
         assert_eq!(key.number(), 123);
         assert_eq!(key.to_string(), "PROJ-123");
     }
@@ -134,7 +128,7 @@ mod tests {
     #[test]
     fn normalizes_lowercase_project_key() {
         let key: IssueKey = "proj-123".parse().unwrap();
-        assert_eq!(key.project_key(), "PROJ");
+        assert_eq!(key.project_key().as_str(), "PROJ");
         assert_eq!(key.to_string(), "PROJ-123");
     }
 

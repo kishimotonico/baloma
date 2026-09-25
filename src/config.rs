@@ -861,8 +861,10 @@ default = ["issue:read", "comment:read"]
         let loaded = merge_config_with_local(Some(file), Some(local), &env(&[])).unwrap();
         let resolved = loaded.resolve().unwrap();
         assert_eq!(
-            resolved.permissions.effective_project_permissions("INFRA"),
-            std::collections::HashSet::from(["issue:read".parse().unwrap()])
+            resolved
+                .permissions
+                .effective_project_permissions(&"INFRA".parse().unwrap()),
+            std::collections::BTreeSet::from(["issue:read".parse().unwrap()])
         );
     }
 

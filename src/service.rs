@@ -14,6 +14,7 @@ use crate::error::{BalomaError, ErrorKind};
 pub use crate::issue_key::{ClearableIssueKey, IssueKey};
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
 use crate::permission::{Action, Permission, PermissionLayers, Resource};
+pub use crate::project_key::ProjectKey;
 use crate::resolver::{Resolver, custom_field_item_id};
 use crate::secrets::ApiKey;
 
@@ -58,7 +59,7 @@ pub struct Service {
 
 #[derive(Debug, Clone)]
 pub struct IssueListInput {
-    pub project: Option<String>,
+    pub project: Option<ProjectKey>,
     pub statuses: Vec<String>,
     pub assignees: Vec<String>,
     pub keyword: Option<String>,
@@ -124,7 +125,7 @@ pub struct AttachmentDownloadResult {
 
 #[derive(Debug, Clone)]
 pub struct IssueCreateInput {
-    pub project: Option<String>,
+    pub project: Option<ProjectKey>,
     pub issue_type: String,
     pub summary: String,
     pub description: Option<String>,
@@ -193,7 +194,7 @@ pub struct AttachAddResult {
 
 #[derive(Debug, Clone)]
 pub struct ApiRequestInput {
-    pub method: String,
+    pub method: reqwest::Method,
     pub path: String,
     pub params: Vec<ApiParameter>,
 }
@@ -274,15 +275,30 @@ impl Service {
         &self.resolved.permissions
     }
 
-    pub fn resolve_project_key(&self, project: Option<String>) -> Result<String, BalomaError> {
+    /// `--project` (既に検証済みの `ProjectKey`)が指定されていればそれを使い、
+    /// 省略時は設定の `default_project`(未検証の生文字列)をここで検証する。
+    /// `--project` は CLI の value_parser で不正値を弾くため API を呼ばずに失敗するが、
+    /// `default_project` は設定ファイル・環境変数由来なのでここで検証しないと、
+    /// 数値のプロジェクト ID などで `[permissions]` の個別設定を迂回できてしまう。
+    pub fn resolve_project_key(
+        &self,
+        project: Option<ProjectKey>,
+    ) -> Result<ProjectKey, BalomaError> {
         match project {
-            Some(key) => Ok(key.to_uppercase()),
-            None => self
-                .resolved
-                .default_project
-                .clone()
-                .map(|p| p.to_uppercase())
-                .ok_or_else(BalomaError::project_required),
+            Some(key) => Ok(key),
+            None => {
+                let raw = self
+                    .resolved
+                    .default_project
+                    .clone()
+                    .ok_or_else(BalomaError::project_required)?;
+                ProjectKey::parse_relaxed(&raw).map_err(|_| {
+                    BalomaError::config_invalid_with_hint(
+                        format!("default_project の値が不正です: {raw}"),
+                        "英字で始まり、英字・数字・_ からなるプロジェクトキーを指定してください",
+                    )
+                })
+            }
         }
     }
 
@@ -291,14 +307,17 @@ impl Service {
         let project_key = self.resolve_project_key(input.project)?;
         self.permissions()
             .check_project(&project_key, &[ISSUE_READ])?;
-        let project_id = self.resolver.resolve_project_id(&project_key).await?;
+        let project_id = self
+            .resolver
+            .resolve_project_id(project_key.as_str())
+            .await?;
 
         let mut params: Vec<Param> = vec![Param::new("projectId[]", project_id.to_string())];
 
         if input.statuses.is_empty() && !input.include_done {
             let status_ids = self
                 .resolver
-                .status_ids_excluding(&project_key, &self.resolved.done_statuses)
+                .status_ids_excluding(project_key.as_str(), &self.resolved.done_statuses)
                 .await?;
             if status_ids.is_empty() {
                 return Ok(IssueListResult {
@@ -314,7 +333,7 @@ impl Service {
             for status_name in &input.statuses {
                 let status_id = self
                     .resolver
-                    .resolve_status_id(&project_key, status_name)
+                    .resolve_status_id(project_key.as_str(), status_name)
                     .await?;
                 params.push(Param::new("statusId[]", status_id.to_string()));
             }
@@ -323,7 +342,7 @@ impl Service {
         for assignee in &input.assignees {
             let assignee_id = self
                 .resolver
-                .resolve_assignee_id(&project_key, assignee)
+                .resolve_assignee_id(project_key.as_str(), assignee)
                 .await?;
             params.push(Param::new("assigneeId[]", assignee_id.to_string()));
         }
@@ -626,11 +645,14 @@ impl Service {
         let project_key = self.resolve_project_key(input.project)?;
         self.permissions()
             .check_project(&project_key, &[ISSUE_WRITE])?;
-        let project_id = self.resolver.resolve_project_id(&project_key).await?;
+        let project_id = self
+            .resolver
+            .resolve_project_id(project_key.as_str())
+            .await?;
 
         let issue_type_id = self
             .resolver
-            .resolve_issue_type_id(&project_key, &input.issue_type)
+            .resolve_issue_type_id(project_key.as_str(), &input.issue_type)
             .await?;
 
         let priority_name = input.priority.as_deref().unwrap_or(DEFAULT_PRIORITY);
@@ -650,7 +672,7 @@ impl Service {
         if let Some(assignee) = &input.assignee {
             let assignee_id = self
                 .resolver
-                .resolve_assignee_id(&project_key, assignee)
+                .resolve_assignee_id(project_key.as_str(), assignee)
                 .await?;
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
@@ -662,7 +684,7 @@ impl Service {
         )?);
 
         params.extend(
-            self.resolve_custom_field_params(&project_key, &input.fields)
+            self.resolve_custom_field_params(project_key.as_str(), &input.fields)
                 .await?,
         );
 
@@ -676,7 +698,7 @@ impl Service {
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub async fn update_issue(&self, input: IssueUpdateInput) -> Result<Issue, BalomaError> {
         let issue_key = input.issue_key.clone();
-        let project_key = issue_key.project_key().to_string();
+        let project_key = issue_key.project_key().clone();
         self.permissions()
             .check_project(&project_key, &[ISSUE_WRITE])?;
 
@@ -693,7 +715,7 @@ impl Service {
         if let Some(issue_type) = &input.issue_type {
             let issue_type_id = self
                 .resolver
-                .resolve_issue_type_id(&project_key, issue_type)
+                .resolve_issue_type_id(project_key.as_str(), issue_type)
                 .await?;
             params.push(Param::new("issueTypeId", issue_type_id.to_string()));
         }
@@ -701,7 +723,7 @@ impl Service {
         if let Some(status) = &input.status {
             let status_id = self
                 .resolver
-                .resolve_status_id(&project_key, status)
+                .resolve_status_id(project_key.as_str(), status)
                 .await?;
             params.push(Param::new("statusId", status_id.to_string()));
         }
@@ -714,7 +736,7 @@ impl Service {
         if let Some(assignee) = &input.assignee {
             let assignee_id = self
                 .resolver
-                .resolve_assignee_id(&project_key, assignee)
+                .resolve_assignee_id(project_key.as_str(), assignee)
                 .await?;
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
@@ -735,7 +757,7 @@ impl Service {
         )?);
 
         params.extend(
-            self.resolve_custom_field_params(&project_key, &input.fields)
+            self.resolve_custom_field_params(project_key.as_str(), &input.fields)
                 .await?,
         );
 
@@ -836,7 +858,7 @@ impl Service {
 
     #[tracing::instrument(skip_all)]
     pub async fn api_request(&self, input: ApiRequestInput) -> Result<ApiResponse, BalomaError> {
-        let required = if input.method.eq_ignore_ascii_case("GET") {
+        let required = if input.method == reqwest::Method::GET {
             API_READ
         } else {
             API_WRITE
@@ -851,11 +873,10 @@ impl Service {
             .map(|param| Param::new(param.name, param.value))
             .collect();
 
-        let method = reqwest::Method::from_bytes(input.method.as_bytes()).map_err(|_| {
-            BalomaError::internal_error(format!("不正な HTTP メソッド: {}", input.method))
-        })?;
-
-        let response = self.client.request_raw(method, &path, &params).await?;
+        let response = self
+            .client
+            .request_raw(input.method, &path, &params)
+            .await?;
 
         let is_json = response
             .headers()
@@ -1632,7 +1653,7 @@ mod tests {
 
         let result = service
             .list_issues(IssueListInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 statuses: vec![],
                 assignees: vec![],
                 keyword: None,
@@ -1673,7 +1694,7 @@ mod tests {
 
         let result = service
             .list_issues(IssueListInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 statuses: vec![],
                 assignees: vec![],
                 keyword: None,
@@ -1724,7 +1745,7 @@ mod tests {
 
         let result = service
             .list_issues(IssueListInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 statuses: vec![],
                 assignees: vec![],
                 keyword: None,
@@ -1775,7 +1796,7 @@ mod tests {
 
         let result = service
             .list_issues(IssueListInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 statuses: vec![],
                 assignees: vec![],
                 keyword: None,
@@ -1816,7 +1837,7 @@ mod tests {
 
         service
             .list_issues(IssueListInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 statuses: vec![],
                 assignees: vec![],
                 keyword: None,
@@ -1871,7 +1892,7 @@ mod tests {
 
         let result = service
             .list_issues(IssueListInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 statuses: vec![],
                 assignees: vec![],
                 keyword: None,
@@ -1906,7 +1927,7 @@ mod tests {
 
         service
             .list_issues(IssueListInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 statuses: vec!["完了".to_string()],
                 assignees: vec![],
                 keyword: None,
@@ -2328,7 +2349,7 @@ mod tests {
 
         let issue = service
             .create_issue(IssueCreateInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 issue_type: "タスク".to_string(),
                 summary: "新機能".to_string(),
                 description: None,
@@ -2366,7 +2387,7 @@ mod tests {
 
         service
             .create_issue(IssueCreateInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 issue_type: "タスク".to_string(),
                 summary: "新機能".to_string(),
                 description: None,
@@ -2408,7 +2429,7 @@ mod tests {
 
         service
             .create_issue(IssueCreateInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 issue_type: "タスク".to_string(),
                 summary: "新機能".to_string(),
                 description: None,
@@ -2446,7 +2467,7 @@ mod tests {
 
         let err = service
             .create_issue(IssueCreateInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 issue_type: "タスク".to_string(),
                 summary: "新機能".to_string(),
                 description: None,
@@ -2496,7 +2517,7 @@ mod tests {
 
         service
             .create_issue(IssueCreateInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 issue_type: "タスク".to_string(),
                 summary: "新機能".to_string(),
                 description: None,
@@ -2533,7 +2554,7 @@ mod tests {
 
         service
             .create_issue(IssueCreateInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 issue_type: "タスク".to_string(),
                 summary: "新機能".to_string(),
                 description: None,
@@ -2558,7 +2579,7 @@ mod tests {
 
         let err = service
             .create_issue(IssueCreateInput {
-                project: Some("PROJ".to_string()),
+                project: Some("PROJ".parse().unwrap()),
                 issue_type: "タスク".to_string(),
                 summary: "新機能".to_string(),
                 description: None,

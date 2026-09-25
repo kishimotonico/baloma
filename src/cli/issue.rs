@@ -12,7 +12,7 @@ use crate::output::{
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, ClearableIssueKey,
     CommentAddInput, CommentListInput, CustomFieldAssignment, IssueCreateInput, IssueKey,
-    IssueListInput, IssueUpdateInput, Service, default_count,
+    IssueListInput, IssueUpdateInput, ProjectKey, Service, default_count,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -70,7 +70,7 @@ pub enum IssueCommand {
 pub struct ListArgs {
     /// プロジェクトキー(省略時は設定の default_project)
     #[arg(long)]
-    pub project: Option<String>,
+    pub project: Option<ProjectKey>,
 
     /// 状態名(繰り返し指定可、OR 条件)。指定時は完了扱いの既定フィルタは適用されない
     #[arg(long, conflicts_with = "include_done")]
@@ -114,7 +114,7 @@ pub struct ViewArgs {
 pub struct CreateArgs {
     /// プロジェクトキー(省略時は設定の default_project)
     #[arg(long)]
-    pub project: Option<String>,
+    pub project: Option<ProjectKey>,
 
     /// 種別名
     #[arg(long = "type")]
