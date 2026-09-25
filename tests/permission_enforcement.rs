@@ -59,6 +59,25 @@ fn parse_error(output: &std::process::Output) -> Value {
     serde_json::from_str(stderr.trim()).expect("stderr が JSON ではありません")
 }
 
+/// `GET /issues/{key}` などが返す課題 JSON。
+fn issue_json(key: &str, id: u64, project_id: u64) -> Value {
+    json!({
+        "id": id,
+        "projectId": project_id,
+        "issueKey": key,
+        "summary": format!("件名{id}"),
+        "description": "",
+        "issueType": { "id": 1, "name": "タスク" },
+        "status": { "id": 1, "projectId": project_id, "name": "未対応" },
+        "priority": { "id": 3, "name": "中" },
+        "assignee": null,
+        "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "created": "2026-07-23T06:10:15Z",
+        "updatedUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "updated": "2026-07-30T08:09:49Z",
+    })
+}
+
 #[test]
 fn issue_update_denied_when_local_config_is_read_only() {
     let home = TestHome::new("issue_update_denied_when_local_config_is_read_only");
@@ -182,7 +201,7 @@ fn issue_export_fetches_nothing_when_one_of_multiple_projects_is_denied() {
             .contains("SECOND")
     );
     catch_all.assert_calls(0);
-    assert!(!output_dir.exists() || std::fs::read_dir(&output_dir).unwrap().next().is_none());
+    assert!(!output_dir.exists());
 }
 
 #[test]
@@ -338,5 +357,326 @@ fn effective_permissions_are_intersection_of_global_and_local_default() {
     assert_eq!(output.status.code(), Some(5));
     let error = parse_error(&output);
     assert_eq!(error["error"]["code"], "permission_denied");
+    catch_all.assert_calls(0);
+}
+
+/// `issue create --parent` は親課題の取得(書き込みに伴う内部の読み取り)を
+/// 検査なしで行うため、親のプロジェクトに issue:read がなくても、
+/// 対象プロジェクトの issue:write だけで成功する。
+#[test]
+fn issue_create_with_parent_in_other_project_succeeds_with_write_only() {
+    let home = TestHome::new("issue_create_with_parent_in_other_project_succeeds_with_write_only");
+    home.write_global_config(concat!(
+        "[permissions]\n",
+        "default = []\n",
+        "TARGET = [\"issue:write\"]\n",
+    ));
+    let server = MockServer::start();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/TARGET")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .json_body(json!({"id": 1, "projectKey": "TARGET", "name": "Target"}));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/TARGET/issueTypes")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .json_body(json!([{ "id": 1, "name": "タスク" }]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/priorities")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .json_body(json!([{ "id": 3, "name": "中" }]));
+    });
+    // 親課題(別プロジェクト、issue:read なし)の取得は検査なしで許される
+    let parent_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PARENT-1")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_json("PARENT-1", 100, 2));
+    });
+    let create_mock = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v2/issues")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("projectId", "1")
+            .form_urlencoded_tuple("parentIssueId", "100");
+        then.status(200).json_body(issue_json("TARGET-1", 99, 1));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "--json",
+            "issue",
+            "create",
+            "--project",
+            "TARGET",
+            "--type",
+            "タスク",
+            "--summary",
+            "新機能",
+            "--parent",
+            "PARENT-1",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    parent_mock.assert();
+    create_mock.assert();
+}
+
+/// `issue update --parent` も同様に、対象プロジェクトの issue:write だけで
+/// 別プロジェクトの親課題を参照できる。
+#[test]
+fn issue_update_with_parent_in_other_project_succeeds_with_write_only() {
+    let home = TestHome::new("issue_update_with_parent_in_other_project_succeeds_with_write_only");
+    home.write_global_config(concat!(
+        "[permissions]\n",
+        "default = []\n",
+        "TARGET = [\"issue:write\"]\n",
+    ));
+    let server = MockServer::start();
+
+    let parent_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PARENT-1")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(issue_json("PARENT-1", 100, 2));
+    });
+    let update_mock = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/api/v2/issues/TARGET-1")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("summary", "新しい件名")
+            .form_urlencoded_tuple("parentIssueId", "100");
+        then.status(200).json_body(issue_json("TARGET-1", 1, 1));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "--json",
+            "issue",
+            "update",
+            "TARGET-1",
+            "--summary",
+            "新しい件名",
+            "--parent",
+            "PARENT-1",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    parent_mock.assert();
+    update_mock.assert();
+}
+
+/// `issue attach add` は添付一覧の取得(書き込みに伴う内部の読み取り)を
+/// 検査なしで行うため、attachment:read なしでも attachment:write だけで成功する。
+#[test]
+fn issue_attach_add_succeeds_with_attachment_write_only() {
+    let home = TestHome::new("issue_attach_add_succeeds_with_attachment_write_only");
+    home.write_global_config(concat!(
+        "[permissions]\n",
+        "default = []\n",
+        "PROJ = [\"attachment:write\"]\n",
+    ));
+    let server = MockServer::start();
+
+    let file_path = home.0.join("upload.txt");
+    std::fs::write(&file_path, b"hello").unwrap();
+
+    // 既存添付の一覧取得(attachment:read なしでも呼ばれる)
+    let list_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-1/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+    let upload_mock = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v2/space/attachment")
+            .query_param("apiKey", "test-key");
+        then.status(200)
+            .json_body(json!({"id": 999, "name": "upload.txt", "size": 5}));
+    });
+    let update_mock = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/api/v2/issues/PROJ-1")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("attachmentId[]", "999");
+        then.status(200).json_body({
+            let mut issue = issue_json("PROJ-1", 1, 1);
+            issue["attachments"] = json!([{"id": 999, "name": "upload.txt", "size": 5}]);
+            issue
+        });
+    });
+
+    let output = baloma(&home)
+        .args([
+            "--json",
+            "issue",
+            "attach",
+            "add",
+            "PROJ-1",
+            file_path.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    list_mock.assert();
+    upload_mock.assert();
+    update_mock.assert();
+}
+
+/// 権限がないコマンドは、API を一切呼ばずに `permission_denied`(終了コード 5)
+/// で拒否されることを、コマンドと必要な権限の組ごとに確かめる。
+#[test]
+fn commands_are_denied_without_calling_api_when_permission_is_missing() {
+    let home = TestHome::new("commands_are_denied_without_calling_api_when_permission_is_missing");
+    let repo = LocalRepo::new(&home, "deny_all", "[permissions]\ndefault = []\n");
+    let server = MockServer::start();
+    let catch_all = server.mock(|when, then| {
+        when.any_request();
+        then.status(500).json_body(json!({"unexpected": true}));
+    });
+
+    let attach_file = home.0.join("upload.txt");
+    std::fs::write(&attach_file, b"hello").unwrap();
+    let attach_file = attach_file.to_str().unwrap().to_string();
+    let download_dir = home.0.join("downloads");
+    let download_dir = download_dir.to_str().unwrap().to_string();
+
+    let cases: Vec<(&str, Vec<String>, &str)> = vec![
+        (
+            "issue list",
+            vec!["issue", "list", "--project", "PROJ"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            "issue:read",
+        ),
+        (
+            "issue view",
+            vec!["issue", "view", "PROJ-1"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            "issue:read",
+        ),
+        (
+            "issue create",
+            vec![
+                "issue",
+                "create",
+                "--project",
+                "PROJ",
+                "--type",
+                "タスク",
+                "--summary",
+                "件名",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            "issue:write",
+        ),
+        (
+            "issue comment list",
+            vec!["issue", "comment", "list", "PROJ-1"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            "comment:read",
+        ),
+        (
+            "issue attach list",
+            vec!["issue", "attach", "list", "PROJ-1"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            "attachment:read",
+        ),
+        (
+            "issue attach download",
+            vec![
+                "issue",
+                "attach",
+                "download",
+                "PROJ-1",
+                "--all",
+                "-o",
+                &download_dir,
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            "attachment:read",
+        ),
+        (
+            "issue attach add",
+            vec!["issue", "attach", "add", "PROJ-1", &attach_file]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            "attachment:write",
+        ),
+    ];
+
+    for (name, args, permission) in cases {
+        let mut full_args = vec!["--json".to_string()];
+        full_args.extend(args);
+
+        let output = baloma(&home)
+            .current_dir(&repo.0)
+            .args(&full_args)
+            .env("BALOMA_SPACE_URL", server.base_url())
+            .env("BALOMA_API_KEY", "test-key")
+            .output()
+            .unwrap();
+
+        assert_eq!(
+            output.status.code(),
+            Some(5),
+            "{name}: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let error = parse_error(&output);
+        assert_eq!(error["error"]["code"], "permission_denied", "{name}");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(permission),
+            "{name}: message did not mention {permission}"
+        );
+    }
+
     catch_all.assert_calls(0);
 }
