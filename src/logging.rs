@@ -107,6 +107,7 @@ fn create_log_dir(log_dir: &Path) -> io::Result<()> {
             builder.recursive(true).mode(0o700).create(log_dir)?;
         }
 
+        // Windows ではユーザープロファイル配下の既定のアクセス権に任せる
         #[cfg(not(unix))]
         {
             fs::create_dir_all(log_dir)?;

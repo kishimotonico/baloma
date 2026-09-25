@@ -247,6 +247,7 @@ fn write_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
         use std::os::unix::fs::PermissionsExt;
         fs::Permissions::from_mode(0o600)
     };
+    // Windows ではユーザープロファイル配下の既定のアクセス権に任せる
     #[cfg(not(unix))]
     let permissions = fs::Permissions::readonly(false);
     file.as_file_mut()
