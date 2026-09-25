@@ -5,7 +5,7 @@ use clap::{Args, Subcommand};
 use super::CLI_HELP_TEMPLATE;
 use serde::Serialize;
 
-use crate::config::{self, Config, ConfigSource, LoadedConfig};
+use crate::config::{self, ConfigSource, LoadedConfig};
 use crate::error::BalomaError;
 use crate::models::User;
 use crate::output::{Output, OutputFormat};
@@ -59,9 +59,7 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     )?;
     let user = service.current_user().await?;
 
-    let to_save = login_save_config(&file_config, space_url, api_key);
-
-    let path = config::save(&to_save)?;
+    let path = config::save_login(&space_url, &api_key)?;
     output.note(format!("設定を保存しました: {}", path.display()));
 
     match output.format() {
@@ -74,7 +72,7 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
         }
         OutputFormat::Json => {
             let data = LoginResult {
-                space_url: to_save.space_url.clone().unwrap_or_default(),
+                space_url,
                 user: user.into(),
             };
             output.write_json_data(&data)?;
@@ -82,16 +80,6 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     }
 
     Ok(())
-}
-
-/// 既存ファイルの内容をベースに認証情報だけ差し替える。フィールドを1つずつ
-/// 組み立て直すと、新しく増えた設定(permissions など)を書き忘れて落としかねないため。
-fn login_save_config(file_config: &Config, space_url: String, api_key: ApiKey) -> Config {
-    Config {
-        space_url: Some(space_url),
-        api_key: Some(api_key),
-        ..file_config.clone()
-    }
 }
 
 async fn logout(output: &Output) -> Result<(), BalomaError> {
@@ -385,69 +373,5 @@ impl From<PermissionStatus> for PermissionStatusJson {
             api: status.api,
             projects: status.projects,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-
-    #[test]
-    fn login_save_config_preserves_done_statuses_from_file() {
-        let file_config = Config {
-            space_url: Some("https://old.backlog.com".to_string()),
-            api_key: Some(ApiKey::new("old-key")),
-            default_project: Some("MYAPP".to_string()),
-            done_statuses: Some(vec!["処理済み".to_string(), "完了".to_string()]),
-            permissions: None,
-        };
-
-        let to_save = login_save_config(
-            &file_config,
-            "https://example.backlog.com".to_string(),
-            ApiKey::new("new-key"),
-        );
-
-        assert_eq!(
-            to_save.done_statuses,
-            Some(vec!["処理済み".to_string(), "完了".to_string()])
-        );
-    }
-
-    #[test]
-    fn login_save_config_omits_done_statuses_when_not_in_file() {
-        let file_config = Config::default();
-
-        let to_save = login_save_config(
-            &file_config,
-            "https://example.backlog.com".to_string(),
-            ApiKey::new("new-key"),
-        );
-
-        assert_eq!(to_save.done_statuses, None);
-    }
-
-    #[test]
-    fn login_save_config_preserves_permissions_from_file() {
-        let mut permissions = BTreeMap::new();
-        permissions.insert("default".to_string(), vec!["issue:read".to_string()]);
-        let file_config = Config {
-            space_url: Some("https://old.backlog.com".to_string()),
-            api_key: Some(ApiKey::new("old-key")),
-            default_project: Some("MYAPP".to_string()),
-            done_statuses: None,
-            permissions: Some(permissions.clone()),
-        };
-
-        let to_save = login_save_config(
-            &file_config,
-            "https://example.backlog.com".to_string(),
-            ApiKey::new("new-key"),
-        );
-
-        assert_eq!(to_save.permissions, Some(permissions));
-        assert_eq!(to_save.default_project.as_deref(), Some("MYAPP"));
     }
 }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 use serde::Deserialize;
+use toml_edit::{DocumentMut, value};
 use url::Url;
 
 use crate::error::BalomaError;
@@ -47,8 +48,9 @@ pub struct Config {
     pub default_project: Option<String>,
     #[serde(default)]
     pub done_statuses: Option<Vec<String>>,
-    /// `[permissions]` の生のテーブル(キー→権限文字列の配列)。検証は行わず、
-    /// そのまま保持して書き戻しに使う。検証済みの形は `LoadedConfig` が持つ。
+    /// `[permissions]` の生のテーブル(キー→権限文字列の配列)。読み込み時の検証入力として
+    /// 使うだけで、書き戻しには使わない(書き戻しは `save_login` / `remove_api_key_from_file`
+    /// が toml_edit でファイルを直接編集する)。検証済みの形は `LoadedConfig` が持つ。
     #[serde(default)]
     pub permissions: Option<BTreeMap<String, Vec<String>>>,
 }
@@ -134,11 +136,11 @@ pub fn load() -> Result<LoadedConfig, BalomaError> {
         .transpose()?
         .flatten();
     let env = std::env::vars().collect::<HashMap<_, _>>();
-    let mut loaded = merge_config(file_content.as_deref(), &env)?;
+    let mut loaded = merge_config(file_content.as_deref(), &env, global_path.as_deref())?;
     loaded.global_config_path = global_path;
     if let Some((path, content)) = local_config_file()? {
+        apply_local_config(&mut loaded, &content, &path)?;
         loaded.local_config_path = Some(path);
-        apply_local_config(&mut loaded, &content)?;
     }
     Ok(loaded)
 }
@@ -152,13 +154,64 @@ pub fn load_file_only() -> Result<Config, BalomaError> {
     parse_file_config(&content)
 }
 
-pub fn save(config: &Config) -> Result<PathBuf, BalomaError> {
+/// `auth login` の保存。グローバル設定の `space_url` と `api_key` だけを更新し、
+/// ほかの設定(コメント・`[permissions]` など)はファイルの記述をそのまま残す。
+/// ファイルがなければ新規作成する。
+pub fn save_login(space_url: &str, api_key: &ApiKey) -> Result<PathBuf, BalomaError> {
     let path = config_file_path()
         .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
-    save_to_path(config, &path)
+    write_login_to_path(space_url, api_key, &path)?;
+    Ok(path)
 }
 
-pub fn save_to_path(config: &Config, path: &Path) -> Result<PathBuf, BalomaError> {
+fn write_login_to_path(space_url: &str, api_key: &ApiKey, path: &Path) -> Result<(), BalomaError> {
+    let mut doc = read_document(path)?;
+    doc["space_url"] = value(space_url);
+    doc["api_key"] = value(api_key.expose());
+    write_document(&doc, path)
+}
+
+/// `auth logout` の保存。グローバル設定の `api_key` キーだけを削除する
+/// (`space_url` を含むほかの設定は残す)。
+pub fn remove_api_key_from_file() -> Result<bool, BalomaError> {
+    let Some(path) = config_file_path() else {
+        return Ok(false);
+    };
+    remove_api_key_from_path(&path)
+}
+
+fn remove_api_key_from_path(path: &Path) -> Result<bool, BalomaError> {
+    let Some(content) = read_optional_config(path, "設定ファイル")? else {
+        return Ok(false);
+    };
+    let mut doc = parse_document(&content)?;
+
+    if doc.get("api_key").is_none() {
+        return Ok(false);
+    }
+
+    doc.as_table_mut().remove("api_key");
+    write_document(&doc, path)?;
+    Ok(true)
+}
+
+/// 既存ファイルを `DocumentMut` として読み込む。ファイルがなければ空のドキュメントを返す。
+fn read_document(path: &Path) -> Result<DocumentMut, BalomaError> {
+    match read_optional_config(path, "設定ファイル")? {
+        Some(content) => parse_document(&content),
+        None => Ok(DocumentMut::new()),
+    }
+}
+
+fn parse_document(content: &str) -> Result<DocumentMut, BalomaError> {
+    content
+        .parse::<DocumentMut>()
+        .map_err(|e| BalomaError::config_invalid(format!("設定ファイルの形式が不正です: {e}")))
+}
+
+/// `doc` を `path` へアトミックに書き込む。一時ファイルへ書いてから置換し、
+/// 失敗時は既存のファイルを残す。
+fn write_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -179,55 +232,7 @@ pub fn save_to_path(config: &Config, path: &Path) -> Result<PathBuf, BalomaError
         }
     }
 
-    let mut data = toml::map::Map::new();
-    if let Some(space_url) = &config.space_url {
-        data.insert(
-            "space_url".to_string(),
-            toml::Value::String(space_url.clone()),
-        );
-    }
-    if let Some(api_key) = &config.api_key {
-        data.insert(
-            "api_key".to_string(),
-            toml::Value::String(api_key.expose().to_string()),
-        );
-    }
-    if let Some(default_project) = &config.default_project {
-        data.insert(
-            "default_project".to_string(),
-            toml::Value::String(default_project.clone()),
-        );
-    }
-    if let Some(done_statuses) = &config.done_statuses {
-        data.insert(
-            "done_statuses".to_string(),
-            toml::Value::Array(
-                done_statuses
-                    .iter()
-                    .map(|status| toml::Value::String(status.clone()))
-                    .collect(),
-            ),
-        );
-    }
-    if let Some(permissions) = &config.permissions {
-        let mut table = toml::map::Map::new();
-        for (key, values) in permissions {
-            table.insert(
-                key.clone(),
-                toml::Value::Array(
-                    values
-                        .iter()
-                        .map(|value| toml::Value::String(value.clone()))
-                        .collect(),
-                ),
-            );
-        }
-        data.insert("permissions".to_string(), toml::Value::Table(table));
-    }
-
-    let content = toml::to_string(&data).map_err(|e| {
-        BalomaError::internal_error(format!("設定ファイルをシリアライズできません: {e}"))
-    })?;
+    let content = doc.to_string();
 
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
         BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
@@ -247,31 +252,15 @@ pub fn save_to_path(config: &Config, path: &Path) -> Result<PathBuf, BalomaError
         })?;
     persist_temp_config(file, path)?;
 
-    Ok(path.to_path_buf())
+    Ok(())
 }
 
-pub fn remove_api_key_from_file() -> Result<bool, BalomaError> {
-    let Some(path) = config_file_path() else {
-        return Ok(false);
-    };
-
-    let Some(content) = read_optional_config(&path, "設定ファイル")? else {
-        return Ok(false);
-    };
-    let mut config = parse_file_config(&content)?;
-
-    if config.api_key.is_none() {
-        return Ok(false);
-    }
-
-    config.api_key = None;
-    save_to_path(&config, &path)?;
-    Ok(true)
-}
-
+/// `file_path` はグローバル設定ファイルのパス。分かっている場合はエラーの message に付ける
+/// (`[permissions]` の設定エラーがどのファイルの誤りかを示すため)。
 pub fn merge_config(
     file_content: Option<&str>,
     env: &HashMap<String, String>,
+    file_path: Option<&Path>,
 ) -> Result<LoadedConfig, BalomaError> {
     let file_config = match file_content {
         Some(content) if !content.trim().is_empty() => Some(parse_file_config(content)?),
@@ -296,7 +285,8 @@ pub fn merge_config(
         loaded.config.done_statuses = file.done_statuses.clone();
         loaded.config.permissions = file.permissions.clone();
         if let Some(raw) = &file.permissions {
-            loaded.global_permissions = Some(PermissionConfig::parse(raw)?);
+            loaded.global_permissions =
+                Some(PermissionConfig::parse(raw).map_err(|e| attach_config_path(e, file_path))?);
         }
     }
 
@@ -393,12 +383,27 @@ fn local_config_file() -> Result<Option<(PathBuf, String)>, BalomaError> {
     Ok(content.map(|content| (path, content)))
 }
 
-/// `start` から親へ辿り、最初に見つかった `.baloma.toml` のパスを返す純粋関数。
+/// `start` から親へ辿り、最初に見つかった `.baloma.toml` のパスを返す。
 ///
 /// 辿るのは `.git`(ディレクトリまたはファイル)を持つ最初の祖先まで(そのディレクトリを
 /// 含む)。git 管理外なら `home` まで、`home` 配下でもなければ `start` だけを見る。
+/// ファイルシステムを読む(`.baloma.toml` の存在確認)ので純粋関数ではない。
+/// 境界判定(`.git` の有無)は `has_git` に切り出してあり、本番は実ファイルシステムを見る
+/// `git_ancestor_marker` を渡し、テストでは固定の集合を渡す。
 pub(crate) fn find_local_config_path(start: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    let boundary = local_search_boundary(start, home);
+    find_local_config_path_with(start, home, git_ancestor_marker)
+}
+
+fn git_ancestor_marker(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
+fn find_local_config_path_with(
+    start: &Path,
+    home: Option<&Path>,
+    has_git: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let boundary = local_search_boundary(start, home, &has_git);
     let mut dir = start;
     loop {
         let candidate = dir.join(LOCAL_CONFIG_FILE);
@@ -414,10 +419,14 @@ pub(crate) fn find_local_config_path(start: &Path, home: Option<&Path>) -> Optio
 
 /// 探索の上限ディレクトリを決める。`.git` を持つ最初の祖先(自身を含む)があればそこまで、
 /// なければ `start` が `home` 配下であれば `home` まで、どちらでもなければ `start` 自身。
-fn local_search_boundary(start: &Path, home: Option<&Path>) -> PathBuf {
+fn local_search_boundary(
+    start: &Path,
+    home: Option<&Path>,
+    has_git: &impl Fn(&Path) -> bool,
+) -> PathBuf {
     let mut dir = start;
     loop {
-        if dir.join(".git").exists() {
+        if has_git(dir) {
             return dir.to_path_buf();
         }
         match dir.parent() {
@@ -441,17 +450,36 @@ struct LocalConfigFile {
     permissions: Option<BTreeMap<String, Vec<String>>>,
 }
 
-fn apply_local_config(loaded: &mut LoadedConfig, content: &str) -> Result<(), BalomaError> {
+/// `path` はエラーメッセージにファイルパスを付けるためだけに使う(`.baloma.toml` の
+/// 探索が親ディレクトリまで及ぶようになったので、どのファイルの誤りかを示す)。
+fn apply_local_config(
+    loaded: &mut LoadedConfig,
+    content: &str,
+    path: &Path,
+) -> Result<(), BalomaError> {
     let local: LocalConfigFile = toml::from_str(content).map_err(|e| {
-        BalomaError::config_invalid(format!("{LOCAL_CONFIG_FILE} の形式が不正です: {e}"))
+        BalomaError::config_invalid(format!(
+            "{LOCAL_CONFIG_FILE} の形式が不正です ({}): {e}",
+            path.display()
+        ))
     })?;
     if let Some(done_statuses) = local.done_statuses {
         loaded.local_done_statuses = Some(done_statuses);
     }
     if let Some(raw) = &local.permissions {
-        loaded.local_permissions = Some(PermissionConfig::parse(raw)?);
+        loaded.local_permissions =
+            Some(PermissionConfig::parse(raw).map_err(|e| attach_config_path(e, Some(path)))?);
     }
     Ok(())
+}
+
+/// `PermissionConfig::parse` の失敗にファイルパスを付ける。`PermissionConfig` 自体は
+/// どのファイル由来かを知らないので、呼び出し側のここで包む。
+fn attach_config_path(mut error: BalomaError, path: Option<&Path>) -> BalomaError {
+    if let Some(path) = path {
+        error.message = format!("{} ({})", error.message, path.display());
+    }
+    error
 }
 
 #[cfg(test)]
@@ -460,9 +488,9 @@ pub(crate) fn merge_config_with_local(
     local_content: Option<&str>,
     env: &HashMap<String, String>,
 ) -> Result<LoadedConfig, BalomaError> {
-    let mut loaded = merge_config(file_content, env)?;
+    let mut loaded = merge_config(file_content, env, None)?;
     if let Some(content) = local_content.filter(|content| !content.trim().is_empty()) {
-        apply_local_config(&mut loaded, content)?;
+        apply_local_config(&mut loaded, content, Path::new(LOCAL_CONFIG_FILE))?;
     }
     Ok(loaded)
 }
@@ -597,7 +625,7 @@ default_project = "FILE"
             (ENV_DEFAULT_PROJECT, "ENV"),
         ]);
 
-        let loaded = merge_config(Some(file), &env).unwrap();
+        let loaded = merge_config(Some(file), &env, None).unwrap();
         assert_eq!(
             loaded.config.space_url.as_deref(),
             Some("https://env.backlog.com")
@@ -618,7 +646,7 @@ default_project = "FILE"
 space_url = "https://file.backlog.com"
 api_key = "file-key"
 "#;
-        let loaded = merge_config(Some(file), &env(&[])).unwrap();
+        let loaded = merge_config(Some(file), &env(&[]), None).unwrap();
         assert_eq!(
             loaded.config.space_url.as_deref(),
             Some("https://file.backlog.com")
@@ -638,7 +666,7 @@ space_url = "https://file.backlog.com"
 api_key = "file-key"
 "#;
         let env = env(&[(ENV_API_KEY, ""), (ENV_SPACE_URL, "   ")]);
-        let loaded = merge_config(Some(file), &env).unwrap();
+        let loaded = merge_config(Some(file), &env, None).unwrap();
         assert_eq!(
             loaded.config.api_key.as_ref().map(ApiKey::expose),
             Some("file-key")
@@ -657,7 +685,7 @@ space_url = "https://file.backlog.com"
 api_key = "file-key"
 "#;
         let env = env(&[(ENV_API_KEY, "env-key")]);
-        let loaded = merge_config(Some(file), &env).unwrap();
+        let loaded = merge_config(Some(file), &env, None).unwrap();
         assert_eq!(
             loaded.config.space_url.as_deref(),
             Some("https://file.backlog.com")
@@ -672,7 +700,7 @@ api_key = "file-key"
 
     #[test]
     fn done_statuses_defaults_to_builtin() {
-        let loaded = merge_config(None, &env(&[])).unwrap();
+        let loaded = merge_config(None, &env(&[]), None).unwrap();
         assert_eq!(loaded.resolved_done_statuses(), default_done_statuses());
     }
 
@@ -681,7 +709,7 @@ api_key = "file-key"
         let file = r#"
 done_statuses = ["処理済み", "完了"]
 "#;
-        let loaded = merge_config(Some(file), &env(&[])).unwrap();
+        let loaded = merge_config(Some(file), &env(&[]), None).unwrap();
         assert_eq!(
             loaded.resolved_done_statuses(),
             vec!["処理済み".to_string(), "完了".to_string()]
@@ -733,7 +761,7 @@ done_statuses = ["処理済み"]
 
     #[test]
     fn global_config_rejects_unknown_fields() {
-        let error = merge_config(Some("unknown = true\n"), &env(&[])).unwrap_err();
+        let error = merge_config(Some("unknown = true\n"), &env(&[]), None).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("unknown field"));
     }
@@ -745,7 +773,7 @@ done_statuses = ["処理済み"]
 default = ["issue:read", "comment:read"]
 MYAPP = ["issue:read", "issue:write"]
 "#;
-        let loaded = merge_config(Some(file), &env(&[])).unwrap();
+        let loaded = merge_config(Some(file), &env(&[]), None).unwrap();
         assert!(loaded.global_permissions.is_some());
         assert_eq!(
             loaded.config.permissions.as_ref().unwrap().get("MYAPP"),
@@ -759,7 +787,7 @@ MYAPP = ["issue:read", "issue:write"]
 [permissions]
 myapp = ["issue:read"]
 "#;
-        let error = merge_config(Some(file), &env(&[])).unwrap_err();
+        let error = merge_config(Some(file), &env(&[]), None).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("myapp"));
     }
@@ -773,6 +801,48 @@ MYAPP = ["api:read"]
         let error = merge_config_with_local(None, Some(local), &env(&[])).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("MYAPP"));
+    }
+
+    #[test]
+    fn permissions_error_includes_global_config_file_path() {
+        let file = r#"
+[permissions]
+myapp = ["issue:read"]
+"#;
+        let path = Path::new("/home/user/.config/baloma/config.toml");
+        let error = merge_config(Some(file), &env(&[]), Some(path)).unwrap_err();
+        assert_eq!(error.code(), "config_invalid");
+        assert!(error.message.contains("myapp"));
+        assert!(
+            error
+                .message
+                .contains("/home/user/.config/baloma/config.toml")
+        );
+    }
+
+    #[test]
+    fn permissions_error_includes_local_config_file_path() {
+        let local = r#"
+[permissions]
+MYAPP = ["api:read"]
+"#;
+        let path = Path::new("/repo/.baloma.toml");
+        let mut loaded = merge_config(None, &env(&[]), None).unwrap();
+        let error = apply_local_config(&mut loaded, local, path).unwrap_err();
+        assert_eq!(error.code(), "config_invalid");
+        assert!(error.message.contains("MYAPP"));
+        assert!(error.message.contains("/repo/.baloma.toml"));
+    }
+
+    #[test]
+    fn permissions_error_omits_path_when_unknown() {
+        let file = r#"
+[permissions]
+myapp = ["issue:read"]
+"#;
+        let error = merge_config(Some(file), &env(&[]), None).unwrap_err();
+        assert_eq!(error.code(), "config_invalid");
+        assert!(!error.message.contains(".toml"));
     }
 
     #[test]
@@ -796,55 +866,131 @@ default = ["issue:read", "comment:read"]
         );
     }
 
+    /// コメント・キーの並び順(default, MYAPP, INFRA)・日本語の値を含む fixture。
+    /// login / logout がこれらを壊さないことを確かめるのに使う。
+    const FIXTURE_CONFIG: &str = concat!(
+        "# baloma のグローバル設定\n",
+        "space_url = \"https://old.backlog.com\" # スペース URL\n",
+        "api_key = \"old-key\" # API キー\n",
+        "default_project = \"MYAPP\" # 既定プロジェクト\n",
+        "done_statuses = [\"処理済み\", \"完了\"] # 完了扱いの状態\n",
+        "\n",
+        "# 権限設定\n",
+        "[permissions]\n",
+        "default = [\"issue:read\", \"comment:read\"] # 既定権限\n",
+        "MYAPP = [\"issue:read\", \"issue:write\"]\n",
+        "INFRA = [\"issue:read\"]\n",
+    );
+
+    /// fixture 内の `[permissions]` のキー並び順(default, MYAPP, INFRA)が保たれていることを確かめる。
+    fn assert_permission_key_order_preserved(content: &str) {
+        let default_pos = content
+            .find("default = [\"issue:read\", \"comment:read\"]")
+            .unwrap();
+        let myapp_pos = content
+            .find("MYAPP = [\"issue:read\", \"issue:write\"]")
+            .unwrap();
+        let infra_pos = content.find("INFRA = [\"issue:read\"]").unwrap();
+        assert!(
+            default_pos < myapp_pos,
+            "default が MYAPP より前にありません"
+        );
+        assert!(myapp_pos < infra_pos, "MYAPP が INFRA より前にありません");
+    }
+
+    /// 変更していない値(コメント・default_project・done_statuses・[permissions])が
+    /// login 後も残ることを確かめる。
+    fn assert_unchanged_values_preserved(content: &str) {
+        assert!(content.contains("# baloma のグローバル設定"));
+        assert!(content.contains("# 権限設定"));
+        assert!(content.contains("# 既定プロジェクト"));
+        assert!(content.contains("# 完了扱いの状態"));
+        assert!(content.contains(r#"default_project = "MYAPP""#));
+        assert!(content.contains(r#"done_statuses = ["処理済み", "完了"]"#));
+        assert!(content.contains("# 既定権限"));
+        assert_permission_key_order_preserved(content);
+    }
+
     #[test]
-    fn login_permissions_survive_save_and_parse_round_trip() {
-        let directory = tempfile::tempdir().unwrap();
+    fn login_updates_only_space_url_and_api_key() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, FIXTURE_CONFIG).unwrap();
+
+        write_login_to_path("https://new.backlog.com", &ApiKey::new("new-key"), &path).unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains(r#"space_url = "https://new.backlog.com""#));
+        assert!(content.contains(r#"api_key = "new-key""#));
+        assert_unchanged_values_preserved(&content);
+
+        let parsed = parse_file_config(&content).unwrap();
+        assert_eq!(parsed.space_url.as_deref(), Some("https://new.backlog.com"));
+        assert_eq!(parsed.api_key.as_ref().map(ApiKey::expose), Some("new-key"));
+        assert_eq!(parsed.default_project.as_deref(), Some("MYAPP"));
+        assert_eq!(
+            parsed.done_statuses,
+            Some(vec!["処理済み".to_string(), "完了".to_string()])
+        );
+    }
+
+    #[test]
+    fn login_creates_file_when_missing() {
+        let directory = isolated_tempdir();
         let path = directory.path().join("config.toml");
 
-        let mut permissions = BTreeMap::new();
-        permissions.insert("default".to_string(), vec!["issue:read".to_string()]);
-        permissions.insert("MYAPP".to_string(), vec!["issue:write".to_string()]);
-        let config = Config {
-            space_url: Some("https://example.backlog.com".to_string()),
-            api_key: Some(ApiKey::new("old-key")),
-            default_project: Some("MYAPP".to_string()),
-            done_statuses: None,
-            permissions: Some(permissions.clone()),
-        };
-        save_to_path(&config, &path).unwrap();
+        write_login_to_path("https://new.backlog.com", &ApiKey::new("new-key"), &path).unwrap();
 
-        // logout はここまでのファイルを丸ごと読み、api_key だけ差し替えて書き戻す
-        let content = fs::read_to_string(&path).unwrap();
-        let mut reloaded = parse_file_config(&content).unwrap();
-        assert_eq!(reloaded.permissions, Some(permissions.clone()));
-        reloaded.api_key = None;
-        save_to_path(&reloaded, &path).unwrap();
+        let parsed = parse_file_config(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed.space_url.as_deref(), Some("https://new.backlog.com"));
+        assert_eq!(parsed.api_key.as_ref().map(ApiKey::expose), Some("new-key"));
+    }
+
+    #[test]
+    fn logout_removes_only_api_key() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, FIXTURE_CONFIG).unwrap();
+
+        let removed = remove_api_key_from_path(&path).unwrap();
+        assert!(removed);
 
         let content = fs::read_to_string(&path).unwrap();
-        let after_logout = parse_file_config(&content).unwrap();
-        assert_eq!(after_logout.permissions, Some(permissions));
-        assert_eq!(after_logout.api_key, None);
-        assert_eq!(after_logout.default_project.as_deref(), Some("MYAPP"));
+        assert!(!content.contains("api_key"));
+        assert!(content.contains(r#"space_url = "https://old.backlog.com""#));
+        assert_unchanged_values_preserved(&content);
+
+        let parsed = parse_file_config(&content).unwrap();
+        assert_eq!(parsed.api_key, None);
+        assert_eq!(parsed.space_url.as_deref(), Some("https://old.backlog.com"));
+    }
+
+    #[test]
+    fn logout_without_api_key_is_noop() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "space_url = \"https://old.backlog.com\"\n").unwrap();
+
+        let removed = remove_api_key_from_path(&path).unwrap();
+        assert!(!removed);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "space_url = \"https://old.backlog.com\"\n"
+        );
+    }
+
+    #[test]
+    fn logout_without_existing_file_is_noop() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+
+        let removed = remove_api_key_from_path(&path).unwrap();
+        assert!(!removed);
+        assert!(!path.exists());
     }
 
     fn isolated_tempdir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
-    }
-
-    /// tempdir の祖先(自身を含む)に `.git` があるかどうか。開発者の環境によっては
-    /// `/tmp` の祖先に `.git` が置かれていることがあり、「git 管理外」を前提にした
-    /// テストはそのままでは成り立たない。該当する環境ではテストを早期 return でスキップする。
-    fn has_git_ancestor(path: &Path) -> bool {
-        let mut dir = path;
-        loop {
-            if dir.join(".git").exists() {
-                return true;
-            }
-            match dir.parent() {
-                Some(parent) => dir = parent,
-                None => return false,
-            }
-        }
     }
 
     #[test]
@@ -891,26 +1037,20 @@ default = ["issue:read", "comment:read"]
     #[test]
     fn find_local_config_path_stops_at_home_when_no_git() {
         let directory = isolated_tempdir();
-        // tempdir の祖先に .git があると「git 管理外」の前提が崩れるためスキップする
-        if has_git_ancestor(directory.path()) {
-            return;
-        }
         let home = directory.path().join("home").join("user");
         let nested = home.join("work").join("repo");
         fs::create_dir_all(&nested).unwrap();
         fs::write(home.join(".baloma.toml"), "done_statuses = []\n").unwrap();
 
-        let found = find_local_config_path(&nested, Some(&home));
+        // どの祖先にも .git は無い(境界判定を実ファイルシステムから切り離しているので、
+        // 実行環境に /tmp/.git があっても影響しない)
+        let found = find_local_config_path_with(&nested, Some(&home), |_| false);
         assert_eq!(found, Some(home.join(".baloma.toml")));
     }
 
     #[test]
     fn find_local_config_path_only_current_dir_without_git_or_home() {
         let directory = isolated_tempdir();
-        // tempdir の祖先に .git があると「git 管理外」の前提が崩れるためスキップする
-        if has_git_ancestor(directory.path()) {
-            return;
-        }
         let outside_home = directory.path().join("elsewhere");
         let nested = outside_home.join("work").join("repo");
         fs::create_dir_all(&nested).unwrap();
@@ -919,24 +1059,20 @@ default = ["issue:read", "comment:read"]
         // .baloma.toml があっても探索範囲外(カレントだけを見る)なので見つからない
         fs::write(outside_home.join(".baloma.toml"), "done_statuses = []\n").unwrap();
 
-        let found = find_local_config_path(&nested, Some(&other_home));
+        let found = find_local_config_path_with(&nested, Some(&other_home), |_| false);
         assert_eq!(found, None);
     }
 
     #[test]
     fn find_local_config_path_current_dir_only_finds_file_there() {
         let directory = isolated_tempdir();
-        // tempdir の祖先に .git があると「git 管理外」の前提が崩れるためスキップする
-        if has_git_ancestor(directory.path()) {
-            return;
-        }
         let outside_home = directory.path().join("elsewhere");
         fs::create_dir_all(&outside_home).unwrap();
         let other_home = directory.path().join("home").join("someone-else");
         fs::create_dir_all(&other_home).unwrap();
         fs::write(outside_home.join(".baloma.toml"), "done_statuses = []\n").unwrap();
 
-        let found = find_local_config_path(&outside_home, Some(&other_home));
+        let found = find_local_config_path_with(&outside_home, Some(&other_home), |_| false);
         assert_eq!(found, Some(outside_home.join(".baloma.toml")));
     }
 
@@ -948,9 +1084,11 @@ default = ["issue:read", "comment:read"]
         fs::create_dir(&path).unwrap();
         fs::write(&marker, "keep me").unwrap();
 
-        let error = save_to_path(&Config::default(), &path).unwrap_err();
+        // ディレクトリを設定ファイルとして読もうとして失敗する(既存の内容は保持される)
+        let error = write_login_to_path("https://example.backlog.com", &ApiKey::new("key"), &path)
+            .unwrap_err();
 
-        assert_eq!(error.code(), "internal_error");
+        assert_eq!(error.code(), "config_invalid");
         assert_eq!(fs::read_to_string(marker).unwrap(), "keep me");
         assert!(path.is_dir());
     }
@@ -991,7 +1129,8 @@ default = ["issue:read", "comment:read"]
         fs::write(&path, "original = true\n").unwrap();
         FAIL_NEXT_WRITE.with(|fail| fail.set(true));
 
-        let error = save_to_path(&Config::default(), &path).unwrap_err();
+        let error = write_login_to_path("https://example.backlog.com", &ApiKey::new("key"), &path)
+            .unwrap_err();
 
         assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
@@ -1005,7 +1144,8 @@ default = ["issue:read", "comment:read"]
         fs::write(&path, "original = true\n").unwrap();
         FAIL_NEXT_PERSIST.with(|fail| fail.set(true));
 
-        let error = save_to_path(&Config::default(), &path).unwrap_err();
+        let error = write_login_to_path("https://example.backlog.com", &ApiKey::new("key"), &path)
+            .unwrap_err();
 
         assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
