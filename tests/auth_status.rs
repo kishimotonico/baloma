@@ -130,10 +130,10 @@ default = ["issue:read", "issue:write", "comment:read", "comment:write"]
         work.0.join(".baloma.toml").display()
     )));
     // グローバル default (issue:read/write, comment:read, api:read) とローカル default
-    // (issue:read/write, comment:read/write) の積集合
-    assert!(stdout.contains("既定権限: issue:read, issue:write, comment:read"));
+    // (issue:read/write, comment:read/write) の積集合のうち、api を除いたもの
+    assert!(stdout.contains("プロジェクト向けの既定権限: issue:read, issue:write, comment:read"));
     assert!(stdout.contains("API権限: なし"));
-    assert!(stdout.contains("プロジェクト別権限:"));
+    assert!(stdout.contains("個別設定の実効権限:"));
     assert!(stdout.contains("  INFRA: issue:read"));
 }
 
@@ -240,7 +240,7 @@ api_key = "test-key"
     let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
 
     assert_eq!(parsed["data"]["permissions"]["localConfig"], json!(null));
-    // 組み込みの既定権限: 課題・コメント・添付の読み書き + api:read
+    // 組み込みの既定権限のうち、プロジェクト向け(api を除く): 課題・コメント・添付の読み書き
     assert_eq!(
         parsed["data"]["permissions"]["default"],
         json!([
@@ -250,9 +250,48 @@ api_key = "test-key"
             "comment:write",
             "attachment:read",
             "attachment:write",
-            "api:read",
         ])
     );
     assert_eq!(parsed["data"]["permissions"]["api"], json!(["api:read"]));
     assert_eq!(parsed["data"]["permissions"]["projects"], json!({}));
+}
+
+#[test]
+fn auth_status_without_global_config_file_shows_none() {
+    let home = TestHome::new("auth_status_no_global_file");
+    let work = WorkDir::new("auth_status_no_global_file");
+    let server = MockServer::start();
+    myself_mock(&server);
+
+    // グローバル設定ファイルを一切作らず、認証は環境変数だけで行う。
+    let output = baloma(&home)
+        .current_dir(&work.0)
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .args(["auth", "status", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+
+    assert_eq!(parsed["data"]["permissions"]["globalConfig"], json!(null));
+    assert_eq!(parsed["data"]["permissions"]["localConfig"], json!(null));
+
+    let text_output = baloma(&home)
+        .current_dir(&work.0)
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .args(["auth", "status"])
+        .output()
+        .unwrap();
+    assert!(text_output.status.success());
+    let text_stdout = String::from_utf8_lossy(&text_output.stdout);
+    assert!(text_stdout.contains("グローバル設定: なし"));
+    assert!(text_stdout.contains("ローカル設定: なし"));
 }

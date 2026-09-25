@@ -52,7 +52,7 @@ export BALOMA_SPACE_URL="https://example.backlog.com"
 export BALOMA_API_KEY="xxxx"
 ```
 
-`auth status` は認証情報に加えて、効いている設定ファイルと実効権限(既定・api・プロジェクト別)も表示します(詳細は [config.md](config.md) の「権限制御」を参照)。
+`auth status` は認証情報に加えて、効いている設定ファイル(グローバル・ローカルとも、なければ「なし」)と、プロジェクト向けの既定権限(`api:*` を除く)・API 権限・個別設定の実効権限を表示します(詳細は [config.md](config.md) の「権限制御」を参照)。
 
 ## 課題を読む
 

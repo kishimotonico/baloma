@@ -79,7 +79,7 @@ pub struct LoadedConfig {
     pub default_project_source: Option<ConfigSource>,
     /// `.baloma.toml` 由来の done_statuses 上書き。設定ファイル側の `config.done_statuses` とは別。
     local_done_statuses: Option<Vec<String>>,
-    /// グローバル設定ファイルのパス。存在しなくても `config_file_path()` が解決できれば持つ。
+    /// グローバル設定ファイルのパス。ファイルが実際に存在する(読める内容がある)ときだけ持つ。
     global_config_path: Option<PathBuf>,
     /// グローバル設定の `[permissions]` を検証した形。`[permissions]` がなければ `None`。
     global_permissions: Option<PermissionConfig>,
@@ -137,7 +137,11 @@ pub fn load() -> Result<LoadedConfig, BalomaError> {
         .flatten();
     let env = std::env::vars().collect::<HashMap<_, _>>();
     let mut loaded = merge_config(file_content.as_deref(), &env, global_path.as_deref())?;
-    loaded.global_config_path = global_path;
+    loaded.global_config_path = if file_content.is_some() {
+        global_path
+    } else {
+        None
+    };
     if let Some((path, content)) = local_config_file()? {
         apply_local_config(&mut loaded, &content, &path)?;
         loaded.local_config_path = Some(path);
