@@ -9,7 +9,7 @@ use crate::config::{self, ConfigSource, LoadedConfig};
 use crate::error::BalomaError;
 use crate::models::User;
 use crate::output::{Output, OutputFormat};
-use crate::permission::{Permission, PermissionLayers};
+use crate::permission::{Permission, PermissionLayers, Resource};
 use crate::secrets::ApiKey;
 use crate::service::Service;
 
@@ -224,6 +224,8 @@ fn ordered_permission_strings(permissions: &BTreeSet<Permission>) -> Vec<String>
 struct PermissionStatus {
     global_config_path: Option<String>,
     local_config_path: Option<String>,
+    /// プロジェクト向けの既定権限(`api:*` を除く)。実効権限の計算では `api` を含む
+    /// `effective_default_permissions` を使うため、ここでの除外は表示専用。
     default: Vec<String>,
     api: Vec<String>,
     projects: BTreeMap<String, Vec<String>>,
@@ -240,10 +242,16 @@ fn permission_status(layers: &PermissionLayers) -> PermissionStatus {
         })
         .collect();
 
+    let default: BTreeSet<Permission> = layers
+        .effective_default_permissions()
+        .into_iter()
+        .filter(|permission| permission.resource() != Resource::Api)
+        .collect();
+
     PermissionStatus {
         global_config_path: layers.global_config_path().map(|p| p.display().to_string()),
         local_config_path: layers.local_config_path().map(|p| p.display().to_string()),
-        default: ordered_permission_strings(&layers.effective_default_permissions()),
+        default: ordered_permission_strings(&default),
         api: ordered_permission_strings(&layers.effective_api_permissions()),
         projects,
     }
@@ -261,23 +269,23 @@ fn permission_status_text_lines(status: &PermissionStatus) -> Vec<String> {
     let mut lines = vec![
         format!(
             "グローバル設定: {}",
-            status
-                .global_config_path
-                .as_deref()
-                .unwrap_or("解決できません")
+            status.global_config_path.as_deref().unwrap_or("なし")
         ),
         format!(
             "ローカル設定: {}",
             status.local_config_path.as_deref().unwrap_or("なし")
         ),
-        format!("既定権限: {}", format_permission_list(&status.default)),
+        format!(
+            "プロジェクト向けの既定権限: {}",
+            format_permission_list(&status.default)
+        ),
         format!("API権限: {}", format_permission_list(&status.api)),
     ];
 
     if status.projects.is_empty() {
-        lines.push("プロジェクト別権限: なし".to_string());
+        lines.push("個別設定の実効権限: なし".to_string());
     } else {
-        lines.push("プロジェクト別権限:".to_string());
+        lines.push("個別設定の実効権限:".to_string());
         for (key, permissions) in &status.projects {
             lines.push(format!("  {key}: {}", format_permission_list(permissions)));
         }
