@@ -21,6 +21,14 @@ impl Drop for TestHome {
     }
 }
 
+/// グローバル設定ファイル(`XDG_CONFIG_HOME/baloma/config.toml`)を書く。
+/// api:write は組み込みの初期値では拒否されるため、それを検証しないテストで使う。
+fn write_global_config(home: &TestHome, contents: &str) {
+    let path = home.0.join("config").join("baloma").join("config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+}
+
 fn baloma(home: &TestHome) -> std::process::Command {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
     cmd.env("HOME", &home.0)
@@ -108,6 +116,10 @@ fn api_get_output_unchanged_with_json_flag() {
 #[test]
 fn api_post_sends_form_body() {
     let home = TestHome::new("api_post_sends_form_body");
+    write_global_config(
+        &home,
+        "[permissions]\ndefault = [\"api:read\", \"api:write\"]\n",
+    );
     let server = MockServer::start();
 
     let version_mock = server.mock(|when, then| {

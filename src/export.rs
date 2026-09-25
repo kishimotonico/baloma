@@ -12,7 +12,8 @@ use serde::Serialize;
 use crate::error::BalomaError;
 use crate::issue_key::IssueKey;
 use crate::models::{ChangeLogEntry, Comment, Issue, issue_url};
-use crate::service::{AttachmentNaming, Service};
+use crate::project_key::ProjectKey;
+use crate::service::{ATTACHMENT_READ, AttachmentNaming, COMMENT_READ, ISSUE_READ, Service};
 
 #[derive(Debug, Clone)]
 pub struct ExportInput {
@@ -46,6 +47,25 @@ pub async fn export_issues(
     service: &Service,
     input: ExportInput,
 ) -> Result<ExportResult, BalomaError> {
+    // 同じ課題キーが重複指定されると、置換時に2回目の rename が失敗して
+    // 「全件成功時のみ置換」の保証が崩れるため、先に取り除く
+    let keys = dedupe_keys(&input.issue_keys);
+
+    // 対象プロジェクトすべての権限を、API 呼び出しや出力先の作成より前にまとめて検査する。
+    // 1つでも足りなければ何も取得しない。
+    let mut required = vec![ISSUE_READ, COMMENT_READ];
+    if !input.no_attachments {
+        required.push(ATTACHMENT_READ);
+    }
+    let mut project_keys: Vec<&ProjectKey> = keys.iter().map(|key| key.project_key()).collect();
+    project_keys.sort_unstable();
+    project_keys.dedup();
+    for project_key in project_keys {
+        service
+            .permissions()
+            .check_project(project_key, &required)?;
+    }
+
     let output_dir = input.output_dir.clone();
     tokio::fs::create_dir_all(&output_dir).await.map_err(|e| {
         BalomaError::internal_error(format!(
@@ -64,9 +84,6 @@ pub async fn export_issues(
     let temp_path = temp_dir.path().to_path_buf();
 
     let space_url = service.space_url().to_string();
-    // 同じ課題キーが重複指定されると、置換時に2回目の rename が失敗して
-    // 「全件成功時のみ置換」の保証が崩れるため、先に取り除く
-    let keys = dedupe_keys(&input.issue_keys);
 
     let export_results = match try_join_all(keys.iter().map(|issue_key| {
         let issue_key = issue_key.clone();

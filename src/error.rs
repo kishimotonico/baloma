@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::permission::Permission;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiSubError {
     pub code: String,
@@ -22,6 +24,8 @@ pub enum ErrorKind {
     LicenceExpired,
     AccessDenied,
     Forbidden,
+    /// 権限制御(config.md 参照)による拒否。Backlog API の 403(Forbidden)とは別の概念。
+    PermissionDenied,
     SpaceOverCapacity,
     ResourceOverflow,
     TooLargeFile,
@@ -49,6 +53,7 @@ impl ErrorKind {
             Self::LicenceExpired => "licence_expired",
             Self::AccessDenied => "access_denied",
             Self::Forbidden => "forbidden",
+            Self::PermissionDenied => "permission_denied",
             Self::SpaceOverCapacity => "space_over_capacity",
             Self::ResourceOverflow => "resource_overflow",
             Self::TooLargeFile => "too_large_file",
@@ -71,7 +76,11 @@ impl ErrorKind {
             | Self::InvalidRequest
             | Self::UsageError => 2,
             Self::NotFound => 4,
-            Self::LicenceError | Self::LicenceExpired | Self::AccessDenied | Self::Forbidden => 5,
+            Self::LicenceError
+            | Self::LicenceExpired
+            | Self::AccessDenied
+            | Self::Forbidden
+            | Self::PermissionDenied => 5,
             Self::RateLimited => 6,
             Self::NetworkError
             | Self::SpaceOverCapacity
@@ -217,6 +226,27 @@ impl BalomaError {
             ErrorKind::ProjectRequired,
             "プロジェクトが指定されていません",
             Some("--project を指定するか、設定の default_project を設定してください".to_string()),
+        )
+    }
+
+    /// 対象プロジェクトへの権限が足りないときのエラー。エージェントに設定ファイルの
+    /// 書き換えを誘わないよう、hint に設定ファイルのパスは出さない(config.md 参照)。
+    pub fn permission_denied_project(project_key: &str, missing: &[Permission]) -> Self {
+        let list = format_permission_list(missing);
+        Self::new(
+            ErrorKind::PermissionDenied,
+            format!("{project_key} では {list} が許可されていません"),
+            Some("必要なら利用者に許可を依頼してください".to_string()),
+        )
+    }
+
+    /// api の権限が足りないときのエラー。
+    pub fn permission_denied_api(missing: &[Permission]) -> Self {
+        let list = format_permission_list(missing);
+        Self::new(
+            ErrorKind::PermissionDenied,
+            format!("{list} が許可されていません"),
+            Some("必要なら利用者に許可を依頼してください".to_string()),
         )
     }
 
@@ -391,6 +421,14 @@ fn format_key_list(keys: &[String]) -> String {
     } else {
         keys.join(", ")
     }
+}
+
+fn format_permission_list(permissions: &[Permission]) -> String {
+    permissions
+        .iter()
+        .map(Permission::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn format_candidates_list(candidates: &[String]) -> String {

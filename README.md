@@ -29,6 +29,18 @@ cargo install --path .
 baloma auth login
 ```
 
+## 権限制御
+
+エージェントの誤操作を防ぐため、Backlog プロジェクト・操作ごとに許可する権限を設定できます。`default` は組み込みの初期値をまるごと置き換えるので、変更する際は必要な権限をすべて書いてください。
+
+```toml
+# ~/.config/baloma/config.toml
+[permissions]
+default = ["issue:read", "issue:write", "comment:read", "comment:write", "attachment:read", "attachment:write", "api:read", "api:write"]
+```
+
+詳細は [config.md](docs/config.md) の「権限制御」を参照してください。
+
 ## AI エージェントから使う
 
 AI エージェントに baloma を使ってもらうためのスキルを用意しています。導入すると、「課題」や「チケット」の話題が出たときにエージェントが baloma を使うようになります。[skills CLI](https://github.com/vercel-labs/skills) を使って次のコマンドで導入できます。
@@ -51,7 +63,7 @@ Backlog の課題操作には baloma CLI を使う(常に --json を付ける)�
 
 ## ステータス
 
-v1 の機能(認証、課題の閲覧・検索・作成・更新、コメント、添付ファイル、エクスポート、汎用 `api` コマンド)は実装済みです。バイナリ配布と、エージェントの誤操作を防ぐプロジェクト単位の権限制御(仕様確定済み)がこれからです。
+v1 の機能(認証、課題の閲覧・検索・作成・更新、コメント、添付ファイル、エクスポート、汎用 `api` コマンド、権限制御)は実装済みです。バイナリ配布はこれからです。
 
 ## 免責事項
 

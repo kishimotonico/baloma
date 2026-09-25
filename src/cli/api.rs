@@ -17,13 +17,13 @@ pub enum HttpMethod {
 }
 
 impl HttpMethod {
-    fn as_str(&self) -> &'static str {
+    fn as_method(&self) -> reqwest::Method {
         match self {
-            Self::Get => "GET",
-            Self::Post => "POST",
-            Self::Patch => "PATCH",
-            Self::Put => "PUT",
-            Self::Delete => "DELETE",
+            Self::Get => reqwest::Method::GET,
+            Self::Post => reqwest::Method::POST,
+            Self::Patch => reqwest::Method::PATCH,
+            Self::Put => reqwest::Method::PUT,
+            Self::Delete => reqwest::Method::DELETE,
         }
     }
 }
@@ -64,7 +64,7 @@ async fn api_request(args: ApiArgs, output: &Output) -> Result<(), BalomaError> 
     let params = parse_api_params(&args.params)?;
     let response = service
         .api_request(ApiRequestInput {
-            method: args.method.as_str().to_string(),
+            method: args.method.as_method(),
             path: args.path,
             params,
         })
