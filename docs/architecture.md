@@ -21,6 +21,7 @@ baloma/
     │   ├── issue.rs    #   issue list / view / create / update / comment / attach / export
     │   ├── api.rs      #   汎用 api コマンド
     │   ├── auth.rs     #   auth login / logout / status
+    │   ├── permission.rs # permission show / edit(edit の対話 UI を含む)
     │   └── stats.rs    #   stats コマンド
     ├── service.rs      # アプリケーションサービス層(各操作の本体)
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
@@ -61,6 +62,8 @@ baloma/
 | 設定パス | directories | `~/.config/baloma/` と `~/.cache/baloma/`、ログ置き場 `~/.local/state/baloma/` の解決 |
 | ログ | tracing + tracing-subscriber | 計装とファイルログ。tracing-appender は使わない(後述の logging を参照) |
 | 対話入力 | rpassword | `auth login` の API キー入力(エコーなし) |
+| 対話 UI | inquire | `permission edit` の選択・複数選択・確認。crossterm バックエンドで Windows でも動き、Esc と Ctrl-C を区別できる |
+| 端末の色 | anstream + anstyle | `permission show` / `edit` の色付け。端末判定と `NO_COLOR` を任せる |
 | Content-Disposition | content_disposition | RFC 5987 形式のファイル名のパース |
 | YAML | serde_yaml_ng | エクスポートの front matter 生成 |
 | 日時 | jiff | エクスポートでのタイムゾーン変換と整形 |
@@ -93,6 +96,7 @@ baloma/
 
 - 権限(`issue:read` のような `リソース:操作`)と、1ファイル内の `[permissions]`(既定権限 + プロジェクトごとの個別設定)の型
 - グローバル層・ローカル層それぞれの `[permissions]` から、プロジェクトごと・api の実効権限を求める。検査 API はプロジェクト単位・api 単位に権限を満たすか確かめ、足りなければ `permission_denied` を返す
+- `permission show` / `edit` が使う、層ごとの内訳(層が制限しないかどうかを含む)もここで求める。`[permissions]` の書き戻しは config の書き込み処理を使う
 - 詳細は [config.md](config.md) の「権限制御」
 
 ### client

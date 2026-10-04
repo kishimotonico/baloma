@@ -7,6 +7,7 @@
 ```
 baloma
 ├── auth        認証(login / logout / status)
+├── permission  権限の確認と編集(show / edit)
 ├── issue       課題の読み書き
 │   ├── list        課題の一覧・検索(単一プロジェクト内)
 │   ├── view        課題の詳細表示
@@ -23,10 +24,10 @@ baloma
 
 ## 共通仕様
 
-第一の利用者は AI エージェントです。人間が直接使うのは `auth` と設定ファイルの編集のみを想定します。
+第一の利用者は AI エージェントです。人間が直接使うのは `auth` と `permission` のみを想定します。
 
 - 出力・`--help`・エラーメッセージは日本語(JSON のキーやエラーコードは英語)
-- `--json` で機械可読な JSON を出力する。既定はプレーンで grep しやすいテキスト(色付けや表の罫線などの装飾はしない)。エージェントには `--help` やスキルで「常に `--json` を付ける」よう案内する
+- `--json` で機械可読な JSON を出力する。既定はプレーンで grep しやすいテキスト(色付けや表の罫線などの装飾はしない。人間向けの `permission` は例外)。エージェントには `--help` やスキルで「常に `--json` を付ける」よう案内する
 - stdout には結果だけを出力し、診断情報(進捗・警告・エラー)は stderr に出す。`--json` 指定時も stdout に JSON 以外を混ぜない
 - 課題は `PROJ-123` 形式の課題キーで指定する
 - プロジェクトは `--project PROJ` で指定する。設定の既定プロジェクトがあれば省略できる
@@ -52,7 +53,30 @@ export BALOMA_SPACE_URL="https://example.backlog.com"
 export BALOMA_API_KEY="xxxx"
 ```
 
-`auth status` は認証情報に加えて、効いている設定ファイル(グローバル・ローカルとも、なければ「なし」)と、プロジェクト向けの既定権限(`api:*` を除く)・API 権限・個別設定の実効権限を表示します(詳細は [config.md](config.md) の「権限制御」を参照)。
+`auth status` はスペース・API キーの出どころ・ユーザー・既定プロジェクトを表示します。
+
+## 権限の確認と編集
+
+権限の仕組みは [config.md](config.md) の「権限制御」を参照してください。
+
+```bash
+baloma permission show                 # 効いている設定ファイルと、対象ごとの権限
+baloma permission edit                 # 対話で編集
+baloma permission edit MYAPP --local   # 層と対象を指定して編集
+```
+
+`permission show` は、効いている設定ファイル(グローバル・ローカルとも、なければ「なし」)と、`default` と個別設定(両層の和集合)それぞれについて、権限ごとのグローバル・ローカル・有効を表にして出します。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。`default` の表にだけ `api:*` の行が入ります。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では同じ内容を層ごとの権限リストで返します(制限しない層は `null`)。
+
+`permission edit` は設定ファイルを対話で書き換えるコマンドで、stdin と stderr がともに端末のときだけ動きます。そうでなければ `terminal_required`(終了コード 5)で終わり、hint で利用者に依頼するよう促します。エラーを受けたエージェントが自分で権限を広げられないようにするためで、非対話で権限を書き換える手段は設けません。
+
+- `[TARGET]` は `default` かプロジェクトキー。`--global` / `--local` で層を指定する(排他)。指定した分だけ質問を飛ばす
+- 流れは「層を選ぶ → 対象を選ぶ → 権限を選ぶ → 変更内容と保存後の表を見て保存を確認する」
+- 層の質問は、ローカル設定が見つからず git 管理外のときは出さない(グローバルのみ)。git 管理下でローカル設定がなければ、git のルートに `.baloma.toml` を新しく作る選択肢として出す。質問を飛ばしたときは、編集する層とファイルのパスを1行出す
+- 対象の一覧は `default`、その層の個別設定、`+ 個別設定を追加…`、`- 個別設定を削除…`(個別設定があるときだけ)。追加はプロジェクト一覧を API から取って絞り込みで選ぶ
+- 権限は説明付きのチェックボックスで選ぶ。初期状態は現在の設定で、未作成なら新規作成として扱う。`api:*` は対象が `default` のときだけ出す。ローカルの編集では、グローバルで許可されていない権限に印を付け、選んだまま確定すると弾く
+- 保存前に変更内容(追加は `+`、削除は `-`)と、保存後の表を出す。表の層の列見出しには、個別設定がなく `default` が効いている場合 `(default)` を付ける。変更がなければ何も書かずに終わる
+- Esc と保存確認での No は `cancelled`、Ctrl-C は `interrupted` で終わる。どちらも何も書かない
+- 書き込みは対象の `[permissions]` のキーだけを変え、ほかの記述やコメントは残す
 
 ## 課題を読む
 
@@ -288,12 +312,14 @@ Backlog API の数値エラーコード(1〜13)は `not_found` のような文�
 
 | 終了コード | 意味 | 主な code |
 |---|---|---|
+| 1 | 内部エラー、対話のキャンセル | internal_error, cancelled |
 | 2 | 入力や設定の誤り、引数のパース失敗 | invalid_request, usage_error |
 | 3 | 認証エラー | authentication_error, mfa_required |
 | 4 | 対象が見つからない | not_found |
-| 5 | 権限・契約の制限 | permission_denied, forbidden, access_denied, licence_error |
+| 5 | 権限・契約の制限 | permission_denied, terminal_required, forbidden, access_denied, licence_error |
 | 6 | レートリミット | rate_limited |
 | 7 | API・ネットワークの障害 | api_error, too_large_file, internal_error |
+| 130 | 対話の中断(Ctrl-C) | interrupted |
 
 ## ログ
 
