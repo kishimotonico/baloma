@@ -104,6 +104,10 @@ impl BacklogClient {
         self.get("users/myself").await
     }
 
+    pub async fn get_projects(&self) -> Result<Vec<Project>, BalomaError> {
+        self.get("projects").await
+    }
+
     pub async fn get_project(&self, project_key_or_id: &str) -> Result<Project, BalomaError> {
         let path = format!("projects/{project_key_or_id}");
         self.get(&path).await
