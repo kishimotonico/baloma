@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod issue;
+mod permission;
 mod stats;
 
 use clap::{Parser, Subcommand};
@@ -55,6 +56,8 @@ pub struct Cli {
 pub enum Command {
     /// 認証の設定と確認
     Auth(auth::AuthArgs),
+    /// 権限の確認
+    Permission(permission::PermissionArgs),
     /// 課題の読み書き
     Issue(Box<issue::IssueArgs>),
     /// 任意の API エンドポイントを直接叩く
@@ -79,6 +82,7 @@ pub fn command_path(cli: &Cli) -> String {
             };
             format!("auth {subcommand}")
         }
+        Command::Permission(args) => permission::command_path(&args.command).to_string(),
         Command::Issue(args) => issue::command_path(&args.command),
         Command::Api(_) => "api".to_string(),
         Command::Stats(_) => "stats".to_string(),
@@ -89,6 +93,7 @@ pub async fn run(cli: Cli) -> Result<i32, crate::error::BalomaError> {
     let format = cli.output_format();
     match cli.command {
         Command::Auth(args) => auth::run(args, format).await,
+        Command::Permission(args) => permission::run(args, format).await,
         Command::Issue(args) => issue::run(*args, format).await,
         Command::Api(args) => api::run(args, format).await,
         Command::Stats(args) => stats::run(args, format).await,

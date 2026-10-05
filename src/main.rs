@@ -75,3 +75,15 @@ fn exit_code_from_i32(code: i32) -> std::process::ExitCode {
         .map(std::process::ExitCode::from)
         .unwrap_or(std::process::ExitCode::FAILURE)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_code_from_i32_keeps_values_above_127() {
+        assert_eq!(exit_code_from_i32(130), std::process::ExitCode::from(130));
+        assert_eq!(exit_code_from_i32(5), std::process::ExitCode::from(5));
+        assert_eq!(exit_code_from_i32(-1), std::process::ExitCode::FAILURE);
+    }
+}
