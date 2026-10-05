@@ -1,6 +1,6 @@
 #[cfg(test)]
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use toml_edit::{DocumentMut, value};
 use url::Url;
 
 use crate::error::BalomaError;
-use crate::permission::{PermissionConfig, PermissionLayers};
+use crate::permission::{Permission, PermissionConfig, PermissionLayers, PermissionTarget};
 use crate::secrets::ApiKey;
 
 const ENV_SPACE_URL: &str = "BALOMA_SPACE_URL";
@@ -114,13 +114,18 @@ impl LoadedConfig {
             api_key,
             default_project: self.config.default_project.clone(),
             done_statuses: self.resolved_done_statuses(),
-            permissions: PermissionLayers::new(
-                self.global_config_path.clone(),
-                self.global_permissions.clone(),
-                self.local_config_path.clone(),
-                self.local_permissions.clone(),
-            ),
+            permissions: self.permission_layers(),
         })
+    }
+
+    /// 認証情報がなくても組み立てられる、権限の層ごとの設定。
+    pub fn permission_layers(&self) -> PermissionLayers {
+        PermissionLayers::new(
+            self.global_config_path.clone(),
+            self.global_permissions.clone(),
+            self.local_config_path.clone(),
+            self.local_permissions.clone(),
+        )
     }
 }
 
@@ -213,16 +218,11 @@ fn parse_document(content: &str) -> Result<DocumentMut, BalomaError> {
         .map_err(|e| BalomaError::config_invalid(format!("設定ファイルの形式が不正です: {e}")))
 }
 
-/// `doc` を `path` へアトミックに書き込む。一時ファイルへ書いてから置換し、
-/// 失敗時は既存のファイルを残す。
+/// グローバル設定の `doc` を `path` へ書き込む。親ディレクトリは 0700、ファイルは 0600 にする。
 fn write_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
-    let parent = path
+    if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if path
-        .parent()
-        .is_some_and(|parent| !parent.as_os_str().is_empty())
     {
         fs::create_dir_all(parent).map_err(|e| {
             BalomaError::internal_error(format!("設定ディレクトリを作成できません: {e}"))
@@ -236,12 +236,6 @@ fn write_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
         }
     }
 
-    let content = doc.to_string();
-
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
-        BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
-    })?;
-    write_temp_config(&mut file, content.as_bytes())?;
     #[cfg(unix)]
     let permissions = {
         use std::os::unix::fs::PermissionsExt;
@@ -250,14 +244,128 @@ fn write_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
     // Windows ではユーザープロファイル配下の既定のアクセス権に任せる
     #[cfg(not(unix))]
     let permissions = fs::Permissions::readonly(false);
-    file.as_file_mut()
-        .set_permissions(permissions)
-        .map_err(|e| {
-            BalomaError::internal_error(format!("設定ファイルの権限を設定できません: {e}"))
-        })?;
-    persist_temp_config(file, path)?;
+    replace_file(path, &doc.to_string(), Some(permissions))
+}
 
-    Ok(())
+/// リポジトリ内のローカル設定の `doc` を `path` へ書き込む。親ディレクトリには触れず、
+/// 既存ファイルのパーミッションを引き継ぐ。新規作成のときは umask に任せる。
+fn write_local_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
+    let permissions = fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    replace_file(path, &doc.to_string(), permissions)
+}
+
+/// `content` を `path` へアトミックに書き込む。一時ファイルへ書いてから置換し、
+/// 失敗時は既存のファイルを残す。`permissions` が `None` なら通常の作成(umask 任せ)にする。
+fn replace_file(
+    path: &Path,
+    content: &str,
+    permissions: Option<fs::Permissions>,
+) -> Result<(), BalomaError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut file = builder.tempfile_in(parent).map_err(|e| {
+        BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
+    })?;
+    write_temp_config(&mut file, content.as_bytes())?;
+    if let Some(permissions) = permissions {
+        file.as_file_mut()
+            .set_permissions(permissions)
+            .map_err(|e| {
+                BalomaError::internal_error(format!("設定ファイルの権限を設定できません: {e}"))
+            })?;
+    }
+    persist_temp_config(file, path)
+}
+
+/// `[permissions]` を書き換える層。ファイルの作り方(パーミッション)が異なる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigLayer {
+    Global,
+    Local,
+}
+
+impl ConfigLayer {
+    fn write(self, doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
+        match self {
+            Self::Global => write_document(doc, path),
+            Self::Local => write_local_document(doc, path),
+        }
+    }
+}
+
+/// `path` の `[permissions]` の `target` のキーを `permissions` で置き換える(なければ追加、
+/// ファイルがなければ新規作成)。ほかのキーやコメントは残す。配列は権限の定義順で書く。
+pub fn set_permissions_entry(
+    layer: ConfigLayer,
+    path: &Path,
+    target: &PermissionTarget,
+    permissions: &BTreeSet<Permission>,
+) -> Result<(), BalomaError> {
+    let mut doc = read_document(path)?;
+    let table = permissions_table_mut(&mut doc, true)?
+        .expect("create が true のときは [permissions] を必ず返す");
+
+    let mut array = toml_edit::Array::new();
+    for permission in permissions {
+        array.push(permission.to_string());
+    }
+    let mut new_value = toml_edit::Value::from(array);
+    if let Some(old) = table
+        .get(target.config_key())
+        .and_then(|item| item.as_value())
+    {
+        *new_value.decor_mut() = old.decor().clone();
+    }
+    table.insert(target.config_key(), toml_edit::Item::Value(new_value));
+    layer.write(&doc, path)
+}
+
+/// `path` の `[permissions]` から `target` のキーを削除する。キーがあって削除したときだけ
+/// `true`(何も書き換えないときはファイルに触れない)。
+pub fn remove_permissions_entry(
+    layer: ConfigLayer,
+    path: &Path,
+    target: &PermissionTarget,
+) -> Result<bool, BalomaError> {
+    let Some(content) = read_optional_config(path, "設定ファイル")? else {
+        return Ok(false);
+    };
+    let mut doc = parse_document(&content)?;
+    let Some(table) = permissions_table_mut(&mut doc, false)? else {
+        return Ok(false);
+    };
+    if table.remove(target.config_key()).is_none() {
+        return Ok(false);
+    }
+    layer.write(&doc, path)?;
+    Ok(true)
+}
+
+fn permissions_table_mut(
+    doc: &mut DocumentMut,
+    create: bool,
+) -> Result<Option<&mut dyn toml_edit::TableLike>, BalomaError> {
+    if create && doc.get("permissions").is_none() {
+        doc["permissions"] = toml_edit::table();
+    }
+    match doc.get_mut("permissions") {
+        None => Ok(None),
+        Some(item) => item
+            .as_table_like_mut()
+            .map(Some)
+            .ok_or_else(|| BalomaError::config_invalid("[permissions] がテーブルではありません")),
+    }
 }
 
 /// `file_path` はグローバル設定ファイルのパス。分かっている場合はエラーの message に付ける
@@ -429,21 +537,32 @@ fn local_search_boundary(
     home: Option<&Path>,
     has_git: &impl Fn(&Path) -> bool,
 ) -> PathBuf {
-    let mut dir = start;
-    loop {
-        if has_git(dir) {
-            return dir.to_path_buf();
-        }
-        match dir.parent() {
-            Some(parent) => dir = parent,
-            None => break,
-        }
+    if let Some(root) = git_root(start, has_git) {
+        return root;
     }
 
     match home {
         Some(home) if start.starts_with(home) => home.to_path_buf(),
         _ => start.to_path_buf(),
     }
+}
+
+/// `.git` を持つ最初の祖先(`start` 自身を含む)。
+fn git_root(start: &Path, has_git: &impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| has_git(dir))
+        .map(Path::to_path_buf)
+}
+
+/// ローカル設定が見つからないときに新しく作る `.baloma.toml` の場所。
+/// git 管理下なら git のルート直下、git 管理外なら `None`。
+pub fn new_local_config_path(start: &Path) -> Option<PathBuf> {
+    new_local_config_path_with(start, git_ancestor_marker)
+}
+
+fn new_local_config_path_with(start: &Path, has_git: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    git_root(start, &has_git).map(|root| root.join(LOCAL_CONFIG_FILE))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -998,6 +1117,254 @@ default = ["issue:read", "comment:read"]
 
     fn isolated_tempdir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    fn project(key: &str) -> PermissionTarget {
+        PermissionTarget::Project(key.parse().unwrap())
+    }
+
+    fn permission_set(items: &[&str]) -> BTreeSet<Permission> {
+        items.iter().map(|s| s.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn set_permissions_entry_replaces_only_the_target_key() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, FIXTURE_CONFIG).unwrap();
+
+        set_permissions_entry(
+            ConfigLayer::Global,
+            &path,
+            &PermissionTarget::Default,
+            &permission_set(&["comment:read", "issue:write", "issue:read"]),
+        )
+        .unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(
+            content
+                .contains(r#"default = ["issue:read", "issue:write", "comment:read"] # 既定権限"#)
+        );
+        assert!(content.contains(r#"MYAPP = ["issue:read", "issue:write"]"#));
+        assert!(content.contains(r#"INFRA = ["issue:read"]"#));
+        assert!(content.contains("# baloma のグローバル設定"));
+        assert!(content.contains("# 権限設定"));
+        assert!(content.contains(r#"done_statuses = ["処理済み", "完了"] # 完了扱いの状態"#));
+        assert!(content.find("default = [\"issue").unwrap() < content.find("MYAPP = [").unwrap());
+        parse_file_config(&content).unwrap();
+    }
+
+    #[test]
+    fn set_permissions_entry_adds_missing_key_and_table() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "# 設定\ndone_statuses = [\"完了\"]\n").unwrap();
+
+        set_permissions_entry(
+            ConfigLayer::Global,
+            &path,
+            &project("NEWAPP"),
+            &permission_set(&["attachment:read", "issue:read"]),
+        )
+        .unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.starts_with("# 設定\n"));
+        assert!(content.contains("[permissions]"));
+        assert!(content.contains(r#"NEWAPP = ["issue:read", "attachment:read"]"#));
+
+        set_permissions_entry(
+            ConfigLayer::Global,
+            &path,
+            &project("OTHER"),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains(r#"OTHER = []"#));
+        assert!(content.contains(r#"NEWAPP = "#));
+    }
+
+    #[test]
+    fn set_permissions_entry_creates_missing_file() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join(".baloma.toml");
+
+        set_permissions_entry(
+            ConfigLayer::Local,
+            &path,
+            &PermissionTarget::Default,
+            &permission_set(&["issue:read"]),
+        )
+        .unwrap();
+
+        let parsed = parse_file_config(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parsed.permissions,
+            Some(BTreeMap::from([(
+                "default".to_string(),
+                vec!["issue:read".to_string()]
+            )]))
+        );
+    }
+
+    #[test]
+    fn remove_permissions_entry_removes_only_the_target_key() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, FIXTURE_CONFIG).unwrap();
+
+        assert!(remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap());
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(!content.contains("MYAPP = "));
+        assert!(content.contains(r#"default = ["issue:read", "comment:read"] # 既定権限"#));
+        assert!(content.contains(r#"INFRA = ["issue:read"]"#));
+        assert!(content.contains("# 権限設定"));
+        assert!(content.contains(r#"default_project = "MYAPP" # 既定プロジェクト"#));
+    }
+
+    #[test]
+    fn remove_permissions_entry_is_noop_without_key_table_or_file() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+
+        assert!(!remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap());
+        assert!(!path.exists());
+
+        fs::write(&path, "done_statuses = [\"完了\"]\n").unwrap();
+        assert!(!remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "done_statuses = [\"完了\"]\n"
+        );
+
+        fs::write(&path, FIXTURE_CONFIG).unwrap();
+        assert!(!remove_permissions_entry(ConfigLayer::Global, &path, &project("ABSENT")).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE_CONFIG);
+    }
+
+    #[test]
+    fn set_permissions_entry_rejects_non_table_permissions() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "permissions = 1\n").unwrap();
+
+        let error = set_permissions_entry(
+            ConfigLayer::Global,
+            &path,
+            &PermissionTarget::Default,
+            &BTreeSet::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "config_invalid");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn global_permissions_write_uses_private_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = isolated_tempdir();
+        let path = directory.path().join("baloma").join("config.toml");
+
+        set_permissions_entry(
+            ConfigLayer::Global,
+            &path,
+            &PermissionTarget::Default,
+            &permission_set(&["issue:read"]),
+        )
+        .unwrap();
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_permissions_write_keeps_existing_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = isolated_tempdir();
+        let repo = directory.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::set_permissions(&repo, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = repo.join(".baloma.toml");
+        fs::write(
+            &path,
+            "[permissions]\ndefault = [\"issue:read\"]\nMYAPP = []\n",
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        set_permissions_entry(
+            ConfigLayer::Local,
+            &path,
+            &project("MYAPP"),
+            &permission_set(&["issue:read"]),
+        )
+        .unwrap();
+        assert!(remove_permissions_entry(ConfigLayer::Local, &path, &project("MYAPP")).unwrap());
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o640);
+        assert_eq!(mode(&repo), 0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_permissions_write_creates_file_with_umask_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = isolated_tempdir();
+        let path = directory.path().join(".baloma.toml");
+        set_permissions_entry(
+            ConfigLayer::Local,
+            &path,
+            &PermissionTarget::Default,
+            &permission_set(&["issue:read"]),
+        )
+        .unwrap();
+        let reference = directory.path().join("reference");
+        fs::write(&reference, "").unwrap();
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        // umask に従う通常の作成と同じ(0600 に絞らない)
+        assert_eq!(mode(&path), mode(&reference));
+    }
+
+    #[test]
+    fn new_local_config_path_is_git_root_when_under_git() {
+        let root = PathBuf::from("/repo");
+        let has_git = |dir: &Path| dir == Path::new("/repo");
+
+        assert_eq!(
+            new_local_config_path_with(Path::new("/repo/a/b"), has_git),
+            Some(root.join(".baloma.toml"))
+        );
+        assert_eq!(
+            new_local_config_path_with(Path::new("/repo"), has_git),
+            Some(root.join(".baloma.toml"))
+        );
+    }
+
+    #[test]
+    fn new_local_config_path_uses_nearest_git_ancestor() {
+        let has_git = |dir: &Path| dir == Path::new("/repo") || dir == Path::new("/repo/sub");
+        assert_eq!(
+            new_local_config_path_with(Path::new("/repo/sub/x"), has_git),
+            Some(PathBuf::from("/repo/sub/.baloma.toml"))
+        );
+    }
+
+    #[test]
+    fn new_local_config_path_is_none_without_git() {
+        assert_eq!(
+            new_local_config_path_with(Path::new("/home/user/work"), |_| false),
+            None
+        );
     }
 
     #[test]

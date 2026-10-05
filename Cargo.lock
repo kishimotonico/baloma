@@ -136,6 +136,8 @@ dependencies = [
 name = "baloma"
 version = "0.1.0"
 dependencies = [
+ "anstream",
+ "anstyle",
  "bytes",
  "clap",
  "content_disposition",
@@ -156,6 +158,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "unicode-width",
  "url",
 ]
 

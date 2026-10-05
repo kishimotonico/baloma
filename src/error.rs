@@ -35,6 +35,12 @@ pub enum ErrorKind {
     ApiError,
     /// 引数のパースに失敗したとき(未知のフラグ、必須引数の欠落など)。
     UsageError,
+    /// 端末からの人間の操作が必須のコマンドを、端末でない環境で実行したとき。
+    TerminalRequired,
+    /// 対話での編集を利用者が取りやめたとき(Esc、保存確認での No)。
+    Cancelled,
+    /// 対話が Ctrl-C で中断されたとき。
+    Interrupted,
     /// パイプの読み手が先に閉じたとき。メッセージを出さず終了コード 0 で静かに終わる。
     BrokenPipe,
 }
@@ -62,13 +68,17 @@ impl ErrorKind {
             Self::RateLimited => "rate_limited",
             Self::ApiError => "api_error",
             Self::UsageError => "usage_error",
+            Self::TerminalRequired => "terminal_required",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
             Self::BrokenPipe => "broken_pipe",
         }
     }
 
     pub fn exit_code(self) -> i32 {
         match self {
-            Self::InternalError => 1,
+            Self::InternalError | Self::Cancelled => 1,
+            Self::Interrupted => 130,
             Self::BacklogInternalError => 7,
             Self::ConfigMissing | Self::AuthenticationError | Self::MfaRequired => 3,
             Self::ConfigInvalid
@@ -80,7 +90,8 @@ impl ErrorKind {
             | Self::LicenceExpired
             | Self::AccessDenied
             | Self::Forbidden
-            | Self::PermissionDenied => 5,
+            | Self::PermissionDenied
+            | Self::TerminalRequired => 5,
             Self::RateLimited => 6,
             Self::NetworkError
             | Self::SpaceOverCapacity
@@ -247,6 +258,32 @@ impl BalomaError {
             ErrorKind::PermissionDenied,
             format!("{list} が許可されていません"),
             Some("必要なら利用者に許可を依頼してください".to_string()),
+        )
+    }
+
+    /// `permission edit` を端末以外で実行したときのエラー。エージェントに設定ファイルの
+    /// 書き換えを誘わないよう、hint に設定ファイルのパスや書き換え方は出さない。
+    pub fn terminal_required() -> Self {
+        Self::new(
+            ErrorKind::TerminalRequired,
+            "permission edit は端末から人間のユーザーが実行するコマンドです",
+            Some("権限を変えたい場合は利用者に依頼してください".to_string()),
+        )
+    }
+
+    pub fn cancelled() -> Self {
+        Self::new(
+            ErrorKind::Cancelled,
+            "キャンセルしました。何も変更していません",
+            None,
+        )
+    }
+
+    pub fn interrupted() -> Self {
+        Self::new(
+            ErrorKind::Interrupted,
+            "中断しました。何も変更していません",
+            None,
         )
     }
 
@@ -813,6 +850,26 @@ mod tests {
             assert_eq!(errors.len(), 1);
             assert_eq!(errors[0].message, "No project.");
         }
+    }
+
+    #[test]
+    fn interactive_errors_have_codes_and_exit_codes() {
+        let terminal = BalomaError::terminal_required();
+        assert_eq!(terminal.code(), "terminal_required");
+        assert_eq!(terminal.exit_code(), 5);
+        assert!(!terminal.hint.as_deref().unwrap().contains("toml"));
+
+        let cancelled = BalomaError::cancelled();
+        assert_eq!(cancelled.code(), "cancelled");
+        assert_eq!(cancelled.exit_code(), 1);
+        assert_eq!(
+            cancelled.message,
+            "キャンセルしました。何も変更していません"
+        );
+
+        let interrupted = BalomaError::interrupted();
+        assert_eq!(interrupted.code(), "interrupted");
+        assert_eq!(interrupted.exit_code(), 130);
     }
 
     #[test]

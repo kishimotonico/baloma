@@ -1,7 +1,12 @@
+use anstyle::{AnsiColor, Color, Style};
 use serde::Serialize;
+use unicode_width::UnicodeWidthStr;
 
 use crate::error::{ApiSubError, BalomaError};
 use crate::models::{Attachment, Comment, Issue, sanitize_single_line};
+use crate::permission::{
+    LayerSource, Permission, PermissionBreakdown, PermissionTarget, Resource, all_permissions,
+};
 use crate::service::{ApiResponse, AttachedFile, DownloadedAttachment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +51,21 @@ fn write_stdout_line(line: &str) -> Result<(), BalomaError> {
 
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
-    match writeln!(handle, "{line}") {
+    map_stdout_result(writeln!(handle, "{line}"))
+}
+
+/// ANSI の装飾付きの行を stdout へ書き出す。端末でないときや `NO_COLOR` のときの
+/// 装飾の除去は anstream に任せる。
+fn write_styled_stdout_line(line: &str) -> Result<(), BalomaError> {
+    use std::io::Write;
+
+    let stdout = anstream::stdout();
+    let mut handle = stdout.lock();
+    map_stdout_result(writeln!(handle, "{line}"))
+}
+
+fn map_stdout_result(result: std::io::Result<()>) -> Result<(), BalomaError> {
+    match result {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err(BalomaError::broken_pipe()),
         Err(e) => Err(BalomaError::internal_error(format!(
@@ -100,6 +119,13 @@ impl Output {
     pub fn write_text_lines(&self, lines: &[impl AsRef<str>]) -> Result<(), BalomaError> {
         for line in lines {
             write_stdout_line(line.as_ref())?;
+        }
+        Ok(())
+    }
+
+    pub fn write_styled_lines(&self, lines: &[impl AsRef<str>]) -> Result<(), BalomaError> {
+        for line in lines {
+            write_styled_stdout_line(line.as_ref())?;
         }
         Ok(())
     }
@@ -415,6 +441,131 @@ pub fn format_comment_list_lines(comments: &[Comment]) -> Vec<String> {
     lines
 }
 
+const STYLE_ALLOWED: Style = Style::new().fg_color(Some(Color::Ansi(AnsiColor::Green)));
+const STYLE_DENIED: Style = Style::new().fg_color(Some(Color::Ansi(AnsiColor::Red)));
+const STYLE_DIM: Style = Style::new().dimmed();
+
+const TABLE_INDENT: &str = "  ";
+const TABLE_COLUMN_GAP: &str = "  ";
+
+/// 権限の表の1セル。`Unrestricted` はその層が制限しないことを表す。
+#[derive(Clone, Copy)]
+enum Mark {
+    Allowed,
+    Denied,
+    Unrestricted,
+}
+
+impl Mark {
+    fn from_allowed(allowed: bool) -> Self {
+        if allowed { Self::Allowed } else { Self::Denied }
+    }
+
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Allowed => "✓",
+            Self::Denied => "✗",
+            Self::Unrestricted => "·",
+        }
+    }
+
+    fn render(self, colored: bool) -> String {
+        let symbol = self.symbol();
+        let style = match self {
+            Self::Allowed if colored => STYLE_ALLOWED,
+            Self::Denied if colored => STYLE_DENIED,
+            Self::Unrestricted => STYLE_DIM,
+            _ => return symbol.to_string(),
+        };
+        format!("{style}{symbol}{style:#}")
+    }
+}
+
+/// 権限の表(列見出し・権限ごとの行・必要なら注記)を行に組み立てる。
+/// 有効の列だけ色を付けた ANSI 付きの文字列を返すので、端末への出力は anstream 経由で行う。
+/// 列幅は表示幅(全角は 2)で揃え、見出しの下に記号を中央寄せで置く。
+pub fn format_permission_table_lines(
+    target: &PermissionTarget,
+    breakdown: &PermissionBreakdown,
+) -> Vec<String> {
+    let rows: Vec<Permission> = all_permissions()
+        .into_iter()
+        .filter(|permission| {
+            matches!(target, PermissionTarget::Default) || permission.resource() != Resource::Api
+        })
+        .collect();
+    let name_width = rows
+        .iter()
+        .map(|permission| permission.to_string().width())
+        .max()
+        .unwrap_or(0);
+
+    let from_default = |source: LayerSource| {
+        matches!(target, PermissionTarget::Project(_)) && source != LayerSource::Project
+    };
+    let mark_suffix = |source: LayerSource| {
+        if from_default(source) {
+            "(default)"
+        } else {
+            ""
+        }
+    };
+    let headers = [
+        format!("グローバル{}", mark_suffix(breakdown.global.source)),
+        format!(
+            "ローカル{}",
+            breakdown
+                .local
+                .as_ref()
+                .map_or("", |local| mark_suffix(local.source))
+        ),
+        "有効".to_string(),
+    ];
+
+    let mut lines = Vec::with_capacity(rows.len() + 2);
+    let mut header = format!("{TABLE_INDENT}{}", " ".repeat(name_width));
+    for text in &headers {
+        header.push_str(TABLE_COLUMN_GAP);
+        header.push_str(text);
+    }
+    lines.push(header);
+
+    let mut has_unrestricted = false;
+    for permission in rows {
+        let name = permission.to_string();
+        let marks = [
+            Mark::from_allowed(breakdown.global.permissions.contains(&permission)),
+            match &breakdown.local {
+                Some(local) => Mark::from_allowed(local.permissions.contains(&permission)),
+                None => {
+                    has_unrestricted = true;
+                    Mark::Unrestricted
+                }
+            },
+            Mark::from_allowed(breakdown.effective.contains(&permission)),
+        ];
+        let mut line = format!(
+            "{TABLE_INDENT}{name}{}",
+            " ".repeat(name_width - name.width())
+        );
+        for (index, (mark, header)) in marks.iter().zip(&headers).enumerate() {
+            let left = (header.width() - 1) / 2;
+            line.push_str(TABLE_COLUMN_GAP);
+            line.push_str(&" ".repeat(left));
+            line.push_str(&mark.render(index == 2));
+            if index < 2 {
+                line.push_str(&" ".repeat(header.width() - 1 - left));
+            }
+        }
+        lines.push(line);
+    }
+
+    if has_unrestricted {
+        lines.push(format!("{TABLE_INDENT}{STYLE_DIM}· 制限なし{STYLE_DIM:#}"));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,6 +750,176 @@ mod tests {
                 "#2\t67890\t佐藤花子\t2026-07-30T14:02:31Z".to_string(),
                 String::new(),
             ]
+        );
+    }
+
+    fn permission_layers(
+        global: &[(&str, &[&str])],
+        local: Option<&[(&str, &[&str])]>,
+    ) -> crate::permission::PermissionLayers {
+        use crate::permission::{PermissionConfig, PermissionLayers};
+        let parse = |entries: &[(&str, &[&str])]| {
+            let raw = entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
+                .collect();
+            PermissionConfig::parse(&raw).unwrap()
+        };
+        PermissionLayers::new(None, Some(parse(global)), None, local.map(parse))
+    }
+
+    fn plain_table(
+        layers: &crate::permission::PermissionLayers,
+        target: &PermissionTarget,
+    ) -> Vec<String> {
+        format_permission_table_lines(target, &layers.breakdown(target))
+            .iter()
+            .map(|line| anstream::adapter::strip_str(line).to_string())
+            .collect()
+    }
+
+    /// `needle` が始まる表示桁(全角を 2 として数える)。
+    fn display_column(line: &str, needle: &str) -> usize {
+        line[..line.find(needle).unwrap()].width()
+    }
+
+    #[test]
+    fn permission_table_exact_layout_for_default_target() {
+        let layers = permission_layers(
+            &[("default", &["issue:read", "api:read"])],
+            Some(&[("default", &["issue:read", "issue:write"])]),
+        );
+        let lines = plain_table(&layers, &PermissionTarget::Default);
+
+        assert_eq!(lines.len(), 1 + 8);
+        assert_eq!(
+            lines[0],
+            format!("  {}  グローバル  ローカル  有効", " ".repeat(16))
+        );
+        assert_eq!(
+            lines[1],
+            format!(
+                "  issue:read{}  {}✓{}  {}✓{}  {}✓",
+                " ".repeat(6),
+                " ".repeat(4),
+                " ".repeat(5),
+                " ".repeat(3),
+                " ".repeat(4),
+                " "
+            )
+        );
+        assert_eq!(
+            lines[2],
+            format!(
+                "  issue:write{}  {}✗{}  {}✓{}  {}✗",
+                " ".repeat(5),
+                " ".repeat(4),
+                " ".repeat(5),
+                " ".repeat(3),
+                " ".repeat(4),
+                " "
+            )
+        );
+        assert!(lines[7].starts_with("  api:read"));
+        assert!(lines[8].starts_with("  api:write"));
+        assert!(lines.iter().all(|line| !line.contains('·')));
+    }
+
+    #[test]
+    fn permission_table_columns_align_by_display_width() {
+        let layers = permission_layers(
+            &[("default", &["issue:read"]), ("MYAPP", &["issue:read"])],
+            Some(&[("MYAPP", &["issue:read", "comment:read"])]),
+        );
+        for target in layers.targets() {
+            let lines = plain_table(&layers, &target);
+            let header = &lines[0];
+            let cols = ["グローバル", "ローカル", "有効"].map(|h| {
+                let start = display_column(header, h);
+                (start, start + (h.width() - 1) / 2)
+            });
+            // 記号はすべて見出しの中央の桁にある(全角見出しでもずれない)
+            for line in &lines[1..] {
+                for (_, center) in cols {
+                    let symbol_columns: Vec<usize> = line
+                        .char_indices()
+                        .filter(|(_, c)| ['✓', '✗', '·'].contains(c))
+                        .map(|(i, _)| line[..i].width())
+                        .collect();
+                    if line.starts_with("  ") && !line.contains("制限なし") {
+                        assert!(
+                            symbol_columns.contains(&center),
+                            "桁 {center} に記号がありません: {line:?} / {header:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn permission_table_marks_default_origin_in_headers() {
+        let layers = permission_layers(
+            &[("default", &["issue:read"]), ("MYAPP", &["issue:read"])],
+            Some(&[("default", &["issue:read"]), ("INFRA", &["issue:read"])]),
+        );
+        let project = |key: &str| PermissionTarget::Project(key.parse().unwrap());
+
+        // MYAPP: グローバルは個別設定、ローカルは default から
+        let myapp = plain_table(&layers, &project("MYAPP"));
+        assert!(myapp[0].contains("グローバル  "));
+        assert!(!myapp[0].contains("グローバル(default)"));
+        assert!(myapp[0].contains("ローカル(default)"));
+        // INFRA: グローバルは default から、ローカルは個別設定
+        let infra = plain_table(&layers, &project("INFRA"));
+        assert!(infra[0].contains("グローバル(default)"));
+        assert!(!infra[0].contains("ローカル(default)"));
+        // default 対象には付けない
+        let default = plain_table(&layers, &PermissionTarget::Default);
+        assert!(!default[0].contains("(default)"));
+    }
+
+    #[test]
+    fn permission_table_marks_builtin_global_as_default_and_notes_unrestricted() {
+        let layers = crate::permission::PermissionLayers::default();
+        let target = PermissionTarget::Project("MYAPP".parse().unwrap());
+        let lines = plain_table(&layers, &target);
+
+        assert!(lines[0].contains("グローバル(default)"));
+        assert!(lines[0].contains("ローカル  有効"));
+        // api は個別設定の表に出ない(見出し + 6 行 + 注記)
+        assert_eq!(lines.len(), 1 + 6 + 1);
+        assert!(lines.iter().all(|line| !line.contains("api:")));
+        assert!(lines[1..7].iter().all(|line| line.contains('·')));
+        assert_eq!(lines[7], "  · 制限なし");
+
+        // ローカル層が制限する対象には注記を付けない
+        let restricted = permission_layers(&[], Some(&[("default", &["issue:read"])]));
+        let lines = plain_table(&restricted, &target);
+        assert!(lines.iter().all(|line| !line.contains('·')));
+    }
+
+    #[test]
+    fn permission_table_colors_only_effective_column() {
+        let layers = permission_layers(&[("default", &["issue:read"])], None);
+        let target = PermissionTarget::Default;
+        let lines = format_permission_table_lines(&target, &layers.breakdown(&target));
+
+        let green = "\u{1b}[32m✓\u{1b}[0m";
+        let red = "\u{1b}[31m✗\u{1b}[0m";
+        // issue:read: グローバルは ✓(色なし)、有効は ✓(緑)
+        assert!(lines[1].contains(green));
+        assert_eq!(lines[1].matches("✓").count(), 2);
+        assert_eq!(lines[1].matches('\u{1b}').count(), 2 * 2);
+        // issue:write: グローバル ✗(色なし)、有効 ✗(赤)
+        assert!(lines[2].contains(red));
+        // · と注記は dim
+        assert!(lines[1].contains("\u{1b}[2m·\u{1b}[0m"));
+        assert!(
+            lines
+                .last()
+                .unwrap()
+                .contains("\u{1b}[2m· 制限なし\u{1b}[0m")
         );
     }
 }
