@@ -167,6 +167,16 @@ impl Output {
         eprintln!("{}", message.as_ref());
     }
 
+    /// ANSI の装飾付きの行を stderr へ書き出す。装飾の除去は anstream に任せる。
+    pub fn note_styled_lines(&self, lines: &[impl AsRef<str>]) {
+        use std::io::Write;
+
+        let mut stderr = anstream::stderr().lock();
+        for line in lines {
+            let _ = writeln!(stderr, "{}", line.as_ref());
+        }
+    }
+
     pub fn format(&self) -> OutputFormat {
         self.format
     }

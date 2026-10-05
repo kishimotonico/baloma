@@ -2,6 +2,7 @@ mod api;
 mod auth;
 mod issue;
 mod permission;
+mod permission_edit;
 mod stats;
 
 use clap::{Parser, Subcommand};
@@ -56,7 +57,7 @@ pub struct Cli {
 pub enum Command {
     /// 認証の設定と確認
     Auth(auth::AuthArgs),
-    /// 権限の確認
+    /// 権限の確認と編集
     Permission(permission::PermissionArgs),
     /// 課題の読み書き
     Issue(Box<issue::IssueArgs>),

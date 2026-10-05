@@ -266,6 +266,11 @@ impl Service {
         self.client.get_myself().await
     }
 
+    /// 参加しているプロジェクトの一覧。権限の対象にならない(`permission edit` の選択肢用)。
+    pub async fn list_projects(&self) -> Result<Vec<crate::models::Project>, BalomaError> {
+        self.client.get_projects().await
+    }
+
     pub fn space_url(&self) -> &str {
         &self.resolved.space_url
     }

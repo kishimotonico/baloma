@@ -237,6 +237,27 @@ impl PermissionConfig {
     pub fn project_keys(&self) -> impl Iterator<Item = &ProjectKey> {
         self.projects.keys()
     }
+
+    /// `target` の記述。`default` 対象では `default` の記述。
+    pub fn entry(&self, target: &PermissionTarget) -> Option<&BTreeSet<Permission>> {
+        match target {
+            PermissionTarget::Default => self.default.as_ref(),
+            PermissionTarget::Project(key) => self.projects.get(key),
+        }
+    }
+
+    pub fn set_entry(&mut self, target: &PermissionTarget, permissions: BTreeSet<Permission>) {
+        match target {
+            PermissionTarget::Default => self.default = Some(permissions),
+            PermissionTarget::Project(key) => {
+                self.projects.insert(key.clone(), permissions);
+            }
+        }
+    }
+
+    pub fn remove_project(&mut self, key: &ProjectKey) {
+        self.projects.remove(key);
+    }
 }
 
 /// 権限の確認・編集の対象。`default` かプロジェクトキー。
@@ -347,6 +368,24 @@ impl PermissionLayers {
     /// 効いているローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
     pub fn local_config_path(&self) -> Option<&Path> {
         self.local_path.as_deref()
+    }
+
+    pub fn global_config(&self) -> Option<&PermissionConfig> {
+        self.global.as_ref()
+    }
+
+    pub fn local_config(&self) -> Option<&PermissionConfig> {
+        self.local.as_ref()
+    }
+
+    pub fn with_global_config(mut self, config: PermissionConfig) -> Self {
+        self.global = Some(config);
+        self
+    }
+
+    pub fn with_local_config(mut self, config: PermissionConfig) -> Self {
+        self.local = Some(config);
+        self
     }
 
     /// グローバル層での `target` の権限。個別設定 → `default` → 組み込みの初期値の順に解決する。

@@ -3,13 +3,14 @@ use std::collections::BTreeSet;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
-use super::CLI_HELP_TEMPLATE;
+use super::{CLI_HELP_TEMPLATE, permission_edit};
 use crate::config;
 use crate::error::BalomaError;
 use crate::output::{Output, OutputFormat, format_permission_table_lines};
 use crate::permission::{
     LayerPermissions, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget,
 };
+use crate::project_key::ProjectKey;
 
 #[derive(Args)]
 #[command(
@@ -27,11 +28,44 @@ pub struct PermissionArgs {
 pub enum PermissionCommand {
     /// 効いている設定ファイルと、対象ごとの権限を表示する
     Show,
+    /// 権限を対話で編集する(端末でのみ実行できる)
+    Edit(EditArgs),
+}
+
+#[derive(Args)]
+#[command(
+    help_template = CLI_HELP_TEMPLATE,
+    disable_help_flag = true,
+    next_help_heading = "オプション"
+)]
+pub struct EditArgs {
+    /// 編集する対象(default かプロジェクトキー。省略すると選ぶ)
+    #[arg(value_name = "TARGET", value_parser = parse_target, help_heading = "引数")]
+    pub target: Option<PermissionTarget>,
+
+    /// グローバル設定を編集する(省略すると選ぶ)
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+
+    /// ローカル設定(.baloma.toml)を編集する(省略すると選ぶ)
+    #[arg(long)]
+    pub local: bool,
+}
+
+fn parse_target(value: &str) -> Result<PermissionTarget, String> {
+    if value == "default" {
+        return Ok(PermissionTarget::Default);
+    }
+    value
+        .parse::<ProjectKey>()
+        .map(PermissionTarget::Project)
+        .map_err(|e| format!("{e}(default かプロジェクトキーを指定してください)"))
 }
 
 pub fn command_path(command: &PermissionCommand) -> &'static str {
     match command {
         PermissionCommand::Show => "permission show",
+        PermissionCommand::Edit(_) => "permission edit",
     }
 }
 
@@ -39,6 +73,7 @@ pub async fn run(args: PermissionArgs, format: OutputFormat) -> Result<i32, Balo
     let output = Output::new(format);
     match args.command {
         PermissionCommand::Show => show(&output).map(|_| 0),
+        PermissionCommand::Edit(args) => permission_edit::run(args, &output).await,
     }
 }
 
