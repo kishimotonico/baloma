@@ -276,7 +276,7 @@ impl PermissionTarget {
         }
     }
 
-    /// `config` にこの対象の個別の記述があればその権限。`default` 対象では `default` の記述。
+    /// `config` にこの対象の個別の記述があればその権限。`default` 対象は個別の記述を持たないので常に `None`。
     fn individual<'a>(&self, config: &'a PermissionConfig) -> Option<&'a BTreeSet<Permission>> {
         match self {
             Self::Default => None,

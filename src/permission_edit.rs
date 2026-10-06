@@ -94,13 +94,6 @@ pub(crate) fn layer_label(layer: ConfigLayer) -> &'static str {
     }
 }
 
-pub(crate) fn layer_id(layer: ConfigLayer) -> &'static str {
-    match layer {
-        ConfigLayer::Global => "global",
-        ConfigLayer::Local => "local",
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LayerFile {
     pub layer: ConfigLayer,
@@ -164,14 +157,14 @@ pub(crate) fn display_path(path: &Path, cwd: Option<&Path>, home: Option<&Path>)
     let relative = |base: &Path, prefix: &str| {
         path.strip_prefix(base).ok().map(|rest| {
             if rest.as_os_str().is_empty() {
-                prefix.trim_end_matches('/').to_string()
+                prefix.to_string()
             } else {
-                format!("{prefix}{}", rest.display())
+                Path::new(prefix).join(rest).display().to_string()
             }
         })
     };
-    cwd.and_then(|cwd| relative(cwd, "./"))
-        .or_else(|| home.and_then(|home| relative(home, "~/")))
+    cwd.and_then(|cwd| relative(cwd, "."))
+        .or_else(|| home.and_then(|home| relative(home, "~")))
         .unwrap_or_else(|| path.display().to_string())
 }
 
@@ -333,6 +326,11 @@ pub(crate) fn score(query: &str, key: &str, name: Option<&str>) -> Option<i64> {
     } else {
         None
     }
+}
+
+/// 得点の降順、同点は元の並びのまま並べる(inquire の既定は同点の順が不定)。
+pub(crate) fn sort_by_score(options: &mut [(usize, i64)]) {
+    options.sort_by_key(|&(index, score)| (std::cmp::Reverse(score), index));
 }
 
 pub(crate) fn permission_description(permission: Permission) -> &'static str {
@@ -628,16 +626,27 @@ mod tests {
         let home = Some(Path::new("/home/u"));
         assert_eq!(
             display_path(Path::new("/home/u/proj/.baloma.toml"), cwd, home),
-            "./.baloma.toml"
+            Path::new(".").join(".baloma.toml").display().to_string()
         );
         assert_eq!(
             display_path(Path::new("/home/u/.config/baloma/config.toml"), cwd, home),
-            "~/.config/baloma/config.toml"
+            Path::new("~")
+                .join(".config/baloma/config.toml")
+                .display()
+                .to_string()
         );
+        assert_eq!(display_path(Path::new("/home/u"), cwd, home), "~");
         assert_eq!(
             display_path(Path::new("/etc/baloma.toml"), cwd, home),
             "/etc/baloma.toml"
         );
+    }
+
+    #[test]
+    fn sort_by_score_is_descending_and_stable() {
+        let mut options = vec![(0, 0), (1, 2), (2, 0), (3, 3), (4, 2), (5, 0)];
+        sort_by_score(&mut options);
+        assert_eq!(options, [(3, 3), (1, 2), (4, 2), (0, 0), (2, 0), (5, 0)]);
     }
 
     #[test]
