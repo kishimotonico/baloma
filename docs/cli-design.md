@@ -65,7 +65,14 @@ baloma permission edit                 # 対話で編集
 baloma permission edit MYAPP --local   # 層と対象を指定して編集
 ```
 
-`permission show` は、効いている設定ファイル(グローバル・ローカルとも、なければ「なし」)と、`default` と個別設定(両層の和集合)それぞれについて、権限ごとのグローバル・ローカル・有効を表にして出します。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。`default` の表にだけ `api:*` の行が入ります。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では同じ内容を層ごとの権限リストで返します(制限しない層は `null`)。
+`permission show` は、効いている設定ファイル(グローバル・ローカルとも、なければ「なし」)と、`default` と個別設定(両層の和集合)それぞれについて、権限ごとのグローバル・ローカル・有効を表にして出します。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。`default` の表にだけ `api:*` の行が入ります。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では対象ごとに、層ごとの権限と出どころ(`source`: 個別設定 `project`・既定権限 `default`・組み込みの初期値 `builtin`)、有効な権限を返します(制限しない層は `null`)。
+
+```json
+{"target": "MYAPP",
+ "global": {"permissions": ["issue:read", "issue:write"], "source": "project"},
+ "local": null,
+ "effective": ["issue:read", "issue:write"]}
+```
 
 `permission edit` は設定ファイルを対話で書き換えるコマンドで、stdin と stderr がともに端末のときだけ動きます。そうでなければ `terminal_required`(終了コード 5)で終わり、hint で利用者に依頼するよう促します。エラーを受けたエージェントが自分で権限を広げられないようにするためで、非対話で権限を書き換える手段は設けません。
 

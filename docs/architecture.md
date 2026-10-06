@@ -21,12 +21,14 @@ baloma/
     │   ├── issue.rs    #   issue list / view / create / update / comment / attach / export
     │   ├── api.rs      #   汎用 api コマンド
     │   ├── auth.rs     #   auth login / logout / status
-    │   ├── permission.rs # permission show / edit(edit の対話 UI を含む)
+    │   ├── permission.rs #   permission show / edit
+    │   ├── permission_edit.rs #   permission edit の対話(inquire の呼び出し)
     │   └── stats.rs    #   stats コマンド
     ├── service.rs      # アプリケーションサービス層(各操作の本体)
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
     ├── config.rs       # 設定の読込とマージ
     ├── permission.rs   # 権限モデルと実効権限の解決
+    ├── permission_edit.rs # permission edit の選択肢・変更内容の組み立て(端末に依存しない部分)
     ├── client.rs       # Backlog API クライアント
     ├── secrets.rs      # API キーの保持型とマスク処理
     ├── logging.rs      # ファイルログの初期化と古いログの削除
