@@ -8,19 +8,18 @@ use inquire::list_option::ListOption;
 use inquire::ui::{Color, RenderConfig, StyleSheet, Styled};
 use inquire::validator::Validation;
 use inquire::{Confirm, MultiSelect, Select};
-use serde::Serialize;
 
 use super::permission::EditArgs;
 use crate::config::{self, ConfigLayer};
 use crate::error::BalomaError;
 use crate::models::Project;
-use crate::output::{Output, OutputFormat, format_permission_table_lines};
+use crate::output::{Output, format_permission_table_lines};
 use crate::permission::{Permission, PermissionLayers, PermissionTarget};
 use crate::permission_edit::{
     Edit, LayerFile, LayerSelection, ProjectEntry, Row, Styler, TargetChoice, addable_projects,
     apply_edit, change_lines, denied_message, display_path, existing_entry, globally_denied,
-    initial_permissions, layer_heading, layer_id, layer_project_keys, layer_rows, local_file,
-    permission_rows, project_names, project_rows, score, select_layer, target_rows,
+    initial_permissions, layer_heading, layer_project_keys, layer_rows, local_file,
+    permission_rows, project_names, project_rows, score, select_layer, sort_by_score, target_rows,
 };
 use crate::project_key::ProjectKey;
 use crate::service::Service;
@@ -109,29 +108,7 @@ pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaEr
         }
     }
     output.note(format!("保存しました: {shown_path}"));
-
-    if output.format() == OutputFormat::Json {
-        output.write_json_data(&SaveJson {
-            layer: layer_id(file.layer),
-            path: file.path.display().to_string(),
-            target: target.to_string(),
-            permissions: match &edit {
-                Edit::Set(permissions) => {
-                    Some(permissions.iter().map(Permission::to_string).collect())
-                }
-                Edit::Remove => None,
-            },
-        })?;
-    }
     Ok(0)
-}
-
-#[derive(Serialize)]
-struct SaveJson {
-    layer: &'static str,
-    path: String,
-    target: String,
-    permissions: Option<Vec<String>>,
 }
 
 struct PathDisplay<'a> {
@@ -191,14 +168,15 @@ fn choose_layer(
     paths: &PathDisplay<'_>,
     output: &Output,
 ) -> Result<LayerFile, BalomaError> {
+    let global_path = layers
+        .global_config_path()
+        .map(Path::to_path_buf)
+        .or_else(config::config_file_path)
+        .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
     let global = LayerFile {
         layer: ConfigLayer::Global,
-        path: layers
-            .global_config_path()
-            .map(Path::to_path_buf)
-            .or_else(config::config_file_path)
-            .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?,
-        is_new: false,
+        is_new: !global_path.exists(),
+        path: global_path,
     };
     let local = local_file(
         layers.local_config_path(),
@@ -302,6 +280,7 @@ fn choose_project(
         .with_scorer(&|input, row: &Row<ProjectEntry>, _, _| {
             score(input, row.value.key.as_str(), row.value.name.as_deref())
         })
+        .with_sorter(&sort_by_score)
         .with_formatter(&|option| option.value.answer.clone())
         .with_render_config(ui.render_config)
         .prompt()

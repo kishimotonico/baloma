@@ -268,15 +268,7 @@ fn replace_file(
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
 
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    let mut file = builder.tempfile_in(parent).map_err(|e| {
-        BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
-    })?;
+    let mut file = create_temp_file(parent, permissions.as_ref())?;
     write_temp_config(&mut file, content.as_bytes())?;
     if let Some(permissions) = permissions {
         file.as_file_mut()
@@ -286,6 +278,29 @@ fn replace_file(
             })?;
     }
     persist_temp_config(file, path)
+}
+
+/// unix では `permissions` を作成時の mode にして、書き込み中も広い権限にならないようにする。
+fn create_temp_file(
+    parent: &Path,
+    permissions: Option<&fs::Permissions>,
+) -> Result<tempfile::NamedTempFile, BalomaError> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // 指定がなければ通常のファイルと同じく umask に任せる
+        builder.permissions(
+            permissions
+                .cloned()
+                .unwrap_or_else(|| fs::Permissions::from_mode(0o666)),
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = permissions;
+    builder.tempfile_in(parent).map_err(|e| {
+        BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
+    })
 }
 
 /// `[permissions]` を書き換える層。ファイルの作り方(パーミッション)が異なる。
@@ -1223,6 +1238,56 @@ default = ["issue:read", "comment:read"]
         assert!(content.contains(r#"INFRA = ["issue:read"]"#));
         assert!(content.contains("# 権限設定"));
         assert!(content.contains(r#"default_project = "MYAPP" # 既定プロジェクト"#));
+    }
+
+    #[test]
+    fn removing_last_individual_entry_leaves_loadable_empty_table() {
+        let directory = isolated_tempdir();
+        let path = directory.path().join(".baloma.toml");
+        fs::write(&path, "[permissions]\nMYAPP = [\"issue:read\"]\n").unwrap();
+
+        assert!(remove_permissions_entry(ConfigLayer::Local, &path, &project("MYAPP")).unwrap());
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("[permissions]"));
+        let raw = parse_file_config(&content).unwrap().permissions.unwrap();
+        assert!(raw.is_empty());
+
+        let global = PermissionConfig::parse(&BTreeMap::from([(
+            "default".to_string(),
+            vec!["issue:read".to_string()],
+        )]))
+        .unwrap();
+        let local = PermissionConfig::parse(&raw).unwrap();
+        let layers = PermissionLayers::new(None, Some(global.clone()), None, Some(local));
+        let global_only = PermissionLayers::new(None, Some(global), None, None);
+        let key: crate::project_key::ProjectKey = "MYAPP".parse().unwrap();
+        assert_eq!(
+            layers.effective_project_permissions(&key),
+            global_only.effective_project_permissions(&key)
+        );
+        assert_eq!(
+            layers.effective_project_permissions(&key),
+            permission_set(&["issue:read"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_file_is_created_with_the_requested_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = isolated_tempdir();
+        let mode = |file: &tempfile::NamedTempFile| {
+            file.as_file().metadata().unwrap().permissions().mode() & 0o777
+        };
+
+        let private = fs::Permissions::from_mode(0o600);
+        let file = create_temp_file(directory.path(), Some(&private)).unwrap();
+        assert_eq!(mode(&file), 0o600);
+
+        let file = create_temp_file(directory.path(), None).unwrap();
+        assert_eq!(mode(&file) & 0o600, 0o600);
     }
 
     #[test]

@@ -1,63 +1,74 @@
 use serde_json::Value;
 
+const GLOBAL_CONFIG: &str = "[permissions]\ndefault = [\"issue:read\"]\n";
+
+struct Edit {
+    output: std::process::Output,
+    dir: tempfile::TempDir,
+}
+
+impl Edit {
+    fn global_config(&self) -> std::path::PathBuf {
+        self.dir.path().join("config/baloma/config.toml")
+    }
+}
+
 /// 非端末で実行する `permission edit`。設定ディレクトリは実行環境のものを使わない。
-fn run_edit(label: &str, args: &[&str]) -> (std::process::Output, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("baloma-it-edit-{}-{}", std::process::id(), label));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join(".git")).unwrap();
-    let config = dir.join("config").join("baloma").join("config.toml");
+fn run_edit(args: &[&str]) -> Edit {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    let config = dir.path().join("config/baloma/config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(&config, "[permissions]\ndefault = [\"issue:read\"]\n").unwrap();
+    std::fs::write(&config, GLOBAL_CONFIG).unwrap();
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"))
-        .current_dir(&dir)
-        .env("HOME", &dir)
-        .env("XDG_CONFIG_HOME", dir.join("config"))
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .env("XDG_STATE_HOME", dir.join("state"))
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
+        .env("XDG_STATE_HOME", dir.path().join("state"))
         .env_remove("BALOMA_API_KEY")
         .env_remove("BALOMA_SPACE_URL")
         .args(["permission", "edit"])
         .args(args)
         .output()
         .unwrap();
-    (output, dir)
+    Edit { output, dir }
 }
 
 #[test]
 fn permission_edit_requires_a_terminal() {
-    let (output, dir) = run_edit("text", &["MYAPP", "--local"]);
+    let edit = run_edit(&["MYAPP", "--local"]);
+    let output = &edit.output;
 
     assert_eq!(output.status.code(), Some(5));
     assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
     assert!(stderr.contains("端末"), "stderr: {stderr}");
     assert!(!stderr.contains("toml"));
     // 何も書き換えない
-    assert!(!dir.join(".baloma.toml").exists());
+    assert!(!edit.dir.path().join(".baloma.toml").exists());
     assert_eq!(
-        std::fs::read_to_string(dir.join("config/baloma/config.toml")).unwrap(),
-        "[permissions]\ndefault = [\"issue:read\"]\n"
+        std::fs::read_to_string(edit.global_config()).unwrap(),
+        GLOBAL_CONFIG
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn permission_edit_json_error_has_terminal_required_code() {
-    let (output, dir) = run_edit("json", &["--json"]);
+    let edit = run_edit(&["--json"]);
 
-    assert_eq!(output.status.code(), Some(5));
-    assert!(output.stdout.is_empty());
-    let body: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(edit.output.status.code(), Some(5));
+    assert!(edit.output.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&edit.output.stderr).unwrap();
     assert_eq!(body["error"]["code"], "terminal_required");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn permission_edit_rejects_invalid_target_and_conflicting_flags() {
-    let (output, dir) = run_edit("usage", &["myapp-!"]);
-    assert_eq!(output.status.code(), Some(2));
-    let (output2, _) = run_edit("usage2", &["--global", "--local"]);
-    assert_eq!(output2.status.code(), Some(2));
-    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(run_edit(&["myapp-!"]).output.status.code(), Some(2));
+    assert_eq!(
+        run_edit(&["--global", "--local"]).output.status.code(),
+        Some(2)
+    );
 }
