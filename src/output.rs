@@ -513,24 +513,19 @@ pub fn format_permission_table_lines(
     let from_default = |source: LayerSource| {
         matches!(target, PermissionTarget::Project(_)) && source != LayerSource::Project
     };
-    let mark_suffix = |source: LayerSource| {
-        if from_default(source) {
-            "(default)"
-        } else {
-            ""
-        }
-    };
-    let headers = [
-        format!("グローバル{}", mark_suffix(breakdown.global.source)),
-        format!(
-            "ローカル{}",
-            breakdown
-                .local
-                .as_ref()
-                .map_or("", |local| mark_suffix(local.source))
-        ),
-        "有効".to_string(),
-    ];
+    let default_layers: Vec<&str> = [
+        Some(("グローバル", breakdown.global.source)),
+        breakdown
+            .local
+            .as_ref()
+            .map(|local| ("ローカル", local.source)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|(_, source)| from_default(*source))
+    .map(|(name, _)| name)
+    .collect();
+    let headers = ["グローバル", "ローカル", "有効"];
 
     let mut lines = Vec::with_capacity(rows.len() + 2);
     let mut header = format!("{TABLE_INDENT}{}", " ".repeat(name_width));
@@ -540,17 +535,13 @@ pub fn format_permission_table_lines(
     }
     lines.push(header);
 
-    let mut has_unrestricted = false;
     for permission in rows {
         let name = permission.to_string();
         let marks = [
             Mark::from_allowed(breakdown.global.permissions.contains(&permission)),
             match &breakdown.local {
                 Some(local) => Mark::from_allowed(local.permissions.contains(&permission)),
-                None => {
-                    has_unrestricted = true;
-                    Mark::Unrestricted
-                }
+                None => Mark::Unrestricted,
             },
             Mark::from_allowed(breakdown.effective.contains(&permission)),
         ];
@@ -570,8 +561,11 @@ pub fn format_permission_table_lines(
         lines.push(line);
     }
 
-    if has_unrestricted {
-        lines.push(format!("{TABLE_INDENT}{STYLE_DIM}· 制限なし{STYLE_DIM:#}"));
+    if !default_layers.is_empty() {
+        lines.push(format!(
+            "{TABLE_INDENT}{STYLE_DIM}{}は default を使用{STYLE_DIM:#}",
+            default_layers.join("・")
+        ));
     }
     lines
 }
@@ -856,7 +850,7 @@ mod tests {
                         .filter(|(_, c)| ['✓', '✗', '·'].contains(c))
                         .map(|(i, _)| line[..i].width())
                         .collect();
-                    if line.starts_with("  ") && !line.contains("制限なし") {
+                    if line.contains(':') {
                         assert!(
                             symbol_columns.contains(&center),
                             "桁 {center} に記号がありません: {line:?} / {header:?}"
@@ -868,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn permission_table_marks_default_origin_in_headers() {
+    fn permission_table_notes_default_origin() {
         let layers = permission_layers(
             &[("default", &["issue:read"]), ("MYAPP", &["issue:read"])],
             Some(&[("default", &["issue:read"]), ("INFRA", &["issue:read"])]),
@@ -877,33 +871,35 @@ mod tests {
 
         // MYAPP: グローバルは個別設定、ローカルは default から
         let myapp = plain_table(&layers, &project("MYAPP"));
-        assert!(myapp[0].contains("グローバル  "));
-        assert!(!myapp[0].contains("グローバル(default)"));
-        assert!(myapp[0].contains("ローカル(default)"));
+        assert_eq!(myapp[0], "                    グローバル  ローカル  有効");
+        assert_eq!(myapp.last().unwrap(), "  ローカルは default を使用");
         // INFRA: グローバルは default から、ローカルは個別設定
         let infra = plain_table(&layers, &project("INFRA"));
-        assert!(infra[0].contains("グローバル(default)"));
-        assert!(!infra[0].contains("ローカル(default)"));
+        assert_eq!(infra.last().unwrap(), "  グローバルは default を使用");
+        // 両層とも default から
+        let other = plain_table(&layers, &project("OTHER"));
+        assert_eq!(
+            other.last().unwrap(),
+            "  グローバル・ローカルは default を使用"
+        );
         // default 対象には付けない
         let default = plain_table(&layers, &PermissionTarget::Default);
-        assert!(!default[0].contains("(default)"));
+        assert!(default.iter().all(|line| !line.contains("default を使用")));
     }
 
     #[test]
-    fn permission_table_marks_builtin_global_as_default_and_notes_unrestricted() {
+    fn permission_table_marks_builtin_global_as_default_and_unrestricted_local() {
         let layers = crate::permission::PermissionLayers::default();
         let target = PermissionTarget::Project("MYAPP".parse().unwrap());
         let lines = plain_table(&layers, &target);
 
-        assert!(lines[0].contains("グローバル(default)"));
-        assert!(lines[0].contains("ローカル  有効"));
         // api は個別設定の表に出ない(見出し + 6 行 + 注記)
         assert_eq!(lines.len(), 1 + 6 + 1);
         assert!(lines.iter().all(|line| !line.contains("api:")));
         assert!(lines[1..7].iter().all(|line| line.contains('·')));
-        assert_eq!(lines[7], "  · 制限なし");
+        assert_eq!(lines[7], "  グローバルは default を使用");
 
-        // ローカル層が制限する対象には注記を付けない
+        // ローカル層が制限する対象には · を付けない
         let restricted = permission_layers(&[], Some(&[("default", &["issue:read"])]));
         let lines = plain_table(&restricted, &target);
         assert!(lines.iter().all(|line| !line.contains('·')));
@@ -923,13 +919,7 @@ mod tests {
         assert_eq!(lines[1].matches('\u{1b}').count(), 2 * 2);
         // issue:write: グローバル ✗(色なし)、有効 ✗(赤)
         assert!(lines[2].contains(red));
-        // · と注記は dim
+        // · は dim
         assert!(lines[1].contains("\u{1b}[2m·\u{1b}[0m"));
-        assert!(
-            lines
-                .last()
-                .unwrap()
-                .contains("\u{1b}[2m· 制限なし\u{1b}[0m")
-        );
     }
 }

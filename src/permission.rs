@@ -360,12 +360,12 @@ impl PermissionLayers {
         }
     }
 
-    /// 効いているグローバル設定ファイルのパス。
+    /// 読み込んだグローバル設定ファイルのパス。
     pub fn global_config_path(&self) -> Option<&Path> {
         self.global_path.as_deref()
     }
 
-    /// 効いているローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
+    /// 読み込んだローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
     pub fn local_config_path(&self) -> Option<&Path> {
         self.local_path.as_deref()
     }
