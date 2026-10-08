@@ -136,13 +136,14 @@ fn permission_show_prints_paths_and_tables() {
 
     // INFRA: グローバルは個別設定、ローカルは default から
     let infra = lines.iter().position(|l| *l == "INFRA").unwrap();
-    assert!(lines[infra + 1].contains("グローバル  ローカル(default)  有効"));
+    assert!(lines[infra + 1].ends_with("グローバル  ローカル  有効"));
+    assert_eq!(lines[infra + 8], "  ローカルは default を使用");
     assert!(!lines[infra..].iter().any(|l| l.contains("api:")));
-    assert!(!stdout.contains("制限なし"));
+    assert!(!stdout.contains('·'));
 }
 
 #[test]
-fn permission_show_notes_unrestricted_local_layer() {
+fn permission_show_marks_unrestricted_local_layer() {
     let home = TestHome::new("perm_show_unrestricted");
     let work = WorkDir::new("perm_show_unrestricted");
     home.write_global_config(GLOBAL_CONFIG);
@@ -150,7 +151,6 @@ fn permission_show_notes_unrestricted_local_layer() {
     let stdout = stdout_of(&run(&home, &work, &["permission", "show"]));
 
     assert!(stdout.contains("ローカル設定: なし"));
-    assert!(stdout.contains("  · 制限なし"));
     let infra = stdout.lines().position(|l| l == "INFRA").unwrap();
     let rows: Vec<&str> = stdout.lines().skip(infra + 2).take(6).collect();
     assert!(rows.iter().all(|row| row.contains('·')));

@@ -26,7 +26,7 @@ pub struct PermissionArgs {
 
 #[derive(Subcommand)]
 pub enum PermissionCommand {
-    /// 効いている設定ファイルと、対象ごとの権限を表示する
+    /// 読み込んだ設定ファイルと、対象ごとの権限を表示する
     Show,
     /// 権限を対話で編集する(端末でのみ実行できる)
     Edit(EditArgs),
