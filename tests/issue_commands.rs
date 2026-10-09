@@ -1491,6 +1491,7 @@ fn issue_comment_add_text_and_json() {
             .unwrap()
             .contains("#comment-67890")
     );
+    assert_eq!(parsed["data"]["attachments"], json!([]));
     comment_mock.assert_calls(2);
 }
 
