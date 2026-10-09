@@ -1496,6 +1496,78 @@ fn issue_comment_add_text_and_json() {
 }
 
 #[test]
+fn issue_comment_edit_text_and_json() {
+    let home = TestHome::new("issue_comment_edit_text_and_json");
+    let server = MockServer::start();
+
+    let patch_mock = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/api/v2/issues/PROJ-123/comments/456")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("content", "修正しました");
+        then.status(200)
+            .json_body(comment_json(456, "修正しました"));
+    });
+
+    let text_output = baloma(&home)
+        .args([
+            "issue",
+            "comment",
+            "edit",
+            "PROJ-123",
+            "456",
+            "--body",
+            "修正しました",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+    assert!(text_output.status.success());
+    let stdout = String::from_utf8_lossy(&text_output.stdout);
+    assert!(stdout.contains("/view/PROJ-123#comment-456"));
+
+    let json_output = baloma(&home)
+        .args([
+            "issue",
+            "comment",
+            "edit",
+            "PROJ-123",
+            "456",
+            "--body",
+            "修正しました",
+            "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+    assert!(json_output.status.success());
+    let parsed: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&json_output.stdout).trim()).unwrap();
+    assert_eq!(parsed["data"]["id"], 456);
+    assert_eq!(parsed["data"]["attachments"], json!([]));
+    patch_mock.assert_calls(2);
+}
+
+#[test]
+fn issue_comment_edit_without_body_or_notify_is_invalid_request() {
+    let home = TestHome::new("issue_comment_edit_without_body_or_notify");
+    let server = MockServer::start();
+
+    let output = baloma(&home)
+        .args(["issue", "comment", "edit", "PROJ-123", "456"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("コメント本文が指定されていません"));
+}
+
+#[test]
 fn issue_attach_add_text_and_json() {
     let home = TestHome::new("issue_attach_add_text_and_json");
     let server = MockServer::start();

@@ -10,7 +10,7 @@ use crate::client::{
     BacklogClient, Param, filename_from_content_disposition, sanitize_download_filename,
 };
 use crate::config::{self, LoadedConfig, ResolvedConfig};
-use crate::error::{BalomaError, ErrorKind};
+use crate::error::{BalomaError, ErrorKind, ResolverKind};
 pub use crate::issue_key::{ClearableIssueKey, IssueKey};
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
 use crate::permission::{Action, Permission, PermissionLayers, Resource};
@@ -135,6 +135,7 @@ pub struct IssueCreateInput {
     pub start_date: Option<String>,
     pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
+    pub notify: Vec<String>,
 }
 
 /// 課題のカスタム属性に設定する値。
@@ -160,6 +161,7 @@ pub struct IssueUpdateInput {
     pub start_date: Option<String>,
     pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
+    pub notify: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +169,15 @@ pub struct CommentAddInput {
     pub issue_key: IssueKey,
     pub content: String,
     pub attachment_paths: Vec<PathBuf>,
+    pub notify: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommentEditInput {
+    pub issue_key: IssueKey,
+    pub comment_id: u64,
+    pub content: Option<String>,
+    pub notify: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -348,7 +359,7 @@ impl Service {
         for assignee in &input.assignees {
             let assignee_id = self
                 .resolver
-                .resolve_assignee_id(project_key.as_str(), assignee)
+                .resolve_user_id(project_key.as_str(), assignee, ResolverKind::Assignee)
                 .await?;
             params.push(Param::new("assigneeId[]", assignee_id.to_string()));
         }
@@ -678,7 +689,7 @@ impl Service {
         if let Some(assignee) = &input.assignee {
             let assignee_id = self
                 .resolver
-                .resolve_assignee_id(project_key.as_str(), assignee)
+                .resolve_user_id(project_key.as_str(), assignee, ResolverKind::Assignee)
                 .await?;
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
@@ -691,6 +702,10 @@ impl Service {
 
         params.extend(
             self.resolve_custom_field_params(project_key.as_str(), &input.fields)
+                .await?,
+        );
+        params.extend(
+            self.notified_user_params(project_key.as_str(), &input.notify)
                 .await?,
         );
 
@@ -742,7 +757,7 @@ impl Service {
         if let Some(assignee) = &input.assignee {
             let assignee_id = self
                 .resolver
-                .resolve_assignee_id(project_key.as_str(), assignee)
+                .resolve_user_id(project_key.as_str(), assignee, ResolverKind::Assignee)
                 .await?;
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
@@ -767,9 +782,15 @@ impl Service {
                 .await?,
         );
 
+        // 通知は変更に付随するものなので、変更の有無の判定には含めない
         if params.is_empty() {
             return Err(BalomaError::no_changes_specified());
         }
+
+        params.extend(
+            self.notified_user_params(project_key.as_str(), &input.notify)
+                .await?,
+        );
 
         tracing::debug!(fields = params.len(), "updating issue");
         self.client
@@ -791,6 +812,9 @@ impl Service {
         self.permissions()
             .check_project(issue_key.project_key(), &required)?;
         validate_attachment_files(&input.attachment_paths).await?;
+        let notify_params = self
+            .notified_user_params(issue_key.project_key().as_str(), &input.notify)
+            .await?;
 
         let uploaded = self.upload_files(&input.attachment_paths).await?;
 
@@ -798,6 +822,7 @@ impl Service {
         for attachment in &uploaded {
             params.push(Param::new("attachmentId[]", attachment.id.to_string()));
         }
+        params.extend(notify_params);
 
         let comment = self
             .client
@@ -823,6 +848,65 @@ impl Service {
             issue_key: issue_key.to_string(),
             attachments,
         })
+    }
+
+    #[tracing::instrument(skip_all, fields(issue = %input.issue_key, comment_id = input.comment_id))]
+    pub async fn edit_comment(&self, input: CommentEditInput) -> Result<Comment, BalomaError> {
+        let issue_key = input.issue_key.clone();
+        self.permissions()
+            .check_project(issue_key.project_key(), &[COMMENT_WRITE])?;
+        let notify_params = self
+            .notified_user_params(issue_key.project_key().as_str(), &input.notify)
+            .await?;
+
+        let mut comment = None;
+        if let Some(content) = input.content {
+            let params = vec![Param::new("content", content)];
+            comment = Some(
+                self.client
+                    .update_comment(&issue_key, input.comment_id, &params)
+                    .await
+                    .map_err(|err| with_issue_context(err, &issue_key))?,
+            );
+        }
+        if !notify_params.is_empty() {
+            comment = Some(
+                self.client
+                    .add_comment_notification(&issue_key, input.comment_id, &notify_params)
+                    .await
+                    .map_err(|err| with_issue_context(err, &issue_key))?,
+            );
+        }
+
+        tracing::debug!(comment_id = input.comment_id, "comment edited");
+        comment.ok_or_else(|| {
+            BalomaError::invalid_request(
+                "コメント本文または --notify が指定されていません",
+                Some("--body、--body-file、--notify のいずれかを指定してください".to_string()),
+            )
+        })
+    }
+
+    /// `--notify` の名前を解決し、重複を除いた `notifiedUserId[]` を返す。
+    async fn notified_user_params(
+        &self,
+        project_key: &str,
+        names: &[String],
+    ) -> Result<Vec<Param>, BalomaError> {
+        let mut ids: Vec<u64> = Vec::new();
+        for name in names {
+            let id = self
+                .resolver
+                .resolve_user_id(project_key, name, ResolverKind::NotifyTarget)
+                .await?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(ids
+            .into_iter()
+            .map(|id| Param::new("notifiedUserId[]", id.to_string()))
+            .collect())
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
@@ -2372,6 +2456,7 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                notify: vec![],
             })
             .await
             .unwrap();
@@ -2410,6 +2495,7 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                notify: vec![],
             })
             .await
             .unwrap();
@@ -2465,6 +2551,7 @@ mod tests {
                         values: vec!["メモ本文".to_string()],
                     },
                 ],
+                notify: vec![],
             })
             .await
             .unwrap();
@@ -2493,6 +2580,7 @@ mod tests {
                     name: "環境".to_string(),
                     values: vec!["本番".to_string(), "ステージング".to_string()],
                 }],
+                notify: vec![],
             })
             .await
             .unwrap_err();
@@ -2540,6 +2628,7 @@ mod tests {
                 start_date: Some("2026-08-01".to_string()),
                 due_date: Some("2026-09-30".to_string()),
                 fields: vec![],
+                notify: vec![],
             })
             .await
             .unwrap();
@@ -2577,6 +2666,7 @@ mod tests {
                 start_date: Some(String::new()),
                 due_date: Some(String::new()),
                 fields: vec![],
+                notify: vec![],
             })
             .await
             .unwrap();
@@ -2602,6 +2692,7 @@ mod tests {
                 start_date: None,
                 due_date: Some("2026-9-30".to_string()),
                 fields: vec![],
+                notify: vec![],
             })
             .await
             .unwrap_err();
@@ -2641,6 +2732,7 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                notify: vec![],
             })
             .await
             .unwrap();
@@ -2668,6 +2760,7 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                notify: vec![],
             })
             .await
             .unwrap_err();
@@ -2707,6 +2800,7 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                notify: vec![],
             })
             .await
             .unwrap();
@@ -2751,6 +2845,7 @@ mod tests {
                 issue_key: ik("PROJ-123"),
                 content: "添付します".to_string(),
                 attachment_paths: vec![file_path],
+                notify: vec![],
             })
             .await
             .unwrap_err();
@@ -2801,6 +2896,7 @@ mod tests {
                 issue_key: ik("PROJ-123"),
                 content: "添付します".to_string(),
                 attachment_paths: vec![file_path],
+                notify: vec![],
             })
             .await
             .unwrap();
@@ -2808,6 +2904,288 @@ mod tests {
         assert_eq!(result.attachments.len(), 1);
         assert_eq!(result.attachments[0].id, 501);
         assert_eq!(result.attachments[0].name, "設計書.png");
+    }
+
+    fn notify_user_mocks(server: &MockServer) {
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/users")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 2, "userId": "yamada", "name": "山田太郎"},
+                {"id": 3, "userId": "sato", "name": "佐藤 太郎"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/users/myself")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 2, "userId": "yamada", "name": "山田太郎"}));
+        });
+    }
+
+    fn comment_response(id: u64, content: &str) -> serde_json::Value {
+        json!({
+            "id": id,
+            "content": content,
+            "changeLog": [],
+            "createdUser": { "id": 2, "userId": "yamada", "name": "山田太郎" },
+            "created": "2026-07-29T10:15:06Z",
+            "updated": "2026-07-29T10:15:06Z",
+        })
+    }
+
+    fn edit_input(content: Option<&str>, notify: &[&str]) -> CommentEditInput {
+        CommentEditInput {
+            issue_key: ik("PROJ-123"),
+            comment_id: 456,
+            content: content.map(String::from),
+            notify: notify.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_comment_body_only_patches_content() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("content", "修正後");
+            then.status(200).json_body(comment_response(456, "修正後"));
+        });
+        let notification = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications");
+            then.status(200).json_body(comment_response(456, "修正後"));
+        });
+
+        let comment = service
+            .edit_comment(edit_input(Some("修正後"), &[]))
+            .await
+            .unwrap();
+
+        assert_eq!(comment.id, 456);
+        patch.assert();
+        notification.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn edit_comment_notify_only_does_not_patch() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200).json_body(comment_response(456, "x"));
+        });
+        let notification = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("notifiedUserId[]", "3");
+            then.status(200)
+                .json_body(comment_response(456, "元の本文"));
+        });
+
+        let comment = service
+            .edit_comment(edit_input(None, &["佐藤 太郎"]))
+            .await
+            .unwrap();
+
+        assert_eq!(comment.content.as_deref(), Some("元の本文"));
+        notification.assert();
+        patch.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn edit_comment_with_body_and_notify_patches_then_notifies() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456")
+                .form_urlencoded_tuple("content", "修正後");
+            then.status(200).json_body(comment_response(456, "修正後"));
+        });
+        let notification = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications")
+                .form_urlencoded_tuple("notifiedUserId[]", "3")
+                .form_urlencoded_tuple("notifiedUserId[]", "2");
+            then.status(200).json_body(comment_response(456, "通知後"));
+        });
+
+        let comment = service
+            .edit_comment(edit_input(Some("修正後"), &["sato", "@me", "佐藤 太郎"]))
+            .await
+            .unwrap();
+
+        assert_eq!(comment.content.as_deref(), Some("通知後"));
+        patch.assert();
+        notification.assert();
+    }
+
+    #[tokio::test]
+    async fn edit_comment_without_body_and_notify_is_invalid() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let err = service
+            .edit_comment(edit_input(None, &[]))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn notify_unknown_user_is_reported_as_notify_target() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let err = service
+            .edit_comment(edit_input(None, &["存在しない"]))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.message, "通知先が見つかりません: 存在しない");
+    }
+
+    #[tokio::test]
+    async fn add_comment_sends_deduplicated_notified_users() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .form_urlencoded_tuple("content", "お願いします")
+                .form_urlencoded_tuple("notifiedUserId[]", "3")
+                .form_urlencoded_tuple("notifiedUserId[]", "2");
+            then.status(200)
+                .json_body(comment_response(1, "お願いします"));
+        });
+
+        service
+            .add_comment(CommentAddInput {
+                issue_key: ik("PROJ-123"),
+                content: "お願いします".to_string(),
+                attachment_paths: vec![],
+                notify: vec![
+                    "佐藤 太郎".to_string(),
+                    "yamada".to_string(),
+                    "sato".to_string(),
+                ],
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_sends_multiple_notified_users() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .form_urlencoded_tuple("notifiedUserId[]", "3")
+                .form_urlencoded_tuple("notifiedUserId[]", "2");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        service
+            .create_issue(IssueCreateInput {
+                project: Some("PROJ".parse().unwrap()),
+                issue_type: "タスク".to_string(),
+                summary: "新機能".to_string(),
+                description: None,
+                priority: None,
+                assignee: None,
+                parent: None,
+                start_date: None,
+                due_date: None,
+                fields: vec![],
+                notify: vec!["佐藤 太郎".to_string(), "yamada".to_string()],
+            })
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_sends_notified_users_with_changes() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("summary", "新件名")
+                .form_urlencoded_tuple("notifiedUserId[]", "3")
+                .form_urlencoded_tuple("notifiedUserId[]", "2");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        let mut input = update_input_with_summary("新件名");
+        input.notify = vec!["sato".to_string(), "@me".to_string()];
+        service.update_issue(input).await.unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_with_only_notify_is_no_changes() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        let mut input = update_input_with_summary("");
+        input.summary = None;
+        input.notify = vec!["sato".to_string()];
+        let err = service.update_issue(input).await.unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        mock.assert_calls(0);
+    }
+
+    fn update_input_with_summary(summary: &str) -> IssueUpdateInput {
+        IssueUpdateInput {
+            issue_key: ik("PROJ-99"),
+            summary: Some(summary.to_string()),
+            description: None,
+            issue_type: None,
+            status: None,
+            priority: None,
+            assignee: None,
+            resolution: None,
+            parent: None,
+            start_date: None,
+            due_date: None,
+            fields: vec![],
+            notify: vec![],
+        }
     }
 
     #[tokio::test]

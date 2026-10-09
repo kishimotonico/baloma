@@ -245,6 +245,26 @@ impl BacklogClient {
         self.post_form(&path, params).await
     }
 
+    pub async fn update_comment(
+        &self,
+        issue_key: &IssueKey,
+        comment_id: u64,
+        params: &[Param],
+    ) -> Result<Comment, BalomaError> {
+        let path = format!("issues/{issue_key}/comments/{comment_id}");
+        self.patch_form(&path, params).await
+    }
+
+    pub async fn add_comment_notification(
+        &self,
+        issue_key: &IssueKey,
+        comment_id: u64,
+        params: &[Param],
+    ) -> Result<Comment, BalomaError> {
+        let path = format!("issues/{issue_key}/comments/{comment_id}/notifications");
+        self.post_form(&path, params).await
+    }
+
     pub async fn upload_attachment(
         &self,
         file_name: &str,
