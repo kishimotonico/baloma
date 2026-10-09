@@ -5,6 +5,7 @@ use super::CLI_HELP_TEMPLATE;
 use crate::error::BalomaError;
 use crate::export::ExportInput;
 use crate::export::{default_export_dir, export_issues};
+use crate::mention::Unresolved;
 use crate::models::{comment_added_item, comment_item, issue_detail, issue_list_item};
 use crate::output::{
     Output, OutputFormat, attach_added_json, attachment_download_json, export_json,
@@ -159,6 +160,10 @@ pub struct CreateArgs {
     /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
 }
 
 #[derive(Args)]
@@ -223,6 +228,10 @@ pub struct UpdateArgs {
     /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
 }
 
 impl UpdateArgs {
@@ -290,6 +299,10 @@ pub struct CommentAddArgs {
     /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
 }
 
 #[derive(Args)]
@@ -318,6 +331,10 @@ pub struct CommentEditArgs {
     /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
 }
 
 #[derive(Args)]
@@ -587,7 +604,7 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
     let description = resolve_body_content(args.body, args.body_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
 
-    let issue = service
+    let result = service
         .create_issue(IssueCreateInput {
             project: args.project,
             issue_type: args.issue_type,
@@ -600,8 +617,10 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
             due_date: args.due_date,
             fields,
             notify: args.notify,
+            no_mention: args.no_mention,
         })
         .await?;
+    let issue = result.issue;
 
     let space_url = service.space_url();
     match output.format() {
@@ -611,6 +630,7 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
             output.write_json_data(&detail)?;
         }
     }
+    report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
 
     Ok(())
 }
@@ -624,7 +644,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
     let description = resolve_body_content(args.body, args.body_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
 
-    let issue = service
+    let result = service
         .update_issue(IssueUpdateInput {
             issue_key: args.issue_key,
             summary: args.summary,
@@ -639,8 +659,10 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             due_date: args.due_date,
             fields,
             notify: args.notify,
+            no_mention: args.no_mention,
         })
         .await?;
+    let issue = result.issue;
 
     let space_url = service.space_url();
     match output.format() {
@@ -650,6 +672,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             output.write_json_data(&detail)?;
         }
     }
+    report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
 
     Ok(())
 }
@@ -704,6 +727,7 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
             content,
             attachment_paths: args.attach,
             notify: args.notify,
+            no_mention: args.no_mention,
         })
         .await?;
 
@@ -719,6 +743,7 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
         OutputFormat::Text => output.write_comment_added_text(&item.permalink)?,
         OutputFormat::Json => output.write_json_data(&item)?,
     }
+    report_unresolved_mentions(output, &result.unresolved_mentions, "issue comment edit");
 
     Ok(())
 }
@@ -733,17 +758,18 @@ async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), Balo
     }
 
     let service = Service::from_config()?;
-    let comment = service
+    let result = service
         .edit_comment(CommentEditInput {
             issue_key: args.issue_key.clone(),
             comment_id: args.comment_id,
             content,
             notify: args.notify,
+            no_mention: args.no_mention,
         })
         .await?;
 
     let item = comment_added_item(
-        &comment,
+        &result.comment,
         service.space_url(),
         &args.issue_key.to_string(),
         Vec::new(),
@@ -753,8 +779,33 @@ async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), Balo
         OutputFormat::Text => output.write_comment_added_text(&item.permalink)?,
         OutputFormat::Json => output.write_json_data(&item)?,
     }
+    report_unresolved_mentions(output, &result.unresolved_mentions, "issue comment edit");
 
     Ok(())
+}
+
+/// 変換できなかった `@` を stderr に1件1行で出す。投稿・更新が成功したあとに呼ぶ
+fn report_unresolved_mentions(output: &Output, unresolved: &[Unresolved], fix_command: &str) {
+    if unresolved.is_empty() {
+        return;
+    }
+    for item in unresolved {
+        match item {
+            Unresolved::NotFound { fragment } => output.note(format!(
+                "警告: {fragment} に一致するメンバーがいないため、文字列のまま送りました"
+            )),
+            Unresolved::Ambiguous {
+                fragment,
+                candidates,
+            } => output.note(format!(
+                "警告: {fragment} は複数のメンバーに一致するため、文字列のまま送りました(候補: {})",
+                candidates.join(", ")
+            )),
+        }
+    }
+    output.note(format!(
+        "メンションを直すには {fix_command} を使ってください"
+    ));
 }
 
 async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), BalomaError> {
@@ -1025,6 +1076,7 @@ mod tests {
             due_date: None,
             fields: vec![],
             notify: vec!["佐藤 太郎".to_string()],
+            no_mention: false,
         };
         assert!(!args.has_changes());
     }

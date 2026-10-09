@@ -8,7 +8,7 @@ use crate::error::BalomaError;
 use crate::issue_key::IssueKey;
 use crate::models::{
     Attachment, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project, Resolution,
-    Status, UploadedAttachment, User,
+    Status, Team, UploadedAttachment, User,
 };
 use crate::secrets::{ApiKey, mask_secrets};
 
@@ -126,6 +126,14 @@ impl BacklogClient {
         project_key_or_id: &str,
     ) -> Result<Vec<User>, BalomaError> {
         let path = format!("projects/{project_key_or_id}/users");
+        self.get(&path).await
+    }
+
+    pub async fn get_project_teams(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Vec<Team>, BalomaError> {
+        let path = format!("projects/{project_key_or_id}/teams");
         self.get(&path).await
     }
 
