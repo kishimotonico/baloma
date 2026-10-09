@@ -239,8 +239,19 @@ fn is_candidate(text: &str, at: usize) -> bool {
     match after.chars().next() {
         None => false,
         Some(c) if c.is_whitespace() || c == '@' => false,
-        Some(_) => !is_direct_notation(before, after),
+        Some(_) => !is_me(after) && !is_direct_notation(before, after),
     }
+}
+
+/// `@` の直後が単語として独立した `me`
+fn is_me(after: &str) -> bool {
+    after
+        .get(..2)
+        .is_some_and(|head| head.eq_ignore_ascii_case("me"))
+        && !after[2..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
 }
 
 /// `<@U123>` / `<@T123>` の形で直接書かれたメンション
@@ -924,6 +935,29 @@ mod tests {
             md("[**@sato**](/@sato)", &[sato_taro()]),
             "[**<@U1>**](/@sato)"
         );
+    }
+
+    #[test]
+    fn standalone_at_me_is_not_converted() {
+        let targets = [user(1, "me", &["me", "山田"]), sato_taro()];
+        for text in ["@me よろしく", "@me。", "(@me)", "@ME", "@Me です"] {
+            assert_eq!(md(text, &targets), text);
+            assert_eq!(bl(text, &targets), text);
+            assert!(!has_mention_candidates(text, Markdown), "{text:?}");
+            assert!(convert(text, Markdown, &targets).unresolved.is_empty());
+        }
+        assert_eq!(md("@me @sato", &targets), "@me <@U1>");
+    }
+
+    #[test]
+    fn at_names_starting_with_me_are_converted() {
+        let targets = [
+            user(1, "member", &["member"]),
+            user(2, "meeting", &["meeting"]),
+        ];
+        assert_eq!(md("@member と @meeting", &targets), "<@U1> と <@U2>");
+        assert!(has_mention_candidates("@member", Markdown));
+        assert!(has_mention_candidates("@meX", Markdown));
     }
 
     #[test]
