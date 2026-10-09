@@ -239,8 +239,19 @@ fn is_candidate(text: &str, at: usize) -> bool {
     match after.chars().next() {
         None => false,
         Some(c) if c.is_whitespace() || c == '@' => false,
-        Some(_) => !is_direct_notation(before, after),
+        Some(_) => !is_me(after) && !is_direct_notation(before, after),
     }
+}
+
+/// `@` の直後が単語として独立した `me`
+fn is_me(after: &str) -> bool {
+    after
+        .get(..2)
+        .is_some_and(|head| head.eq_ignore_ascii_case("me"))
+        && !after[2..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
 }
 
 /// `<@U123>` / `<@T123>` の形で直接書かれたメンション
@@ -261,7 +272,14 @@ fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     // リンク・画像ごとに、これまでに見た中身の終端(これ以降がリンク先)
     let mut links: Vec<usize> = Vec::new();
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+    let parser = Parser::new_ext(text, options);
+    ranges.extend(
+        parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, definition)| definition.span.clone()),
+    );
+    for (event, range) in parser.into_offset_iter() {
         if !matches!(event, Event::End(TagEnd::Link | TagEnd::Image))
             && let Some(content_end) = links.last_mut()
         {
@@ -924,6 +942,43 @@ mod tests {
             md("[**@sato**](/@sato)", &[sato_taro()]),
             "[**<@U1>**](/@sato)"
         );
+    }
+
+    #[test]
+    fn markdown_reference_definition_is_kept() {
+        let targets = [sato_taro()];
+        let text = "[参照][x]\n\n[x]: /@sato";
+        assert_eq!(md(text, &targets), text);
+        assert_eq!(
+            md("[@sato][x]\n\n[x]: /@sato", &targets),
+            "[<@U1>][x]\n\n[x]: /@sato"
+        );
+        let titled = "[x]: /@sato \"@sato\"\n\n@sato";
+        assert_eq!(md(titled, &targets), "[x]: /@sato \"@sato\"\n\n<@U1>");
+        assert!(!has_mention_candidates("[x]: /@sato", Markdown));
+    }
+
+    #[test]
+    fn standalone_at_me_is_not_converted() {
+        let targets = [user(1, "me", &["me", "山田"]), sato_taro()];
+        for text in ["@me よろしく", "@me。", "(@me)", "@ME", "@Me です"] {
+            assert_eq!(md(text, &targets), text);
+            assert_eq!(bl(text, &targets), text);
+            assert!(!has_mention_candidates(text, Markdown), "{text:?}");
+            assert!(convert(text, Markdown, &targets).unresolved.is_empty());
+        }
+        assert_eq!(md("@me @sato", &targets), "@me <@U1>");
+    }
+
+    #[test]
+    fn at_names_starting_with_me_are_converted() {
+        let targets = [
+            user(1, "member", &["member"]),
+            user(2, "meeting", &["meeting"]),
+        ];
+        assert_eq!(md("@member と @meeting", &targets), "<@U1> と <@U2>");
+        assert!(has_mention_candidates("@member", Markdown));
+        assert!(has_mention_candidates("@meX", Markdown));
     }
 
     #[test]

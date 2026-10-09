@@ -67,6 +67,23 @@ fn with_comment_edit_context(err: BalomaError, issue_key: &IssueKey) -> BalomaEr
     }
 }
 
+/// 本文の更新後にお知らせの追加が失敗したとき、本文が更新済みであることを伝える。
+/// kind・終了コード・API の詳細は元のエラーのまま
+fn after_body_updated(err: BalomaError) -> BalomaError {
+    let message = if err.kind == ErrorKind::NetworkError {
+        "本文は更新しましたが、お知らせの追加に失敗した可能性があります"
+    } else {
+        "本文は更新しましたが、お知らせの追加に失敗しました"
+    };
+    let retry = "--notify だけを指定して comment edit を再実行してください";
+    let hint = if err.kind == ErrorKind::Forbidden {
+        format!("お知らせを追加する権限がありません。{retry}")
+    } else {
+        retry.to_string()
+    };
+    err.with_message_and_hint(message, Some(hint))
+}
+
 pub struct Service {
     client: BacklogClient,
     resolver: Resolver,
@@ -935,8 +952,15 @@ impl Service {
             .resolve_notify_ids(issue_key.project_key().as_str(), &input.notify)
             .await?;
 
+        let myself = if notify_ids.is_empty() {
+            None
+        } else {
+            Some(self.resolver.resolve_myself_id().await?)
+        };
+
         let mut unresolved_mentions = Vec::new();
         let mut comment = None;
+        let body_updated = input.content.is_some();
         if let Some(content) = input.content {
             let (content, unresolved) = self
                 .convert_mentions(issue_key.project_key().as_str(), content, input.no_mention)
@@ -958,10 +982,7 @@ impl Service {
                 .await
                 .map_err(|err| with_comment_edit_context(err, &issue_key))?,
         };
-        let comment = if notify_ids.is_empty() {
-            current
-        } else {
-            let myself = self.resolver.resolve_myself_id().await?;
+        let comment = if let Some(myself) = myself {
             let params: Vec<Param> = notify_ids
                 .into_iter()
                 .filter(|id| {
@@ -975,8 +996,16 @@ impl Service {
                 self.client
                     .add_comment_notification(&issue_key, input.comment_id, &params)
                     .await
-                    .map_err(|err| with_comment_edit_context(err, &issue_key))?
+                    .map_err(|err| {
+                        if body_updated {
+                            after_body_updated(err)
+                        } else {
+                            with_comment_edit_context(err, &issue_key)
+                        }
+                    })?
             }
+        } else {
+            current
         };
 
         tracing::debug!(comment_id = input.comment_id, "comment edited");
@@ -3347,6 +3376,101 @@ mod tests {
             err.errors.as_ref().unwrap()[0].message,
             "It's not my own comment.(commentId:456)"
         );
+    }
+
+    #[tokio::test]
+    async fn edit_comment_notification_failure_after_patch_reports_body_updated() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200).json_body(comment_response(456, "修正後"));
+        });
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications");
+            then.status(500).json_body(json!({
+                "errors": [{"message": "boom", "code": 1, "errorInfo": "", "moreInfo": ""}]
+            }));
+        });
+
+        let err = service
+            .edit_comment(edit_input(Some("修正後"), &["sato"]))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::BacklogInternalError);
+        assert_eq!(
+            err.message,
+            "本文は更新しましたが、お知らせの追加に失敗しました"
+        );
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("--notify だけを指定して comment edit を再実行してください")
+        );
+        assert_eq!(err.errors.as_ref().unwrap()[0].message, "boom");
+    }
+
+    #[tokio::test]
+    async fn edit_comment_notification_forbidden_after_patch_keeps_body_updated_message() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200).json_body(comment_response(456, "修正後"));
+        });
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications");
+            then.status(403).json_body(json!({
+                "errors": [{"message": "no permission", "code": 5, "errorInfo": "", "moreInfo": ""}]
+            }));
+        });
+
+        let err = service
+            .edit_comment(edit_input(Some("修正後"), &["sato"]))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::Forbidden);
+        assert!(err.message.starts_with("本文は更新しました"));
+        assert!(err.hint.as_deref().unwrap().contains("--notify だけを指定"));
+    }
+
+    #[tokio::test]
+    async fn edit_comment_resolves_myself_before_patch() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/projects/PROJ/users");
+            then.status(200)
+                .json_body(json!([{"id": 3, "userId": "sato", "name": "佐藤 太郎"}]));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/users/myself");
+            then.status(500).json_body(json!({
+                "errors": [{"message": "boom", "code": 1, "errorInfo": "", "moreInfo": ""}]
+            }));
+        });
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200).json_body(comment_response(456, "修正後"));
+        });
+
+        service
+            .edit_comment(edit_input(Some("修正後"), &["sato"]))
+            .await
+            .unwrap_err();
+
+        patch.assert_calls(0);
     }
 
     #[tokio::test]
