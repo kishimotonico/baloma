@@ -52,6 +52,21 @@ fn with_issue_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
     }
 }
 
+/// コメント編集系 API の 403 は、他人のコメントか存在しないコメント ID のときに返る。
+fn with_comment_edit_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
+    if err.kind == ErrorKind::Forbidden {
+        err.with_message_and_hint(
+            "コメントを編集できません",
+            Some(
+                "編集できるのは自分が投稿したコメントだけです。コメント ID を確認してください"
+                    .to_string(),
+            ),
+        )
+    } else {
+        with_issue_context(err, issue_key)
+    }
+}
+
 pub struct Service {
     client: BacklogClient,
     resolver: Resolver,
@@ -910,12 +925,18 @@ impl Service {
         let issue_key = input.issue_key.clone();
         self.permissions()
             .check_project(issue_key.project_key(), &[COMMENT_WRITE])?;
-        let notify_params = self
-            .notified_user_params(issue_key.project_key().as_str(), &input.notify)
+        if input.content.is_none() && input.notify.is_empty() {
+            return Err(BalomaError::invalid_request(
+                "コメント本文または --notify が指定されていません",
+                Some("--body、--body-file、--notify のいずれかを指定してください".to_string()),
+            ));
+        }
+        let notify_ids = self
+            .resolve_notify_ids(issue_key.project_key().as_str(), &input.notify)
             .await?;
 
-        let mut comment = None;
         let mut unresolved_mentions = Vec::new();
+        let mut comment = None;
         if let Some(content) = input.content {
             let (content, unresolved) = self
                 .convert_mentions(issue_key.project_key().as_str(), content, input.no_mention)
@@ -926,25 +947,39 @@ impl Service {
                 self.client
                     .update_comment(&issue_key, input.comment_id, &params)
                     .await
-                    .map_err(|err| with_issue_context(err, &issue_key))?,
+                    .map_err(|err| with_comment_edit_context(err, &issue_key))?,
             );
         }
-        if !notify_params.is_empty() {
-            comment = Some(
+        let current = match comment {
+            Some(comment) => comment,
+            None => self
+                .client
+                .get_comment(&issue_key, input.comment_id)
+                .await
+                .map_err(|err| with_comment_edit_context(err, &issue_key))?,
+        };
+        let comment = if notify_ids.is_empty() {
+            current
+        } else {
+            let myself = self.resolver.resolve_myself_id().await?;
+            let params: Vec<Param> = notify_ids
+                .into_iter()
+                .filter(|id| {
+                    *id != myself && !current.notifications.iter().any(|n| n.user.id == *id)
+                })
+                .map(|id| Param::new("notifiedUserId[]", id.to_string()))
+                .collect();
+            if params.is_empty() {
+                current
+            } else {
                 self.client
-                    .add_comment_notification(&issue_key, input.comment_id, &notify_params)
+                    .add_comment_notification(&issue_key, input.comment_id, &params)
                     .await
-                    .map_err(|err| with_issue_context(err, &issue_key))?,
-            );
-        }
+                    .map_err(|err| with_comment_edit_context(err, &issue_key))?
+            }
+        };
 
         tracing::debug!(comment_id = input.comment_id, "comment edited");
-        let comment = comment.ok_or_else(|| {
-            BalomaError::invalid_request(
-                "コメント本文または --notify が指定されていません",
-                Some("--body、--body-file、--notify のいずれかを指定してください".to_string()),
-            )
-        })?;
         Ok(CommentEditResult {
             comment,
             unresolved_mentions,
@@ -985,6 +1020,18 @@ impl Service {
         project_key: &str,
         names: &[String],
     ) -> Result<Vec<Param>, BalomaError> {
+        let ids = self.resolve_notify_ids(project_key, names).await?;
+        Ok(ids
+            .into_iter()
+            .map(|id| Param::new("notifiedUserId[]", id.to_string()))
+            .collect())
+    }
+
+    async fn resolve_notify_ids(
+        &self,
+        project_key: &str,
+        names: &[String],
+    ) -> Result<Vec<u64>, BalomaError> {
         let mut ids: Vec<u64> = Vec::new();
         for name in names {
             let id = self
@@ -995,10 +1042,7 @@ impl Service {
                 ids.push(id);
             }
         }
-        Ok(ids
-            .into_iter()
-            .map(|id| Param::new("notifiedUserId[]", id.to_string()))
-            .collect())
+        Ok(ids)
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
@@ -3089,6 +3133,12 @@ mod tests {
                 .path("/api/v2/issues/PROJ-123/comments/456");
             then.status(200).json_body(comment_response(456, "x"));
         });
+        let get = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200)
+                .json_body(comment_with_notified(456, "元の本文", &[4]));
+        });
         let notification = server.mock(|when, then| {
             when.method(POST)
                 .path("/api/v2/issues/PROJ-123/comments/456/notifications")
@@ -3105,7 +3155,52 @@ mod tests {
 
         assert_eq!(comment.comment.content.as_deref(), Some("元の本文"));
         notification.assert();
+        get.assert();
         patch.assert_calls(0);
+    }
+
+    fn comment_with_notified(id: u64, content: &str, user_ids: &[u64]) -> serde_json::Value {
+        let mut value = comment_response(id, content);
+        value["notifications"] = user_ids
+            .iter()
+            .map(|uid| {
+                json!({
+                    "id": 900 + uid,
+                    "alreadyRead": false,
+                    "reason": 2,
+                    "user": {"id": uid, "userId": "u", "name": "n"},
+                    "resourceAlreadyRead": false,
+                })
+            })
+            .collect();
+        value
+    }
+
+    #[tokio::test]
+    async fn edit_comment_notify_without_body_skips_already_notified_and_myself() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200)
+                .json_body(comment_with_notified(456, "元の本文", &[3]));
+        });
+        let notification = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications");
+            then.status(200).json_body(comment_response(456, "通知後"));
+        });
+
+        let result = service
+            .edit_comment(edit_input(None, &["sato", "@me"]))
+            .await
+            .unwrap();
+
+        notification.assert_calls(0);
+        assert_eq!(result.comment.content.as_deref(), Some("元の本文"));
     }
 
     #[tokio::test]
@@ -3118,13 +3213,18 @@ mod tests {
             when.method(PATCH)
                 .path("/api/v2/issues/PROJ-123/comments/456")
                 .form_urlencoded_tuple("content", "修正後");
-            then.status(200).json_body(comment_response(456, "修正後"));
+            then.status(200)
+                .json_body(comment_with_notified(456, "修正後", &[4]));
+        });
+        let get = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200).json_body(comment_response(456, "x"));
         });
         let notification = server.mock(|when, then| {
             when.method(POST)
                 .path("/api/v2/issues/PROJ-123/comments/456/notifications")
-                .form_urlencoded_tuple("notifiedUserId[]", "3")
-                .form_urlencoded_tuple("notifiedUserId[]", "2");
+                .form_urlencoded_tuple("notifiedUserId[]", "3");
             then.status(200).json_body(comment_response(456, "通知後"));
         });
 
@@ -3135,6 +3235,71 @@ mod tests {
 
         assert_eq!(comment.comment.content.as_deref(), Some("通知後"));
         patch.assert();
+        notification.assert();
+        get.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn edit_comment_with_body_skips_users_mentioned_by_patch() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200)
+                .json_body(comment_with_notified(456, "修正後", &[3]));
+        });
+        let notification = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications");
+            then.status(200).json_body(comment_response(456, "通知後"));
+        });
+
+        let result = service
+            .edit_comment(edit_input(Some("修正後"), &["sato"]))
+            .await
+            .unwrap();
+
+        notification.assert_calls(0);
+        assert_eq!(result.comment.content.as_deref(), Some("修正後"));
+    }
+
+    #[tokio::test]
+    async fn edit_comment_notify_resolves_name_with_emoji_and_space() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/projects/PROJ/users");
+            then.status(200).json_body(json!([
+                {"id": 2, "userId": "yamada", "name": "山田太郎"},
+                {"id": 5, "userId": "dummy", "name": "だみー ゆーざー🐇"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/users/myself");
+            then.status(200)
+                .json_body(json!({"id": 2, "userId": "yamada", "name": "山田太郎"}));
+        });
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200).json_body(comment_response(456, "本文"));
+        });
+        let notification = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications")
+                .form_urlencoded_tuple("notifiedUserId[]", "5");
+            then.status(200).json_body(comment_response(456, "本文"));
+        });
+
+        service
+            .edit_comment(edit_input(None, &["だみー ゆーざー🐇"]))
+            .await
+            .unwrap();
+
         notification.assert();
     }
 
@@ -3149,6 +3314,36 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn edit_comment_forbidden_explains_own_comment_only() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(403).json_body(json!({
+                "errors": [{"message": "It's not my own comment.(commentId:456)", "code": 5, "errorInfo": "", "moreInfo": ""}]
+            }));
+        });
+
+        let err = service
+            .edit_comment(edit_input(Some("修正後"), &[]))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::Forbidden);
+        assert_eq!(err.message, "コメントを編集できません");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("編集できるのは自分が投稿したコメントだけです。コメント ID を確認してください")
+        );
+        assert_eq!(
+            err.errors.as_ref().unwrap()[0].message,
+            "It's not my own comment.(commentId:456)"
+        );
     }
 
     #[tokio::test]
