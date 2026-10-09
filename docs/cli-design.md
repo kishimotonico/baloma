@@ -13,7 +13,7 @@ baloma
 │   ├── view        課題の詳細表示
 │   ├── create      課題の作成
 │   ├── update      課題の更新
-│   ├── comment     コメント(list / add)
+│   ├── comment     コメント(list / add / edit)
 │   ├── attach      添付ファイル(list / download / add)
 │   └── export      課題の一括エクスポート
 ├── api         任意のエンドポイントを直接叩く
@@ -128,10 +128,13 @@ baloma issue update PROJ-123 --summary "修正版タイトル" --body-file ./upd
 baloma issue update PROJ-123 --status 完了 --resolution 対応済み
 baloma issue update PROJ-123 --parent PROJ-50 --due-date ""
 
-# コメント追加
+# コメント追加・編集
 baloma issue comment add PROJ-123 --body "対応しました"
 baloma issue comment add PROJ-123 --body-file ./reply.md
+baloma issue comment edit PROJ-123 45678 --body-file ./fixed.md
 ```
+
+- `comment edit` はコメント ID を指定して本文を置き換えます。編集できるのは自分が投稿したコメントだけで、添付は追加できません(Backlog の制約)
 
 - `--priority` を省略した場合は「中」を自動補完します(API では優先度が必須のため)
 - `--parent` は親課題の課題キーを指定します。`--start-date` / `--due-date` は `yyyy-MM-dd` 形式です
@@ -139,6 +142,24 @@ baloma issue comment add PROJ-123 --body-file ./reply.md
 - カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。値は型を問わず人間が読む表記で書き、リスト選択の項目名は内部で ID に解決します(日付は `2026-09-30`、数値は `42`、リスト選択は項目名)
 - 複数の値を取る属性(複数リスト、チェックボックス)は同じ属性名を繰り返して指定します(`--field "影響範囲=全体" --field "影響範囲=一部"`)。単一の値しか取れない属性を複数回指定した場合はエラーにします。リスト属性の「その他直接入力」には対応せず、項目一覧にない値はエラーにします
 - 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""` など)その属性をクリアします
+
+### メンションと通知
+
+```bash
+baloma issue comment add PROJ-123 --body "@佐藤 太郎 さん、確認お願いします"
+baloma issue comment add PROJ-123 --body-file ./reply.md --notify "鈴木 一郎"
+baloma issue comment add PROJ-123 --body "連絡先は @support です" --no-mention
+```
+
+課題の説明とコメント本文に書いた `@名前` は、Backlog のメンション記法(ユーザーは `<@U{id}>`、チームは `<@T{id}>`)に変換して送ります。Backlog の画面で相手を選んだときと同じメンションになり、相手に通知が届きます。
+
+- プロジェクトのメンバーとチームの名前一覧を持ち、`@` の直後がどの名前で始まるかを調べる。空白(半角・全角)の有無は無視し、複数に一致すれば最も長い名前を選ぶ。ユーザーは表示名のほか、ログイン ID でも一致する
+- 変換するのは地の文だけで、コードブロック・インラインコード・引用の中は残す。範囲はプロジェクトの書式設定に従い、Markdown は構文解析で、Backlog 記法は `{code}`・`{quote}` と行頭の `>` で判定する
+- `@` の直前が英数字のもの(メールアドレスなど)は対象にしない。どの名前にも一致しない `@`、同名のメンバーが複数いて決められない `@` は文字列のまま送り、stderr に警告する。投稿後に直すには `comment edit` を使う
+- `--no-mention` で変換を止める。`<@U{id}>` などの記法を直接書いた部分はそのまま送る
+- 読み出し(`view`・`comment list`・`export`)では記法を名前に戻さない
+
+`--notify 名前`(繰り返し指定可)は、本文とは別に通知先を足します(Backlog の「お知らせしたいユーザー」)。名前の指定方法は担当者と同じで、`create`・`update`・`comment add`・`comment edit` で使えます。`comment edit` では、既存のコメントにお知らせを追加します。
 
 ## 添付ファイル
 
@@ -158,6 +179,8 @@ baloma issue attach add PROJ-123 ./screenshot.png
 # コメントと同時に添付
 baloma issue comment add PROJ-123 --body "スクショ添付します" --attach ./screenshot.png
 ```
+
+`attach add` と `comment add` の `--json` は、登録した添付の ID とファイル名を返します。
 
 ## 課題エクスポート
 

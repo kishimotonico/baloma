@@ -51,7 +51,7 @@ Backlog の API キーはユーザーの全権限を持ち、プロジェクト�
 | `issue:read` | `issue list` / `issue view` | 対象プロジェクト |
 | `issue:write` | `issue create` / `issue update` | 対象プロジェクト |
 | `comment:read` | `issue comment list` | 対象プロジェクト |
-| `comment:write` | `issue comment add`(`--attach` は `attachment:write` も要る) | 対象プロジェクト |
+| `comment:write` | `issue comment add` / `edit`(`--attach` は `attachment:write` も要る) | 対象プロジェクト |
 | `attachment:read` | `issue attach list` / `issue attach download` | 対象プロジェクト |
 | `attachment:write` | `issue attach add` | 対象プロジェクト |
 | `api:read` | `api`(GET) | スペース全体 |
