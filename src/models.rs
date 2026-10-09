@@ -38,6 +38,22 @@ pub struct Project {
     pub id: u64,
     pub project_key: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_formatting_rule: Option<TextFormattingRule>,
+}
+
+/// プロジェクトの文章の書式設定
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextFormattingRule {
+    Markdown,
+    Backlog,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Team {
+    pub id: u64,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

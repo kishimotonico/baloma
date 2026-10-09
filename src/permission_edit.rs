@@ -752,16 +752,19 @@ mod tests {
                 id: 1,
                 project_key: "ZED".into(),
                 name: "ゼット".into(),
+                text_formatting_rule: None,
             },
             Project {
                 id: 2,
                 project_key: "MYAPP".into(),
                 name: "マイ".into(),
+                text_formatting_rule: None,
             },
             Project {
                 id: 3,
                 project_key: "ABC".into(),
                 name: "abc".into(),
+                text_formatting_rule: None,
             },
         ];
         let entries = addable_projects(&projects, &[key("MYAPP")]);
