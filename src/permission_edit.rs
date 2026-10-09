@@ -376,8 +376,25 @@ pub(crate) fn existing_entry<'a>(
     layer_permissions(layers, layer).and_then(|config| config.entry(target))
 }
 
-/// 権限の質問の初期チェック。記述があればその値。なければ新規作成として、その層での解決結果
-/// (ローカルで解決できなければグローバルの値)にする。ローカルではグローバルで不許可の権限を外す。
+/// ローカルの編集で `target` に選べる上限。プロジェクトはグローバルでの解決結果、
+/// `default` はグローバルの `default` と各個別設定の和集合。
+fn global_allowed(layers: &PermissionLayers, target: &PermissionTarget) -> BTreeSet<Permission> {
+    let mut allowed = layers.breakdown(target).global.permissions;
+    if matches!(target, PermissionTarget::Default) {
+        for key in layer_project_keys(layers, ConfigLayer::Global) {
+            allowed.extend(
+                layers
+                    .breakdown(&PermissionTarget::Project(key))
+                    .global
+                    .permissions,
+            );
+        }
+    }
+    allowed
+}
+
+/// 権限の質問の初期チェック。記述があればその値。なければ新規作成として、その層での解決結果にする。
+/// ローカルでは、解決できなければ制限なしとして、グローバルで許可された範囲に絞る。
 pub(crate) fn initial_permissions(
     layers: &PermissionLayers,
     layer: ConfigLayer,
@@ -392,11 +409,9 @@ pub(crate) fn initial_permissions(
         ConfigLayer::Local => {
             let local = breakdown
                 .local
-                .map_or_else(|| breakdown.global.permissions.clone(), |l| l.permissions);
-            local
-                .intersection(&breakdown.global.permissions)
-                .copied()
-                .collect()
+                .map_or_else(all_permissions, |l| l.permissions);
+            let allowed = global_allowed(layers, target);
+            local.intersection(&allowed).copied().collect()
         }
     }
 }
@@ -410,7 +425,7 @@ pub(crate) fn globally_denied(
     if layer == ConfigLayer::Global {
         return BTreeSet::new();
     }
-    let allowed = layers.breakdown(target).global.permissions;
+    let allowed = global_allowed(layers, target);
     selectable_permissions(target)
         .into_iter()
         .filter(|permission| !allowed.contains(permission))
@@ -870,6 +885,55 @@ mod tests {
                 "attachment:read",
                 "attachment:write"
             ])
+        );
+    }
+
+    fn local_default_layers() -> PermissionLayers {
+        layers(
+            Some(&[
+                ("default", &["issue:read"]),
+                ("MYAPP", &["issue:read", "issue:write"]),
+            ]),
+            None,
+        )
+    }
+
+    #[test]
+    fn globally_denied_for_local_default_includes_global_project_entries() {
+        let denied = globally_denied(
+            &local_default_layers(),
+            ConfigLayer::Local,
+            &PermissionTarget::Default,
+        );
+        assert!(!denied.contains(&perm("issue:write")));
+        assert!(denied.contains(&perm("comment:write")));
+        assert!(denied.contains(&perm("api:write")));
+    }
+
+    #[test]
+    fn initial_permissions_for_new_local_default_include_global_project_entries() {
+        let initial = initial_permissions(
+            &local_default_layers(),
+            ConfigLayer::Local,
+            &PermissionTarget::Default,
+        );
+        assert!(initial.contains(&perm("issue:write")));
+        assert!(!initial.contains(&perm("comment:write")));
+    }
+
+    #[test]
+    fn saving_initial_local_default_keeps_effective_permissions() {
+        let l = local_default_layers();
+        let initial = initial_permissions(&l, ConfigLayer::Local, &PermissionTarget::Default);
+        let applied = apply_edit(
+            &l,
+            ConfigLayer::Local,
+            &Edit::Set(PermissionTarget::Default, initial),
+        );
+        let myapp = key("MYAPP");
+        assert_eq!(
+            applied.effective_project_permissions(&myapp),
+            l.effective_project_permissions(&myapp)
         );
     }
 
