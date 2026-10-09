@@ -105,6 +105,19 @@ pub(crate) struct CachedResolution {
     name: String,
 }
 
+/// メンションの宛先のうち、キャッシュから使った種類
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CachedKinds {
+    pub users: bool,
+    pub teams: bool,
+}
+
+impl CachedKinds {
+    pub fn any(self) -> bool {
+        self.users || self.teams
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ProjectCacheEntry {
@@ -783,34 +796,46 @@ impl Resolver {
     }
 
     /// メンション変換の宛先(ユーザーとチーム)。期限切れ・未取得の種類だけ API から取る。
-    /// `refresh` なら両方を取り直す。戻り値の `bool` は両方とも API から取得したか
-    #[tracing::instrument(skip_all, fields(project = %project_key, refresh))]
+    /// 戻り値の `CachedKinds` はキャッシュから使った種類
+    #[tracing::instrument(skip_all, fields(project = %project_key))]
     pub async fn mention_targets(
         &self,
         project_key: &str,
-        refresh: bool,
-    ) -> Result<(Vec<MentionTarget>, bool), BalomaError> {
+    ) -> Result<(Vec<MentionTarget>, CachedKinds), BalomaError> {
         let key = project_key.to_uppercase();
-        let mut all_fetched = true;
+        let mut cached = CachedKinds::default();
 
-        if refresh || !self.cache.lock().unwrap().has_fresh_users(&key) {
+        if self.cache.lock().unwrap().has_fresh_users(&key) {
+            cached.users = true;
+        } else {
             self.refresh_users(&key).await?;
-        } else {
-            all_fetched = false;
         }
-        if refresh || !self.cache.lock().unwrap().has_fresh_teams(&key) {
-            self.refresh_teams(&key).await?;
+        if self.cache.lock().unwrap().has_fresh_teams(&key) {
+            cached.teams = true;
         } else {
-            all_fetched = false;
+            self.refresh_teams(&key).await?;
         }
 
         let targets = self.cache.lock().unwrap().mention_targets(&key);
-        tracing::debug!(
-            targets = targets.len(),
-            all_fetched,
-            "loaded mention targets"
-        );
-        Ok((targets, all_fetched))
+        tracing::debug!(targets = targets.len(), ?cached, "loaded mention targets");
+        Ok((targets, cached))
+    }
+
+    /// `stale` の種類だけ API から取り直して宛先を返す
+    #[tracing::instrument(skip_all, fields(project = %project_key))]
+    pub async fn refresh_mention_targets(
+        &self,
+        project_key: &str,
+        stale: CachedKinds,
+    ) -> Result<Vec<MentionTarget>, BalomaError> {
+        let key = project_key.to_uppercase();
+        if stale.users {
+            self.refresh_users(&key).await?;
+        }
+        if stale.teams {
+            self.refresh_teams(&key).await?;
+        }
+        Ok(self.cache.lock().unwrap().mention_targets(&key))
     }
 
     #[tracing::instrument(skip_all)]
@@ -1653,6 +1678,66 @@ mod tests {
             err.hint.as_deref(),
             Some("このプロジェクトのカスタム属性: 環境")
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_mention_targets_refetches_only_cached_kinds() {
+        use httpmock::prelude::*;
+        use serde_json::json;
+
+        let server = MockServer::start();
+        let users_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/users")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+        let teams_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/teams")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!([{"id": 7, "name": "開発チーム"}]));
+        });
+
+        let cache_path = temp_cache_path("mention-refresh");
+        let mut cache = ResolverCache::with_path(cache_path.clone(), &test_api_key());
+        cache.set_users(
+            "PROJ",
+            vec![CachedUser {
+                id: 2,
+                user_id: Some("taro".to_string()),
+                name: "山田太郎".to_string(),
+                unique_id: None,
+            }],
+        );
+        cache.save();
+
+        let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
+        let resolver = Resolver::with_cache_path(client, cache_path.clone(), &test_api_key());
+
+        let (targets, cached) = resolver.mention_targets("PROJ").await.unwrap();
+        assert_eq!(
+            cached,
+            CachedKinds {
+                users: true,
+                teams: false
+            }
+        );
+        assert_eq!(targets.len(), 2);
+        users_mock.assert_calls(0);
+        teams_mock.assert_calls(1);
+
+        let targets = resolver
+            .refresh_mention_targets("PROJ", cached)
+            .await
+            .unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].kind, MentionKind::Team);
+        users_mock.assert_calls(1);
+        teams_mock.assert_calls(1);
+
+        let _ = fs::remove_file(&cache_path);
     }
 
     fn project_refresh_mocks(server: &httpmock::MockServer) {

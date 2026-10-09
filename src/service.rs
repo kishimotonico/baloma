@@ -1005,10 +1005,13 @@ impl Service {
             return Ok((text, Vec::new()));
         }
 
-        let (targets, all_fetched) = self.resolver.mention_targets(project_key, false).await?;
+        let (targets, cached) = self.resolver.mention_targets(project_key).await?;
         let mut converted = mention::convert(&text, format, &targets);
-        if !converted.unresolved.is_empty() && !all_fetched {
-            let (targets, _) = self.resolver.mention_targets(project_key, true).await?;
+        if !converted.unresolved.is_empty() && cached.any() {
+            let targets = self
+                .resolver
+                .refresh_mention_targets(project_key, cached)
+                .await?;
             converted = mention::convert(&text, format, &targets);
         }
         Ok((converted.text, converted.unresolved))
