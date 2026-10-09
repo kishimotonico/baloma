@@ -118,42 +118,36 @@ pub(crate) fn local_file(existing: Option<&Path>, new_path: Option<PathBuf>) -> 
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LayerSelection {
-    Fixed(ConfigLayer),
-    Ask,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LayerChoice {
+    Fixed(LayerFile),
+    Ask { global: LayerFile, local: LayerFile },
 }
 
-/// 層の質問を出すか、固定するかを決める。`--global` と `--local` は排他(clap が弾く)。
+/// 編集する層のファイルを決める。固定できなければ質問の候補を返す。
+/// `only_global` と `only_local` は排他(clap が弾く)。
 pub(crate) fn select_layer(
-    global: bool,
-    local: bool,
-    has_local: bool,
-) -> Result<LayerSelection, BalomaError> {
-    if global {
-        return Ok(LayerSelection::Fixed(ConfigLayer::Global));
-    }
-    if local {
-        if !has_local {
-            return Err(BalomaError::invalid_request(
-                "git 管理外のため、ローカル設定を作れません",
-                Some(
-                    "git リポジトリの中で実行するか、--global でグローバル設定を編集してください"
-                        .to_string(),
-                ),
-            ));
-        }
-        return Ok(LayerSelection::Fixed(ConfigLayer::Local));
-    }
-    if has_local {
-        Ok(LayerSelection::Ask)
-    } else {
-        Ok(LayerSelection::Fixed(ConfigLayer::Global))
+    global: LayerFile,
+    local: Option<LayerFile>,
+    only_global: bool,
+    only_local: bool,
+) -> Result<LayerChoice, BalomaError> {
+    match (local, only_global, only_local) {
+        (_, true, _) | (None, false, false) => Ok(LayerChoice::Fixed(global)),
+        (None, false, true) => Err(BalomaError::invalid_request(
+            "git 管理外のため、ローカル設定を作れません",
+            Some(
+                "git リポジトリの中で実行するか、--global でグローバル設定を編集してください"
+                    .to_string(),
+            ),
+        )),
+        (Some(local), false, true) => Ok(LayerChoice::Fixed(local)),
+        (Some(local), false, false) => Ok(LayerChoice::Ask { global, local }),
     }
 }
 
 /// カレント配下なら `./` 相対、ホーム配下なら `~` で短縮する。
-pub(crate) fn display_path(path: &Path, cwd: Option<&Path>, home: Option<&Path>) -> String {
+pub(crate) fn display_path(path: &Path, cwd: &Path, home: Option<&Path>) -> String {
     let relative = |base: &Path, prefix: &str| {
         path.strip_prefix(base).ok().map(|rest| {
             if rest.as_os_str().is_empty() {
@@ -163,7 +157,7 @@ pub(crate) fn display_path(path: &Path, cwd: Option<&Path>, home: Option<&Path>)
             }
         })
     };
-    cwd.and_then(|cwd| relative(cwd, "."))
+    relative(cwd, ".")
         .or_else(|| home.and_then(|home| relative(home, "~")))
         .unwrap_or_else(|| path.display().to_string())
 }
@@ -171,7 +165,7 @@ pub(crate) fn display_path(path: &Path, cwd: Option<&Path>, home: Option<&Path>)
 /// 層の質問の選択肢。ラベルとパスを列で揃える。
 pub(crate) fn layer_rows(
     files: &[LayerFile],
-    cwd: Option<&Path>,
+    cwd: &Path,
     home: Option<&Path>,
     styler: Styler,
 ) -> Vec<Row<ConfigLayer>> {
@@ -470,24 +464,31 @@ pub(crate) fn permission_rows(
 /// 保存する変更。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
-    Set(BTreeSet<Permission>),
-    Remove,
+    Set(PermissionTarget, BTreeSet<Permission>),
+    Remove(ProjectKey),
+}
+
+impl Edit {
+    pub fn target(&self) -> PermissionTarget {
+        match self {
+            Self::Set(target, _) => target.clone(),
+            Self::Remove(key) => PermissionTarget::Project(key.clone()),
+        }
+    }
 }
 
 /// `edit` を適用した後の層ごとの設定。
 pub(crate) fn apply_edit(
     layers: &PermissionLayers,
     layer: ConfigLayer,
-    target: &PermissionTarget,
     edit: &Edit,
 ) -> PermissionLayers {
     let mut config = layer_permissions(layers, layer)
         .cloned()
         .unwrap_or_default();
-    match (edit, target) {
-        (Edit::Set(permissions), _) => config.set_entry(target, permissions.clone()),
-        (Edit::Remove, PermissionTarget::Project(key)) => config.remove_project(key),
-        (Edit::Remove, PermissionTarget::Default) => {}
+    match edit {
+        Edit::Set(target, permissions) => config.set_entry(target, permissions.clone()),
+        Edit::Remove(key) => config.remove_project(key),
     }
     match layer {
         ConfigLayer::Global => layers.clone().with_global_config(config),
@@ -497,19 +498,18 @@ pub(crate) fn apply_edit(
 
 /// 「変更内容」の見出しの下に出す行。変更がなければ `None`。
 pub(crate) fn change_lines(
-    target: &PermissionTarget,
     existing: Option<&BTreeSet<Permission>>,
     edit: &Edit,
     styler: Styler,
 ) -> Option<Vec<String>> {
-    let new = match edit {
-        Edit::Remove => {
+    let (target, new) = match edit {
+        Edit::Remove(key) => {
             return Some(vec![format!(
                 "{LINE_INDENT}{}",
-                styler.red(&format!("- {target} の個別設定を削除"))
+                styler.red(&format!("- {key} の個別設定を削除"))
             )]);
         }
-        Edit::Set(new) => new,
+        Edit::Set(target, new) => (target, new),
     };
 
     let mut lines = Vec::new();
@@ -597,13 +597,28 @@ mod tests {
 
     #[test]
     fn select_layer_follows_flags_and_candidates() {
-        use LayerSelection::{Ask, Fixed};
-        let sel = |g, l, has| select_layer(g, l, has).unwrap();
-        assert_eq!(sel(false, false, true), Ask);
-        assert_eq!(sel(false, false, false), Fixed(ConfigLayer::Global));
-        assert_eq!(sel(true, false, true), Fixed(ConfigLayer::Global));
-        assert_eq!(sel(false, true, true), Fixed(ConfigLayer::Local));
-        let err = select_layer(false, true, false).unwrap_err();
+        use LayerChoice::{Ask, Fixed};
+        let file = |layer, path: &str| LayerFile {
+            layer,
+            path: path.into(),
+            is_new: false,
+        };
+        let global = file(ConfigLayer::Global, "/g.toml");
+        let local = file(ConfigLayer::Local, "/l.toml");
+        let sel = |has_local: bool, g, l| {
+            select_layer(global.clone(), has_local.then(|| local.clone()), g, l)
+        };
+        assert_eq!(
+            sel(true, false, false).unwrap(),
+            Ask {
+                global: global.clone(),
+                local: local.clone()
+            }
+        );
+        assert_eq!(sel(false, false, false).unwrap(), Fixed(global.clone()));
+        assert_eq!(sel(true, true, false).unwrap(), Fixed(global.clone()));
+        assert_eq!(sel(true, false, true).unwrap(), Fixed(local.clone()));
+        let err = sel(false, false, true).unwrap_err();
         assert_eq!(err.code(), "invalid_request");
         assert!(err.message.contains("git 管理外"));
     }
@@ -622,7 +637,7 @@ mod tests {
 
     #[test]
     fn display_path_shortens_cwd_then_home() {
-        let cwd = Some(Path::new("/home/u/proj"));
+        let cwd = Path::new("/home/u/proj");
         let home = Some(Path::new("/home/u"));
         assert_eq!(
             display_path(Path::new("/home/u/proj/.baloma.toml"), cwd, home),
@@ -665,7 +680,7 @@ mod tests {
         ];
         let rows = layer_rows(
             &files,
-            Some(Path::new("/home/u/proj")),
+            Path::new("/home/u/proj"),
             Some(Path::new("/home/u")),
             PLAIN,
         );
@@ -869,15 +884,14 @@ mod tests {
         let set = apply_edit(
             &l,
             ConfigLayer::Global,
-            &target,
-            &Edit::Set(perms(&["issue:read", "issue:write"])),
+            &Edit::Set(target.clone(), perms(&["issue:read", "issue:write"])),
         );
         assert_eq!(
             set.breakdown(&target).effective,
             perms(&["issue:read", "issue:write"])
         );
 
-        let removed = apply_edit(&l, ConfigLayer::Global, &target, &Edit::Remove);
+        let removed = apply_edit(&l, ConfigLayer::Global, &Edit::Remove(key("MYAPP")));
         let breakdown = removed.breakdown(&target);
         assert_eq!(breakdown.effective, perms(&["issue:read"]));
         assert_eq!(
@@ -889,8 +903,7 @@ mod tests {
         let local = apply_edit(
             &l,
             ConfigLayer::Local,
-            &target,
-            &Edit::Set(perms(&["issue:read"])),
+            &Edit::Set(target, perms(&["issue:read"])),
         );
         assert!(local.local_config().is_some());
         assert!(l.local_config().is_none());
@@ -899,9 +912,8 @@ mod tests {
     #[test]
     fn change_lines_for_new_entry_lists_everything_as_added() {
         let lines = change_lines(
-            &project("MYAPP"),
             None,
-            &Edit::Set(perms(&["issue:read", "comment:write"])),
+            &Edit::Set(project("MYAPP"), perms(&["issue:read", "comment:write"])),
             PLAIN,
         )
         .unwrap();
@@ -914,9 +926,8 @@ mod tests {
             ]
         );
         let lines = change_lines(
-            &PermissionTarget::Default,
             None,
-            &Edit::Set(BTreeSet::new()),
+            &Edit::Set(PermissionTarget::Default, BTreeSet::new()),
             PLAIN,
         )
         .unwrap();
@@ -927,7 +938,7 @@ mod tests {
     fn change_lines_show_added_and_removed_in_definition_order() {
         let old = perms(&["issue:read", "comment:write"]);
         let new = perms(&["issue:read", "issue:write"]);
-        let lines = change_lines(&project("MYAPP"), Some(&old), &Edit::Set(new), PLAIN).unwrap();
+        let lines = change_lines(Some(&old), &Edit::Set(project("MYAPP"), new), PLAIN).unwrap();
         assert_eq!(
             lines,
             [
@@ -942,9 +953,8 @@ mod tests {
         let old = perms(&[]);
         let new = perms(&["issue:read"]);
         let lines = change_lines(
-            &project("MYAPP"),
             Some(&old),
-            &Edit::Set(new),
+            &Edit::Set(project("MYAPP"), new),
             Styler::new(true),
         )
         .unwrap();
@@ -959,14 +969,13 @@ mod tests {
         let same = perms(&["issue:read"]);
         assert!(
             change_lines(
-                &project("MYAPP"),
                 Some(&same),
-                &Edit::Set(same.clone()),
+                &Edit::Set(project("MYAPP"), same.clone()),
                 PLAIN
             )
             .is_none()
         );
-        let lines = change_lines(&project("MYAPP"), Some(&same), &Edit::Remove, PLAIN).unwrap();
+        let lines = change_lines(Some(&same), &Edit::Remove(key("MYAPP")), PLAIN).unwrap();
         assert_eq!(lines, ["  - MYAPP の個別設定を削除"]);
     }
 }

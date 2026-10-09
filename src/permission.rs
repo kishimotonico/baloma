@@ -420,7 +420,15 @@ impl PermissionLayers {
     pub fn breakdown(&self, target: &PermissionTarget) -> PermissionBreakdown {
         let mut global = self.global_layer(target);
         let mut local = self.local_layer(target);
-        let mut effective = match &local {
+        if matches!(target, PermissionTarget::Project(_)) {
+            let layers = std::iter::once(&mut global).chain(local.as_mut());
+            for layer in layers {
+                layer
+                    .permissions
+                    .retain(|permission| permission.resource() != Resource::Api);
+            }
+        }
+        let effective = match &local {
             Some(local) => global
                 .permissions
                 .intersection(&local.permissions)
@@ -428,16 +436,6 @@ impl PermissionLayers {
                 .collect(),
             None => global.permissions.clone(),
         };
-        if matches!(target, PermissionTarget::Project(_)) {
-            let without_api = |set: &mut BTreeSet<Permission>| {
-                set.retain(|permission| permission.resource() != Resource::Api);
-            };
-            without_api(&mut global.permissions);
-            if let Some(local) = &mut local {
-                without_api(&mut local.permissions);
-            }
-            without_api(&mut effective);
-        }
         PermissionBreakdown {
             global,
             local,

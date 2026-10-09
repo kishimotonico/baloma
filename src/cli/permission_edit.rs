@@ -16,7 +16,7 @@ use crate::models::Project;
 use crate::output::{Output, format_permission_table_lines};
 use crate::permission::{Permission, PermissionLayers, PermissionTarget};
 use crate::permission_edit::{
-    Edit, LayerFile, LayerSelection, ProjectEntry, Row, Styler, TargetChoice, addable_projects,
+    Edit, LayerChoice, LayerFile, ProjectEntry, Row, Styler, TargetChoice, addable_projects,
     apply_edit, change_lines, denied_message, display_path, existing_entry, globally_denied,
     initial_permissions, layer_heading, layer_project_keys, layer_rows, local_file,
     permission_rows, project_names, project_rows, score, select_layer, sort_by_score, target_rows,
@@ -37,43 +37,37 @@ pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaEr
     let loaded = config::load()?;
     let layers = loaded.permission_layers();
     let ui = Ui::new();
-    let cwd = std::env::current_dir().ok();
+    let cwd = std::env::current_dir().map_err(|error| {
+        BalomaError::internal_error(format!("カレントディレクトリを取得できません: {error}"))
+    })?;
     let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
     let paths = PathDisplay {
-        cwd: cwd.as_deref(),
+        cwd: &cwd,
         home: home.as_deref(),
     };
 
     let file = choose_layer(&args, &layers, &ui, &paths, output)?;
-    let projects = match args.target {
-        Some(_) => None,
-        None => Some(fetch_projects(&loaded).await),
-    };
     let selected = match args.target {
         Some(target) => Selected::Target(target),
-        None => choose_target(
-            &layers,
-            file.layer,
-            projects.as_ref().expect("対象を選ぶときは取得している"),
-            &ui,
-        )?,
+        None => choose_target(&loaded, &layers, file.layer, &ui).await?,
     };
 
-    let (target, edit) = match selected {
-        Selected::Remove(key) => (PermissionTarget::Project(key), Edit::Remove),
+    let edit = match selected {
+        Selected::Remove(key) => Edit::Remove(key),
         Selected::Target(target) => {
             let permissions = choose_permissions(&layers, file.layer, &target, &ui)?;
-            (target, Edit::Set(permissions))
+            Edit::Set(target, permissions)
         }
     };
+    let target = edit.target();
 
     let existing = existing_entry(&layers, file.layer, &target);
-    let Some(changes) = change_lines(&target, existing, &edit, ui.styler) else {
+    let Some(changes) = change_lines(existing, &edit, ui.styler) else {
         output.note_styled_lines(&[String::new(), "変更はありません".to_string()]);
         return Ok(0);
     };
 
-    let after = apply_edit(&layers, file.layer, &target, &edit);
+    let after = apply_edit(&layers, file.layer, &edit);
     let shown_path = paths.show(&file.path);
     let mut lines = vec![String::new(), ui.styler.bold("変更内容")];
     lines.extend(changes);
@@ -100,10 +94,10 @@ pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaEr
     }
 
     match &edit {
-        Edit::Set(permissions) => {
+        Edit::Set(_, permissions) => {
             config::set_permissions_entry(file.layer, &file.path, &target, permissions)?;
         }
-        Edit::Remove => {
+        Edit::Remove(_) => {
             config::remove_permissions_entry(file.layer, &file.path, &target)?;
         }
     }
@@ -112,7 +106,7 @@ pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaEr
 }
 
 struct PathDisplay<'a> {
-    cwd: Option<&'a Path>,
+    cwd: &'a Path,
     home: Option<&'a Path>,
 }
 
@@ -156,7 +150,6 @@ fn map_inquire(error: InquireError) -> BalomaError {
     match error {
         InquireError::OperationCanceled => BalomaError::cancelled(),
         InquireError::OperationInterrupted => BalomaError::interrupted(),
-        InquireError::NotTTY => BalomaError::terminal_required(),
         other => BalomaError::internal_error(format!("対話入力に失敗しました: {other}")),
     }
 }
@@ -180,22 +173,22 @@ fn choose_layer(
     };
     let local = local_file(
         layers.local_config_path(),
-        paths.cwd.and_then(config::new_local_config_path),
+        config::new_local_config_path(paths.cwd),
     );
 
-    match select_layer(args.global, args.local, local.is_some())? {
-        LayerSelection::Fixed(layer) => {
-            let file = match (layer, local) {
-                (ConfigLayer::Local, Some(local)) => local,
-                _ => global,
-            };
+    match select_layer(global, local, args.global, args.local)? {
+        LayerChoice::Fixed(file) => {
             let heading = layer_heading(&file, &paths.show(&file.path), ui.styler);
             output.note_styled_lines(&[heading]);
             Ok(file)
         }
-        LayerSelection::Ask => {
-            let files = [global, local.expect("質問するときはローカルの候補がある")];
-            let rows = layer_rows(&files, paths.cwd, paths.home, ui.styler);
+        LayerChoice::Ask { global, local } => {
+            let rows = layer_rows(
+                &[global.clone(), local.clone()],
+                paths.cwd,
+                paths.home,
+                ui.styler,
+            );
             let row = Select::new("編集する設定", rows)
                 .without_filtering()
                 .with_help_message(HELP_SELECT)
@@ -203,10 +196,10 @@ fn choose_layer(
                 .with_render_config(ui.render_config)
                 .prompt()
                 .map_err(map_inquire)?;
-            Ok(files
-                .into_iter()
-                .find(|file| file.layer == row.value)
-                .expect("選択肢はファイルの候補から作っている"))
+            Ok(match row.value {
+                ConfigLayer::Global => global,
+                ConfigLayer::Local => local,
+            })
         }
     }
 }
@@ -220,12 +213,15 @@ enum Selected {
     Remove(ProjectKey),
 }
 
-fn choose_target(
+/// プロジェクト一覧を取得できなくても対象の質問は出し、取得できなかったエラーは
+/// 「個別設定を追加」を選んだときに返す。
+async fn choose_target(
+    loaded: &config::LoadedConfig,
     layers: &PermissionLayers,
     layer: ConfigLayer,
-    projects: &Result<Vec<Project>, BalomaError>,
     ui: &Ui,
 ) -> Result<Selected, BalomaError> {
+    let projects = fetch_projects(loaded).await;
     let keys = layer_project_keys(layers, layer);
     let names = projects
         .as_ref()
@@ -244,8 +240,7 @@ fn choose_target(
     match row.value {
         TargetChoice::Target(target) => Ok(Selected::Target(target)),
         TargetChoice::Add => {
-            let projects = projects.as_ref().map_err(Clone::clone)?;
-            let entries = addable_projects(projects, &keys);
+            let entries = addable_projects(&projects?, &keys);
             if entries.is_empty() {
                 return Err(BalomaError::invalid_request(
                     "追加できるプロジェクトがありません",

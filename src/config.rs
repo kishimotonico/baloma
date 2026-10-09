@@ -248,7 +248,7 @@ fn write_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
 }
 
 /// リポジトリ内のローカル設定の `doc` を `path` へ書き込む。親ディレクトリには触れず、
-/// 既存ファイルのパーミッションを引き継ぐ。新規作成のときは umask に任せる。
+/// 既存ファイルのパーミッションを引き継ぐ。新規作成のときは一時ファイルの既定(unix は 0600)になる。
 fn write_local_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
     let permissions = fs::metadata(path)
         .ok()
@@ -257,7 +257,7 @@ fn write_local_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaErro
 }
 
 /// `content` を `path` へアトミックに書き込む。一時ファイルへ書いてから置換し、
-/// 失敗時は既存のファイルを残す。`permissions` が `None` なら通常の作成(umask 任せ)にする。
+/// 失敗時は既存のファイルを残す。`permissions` が `None` なら一時ファイルの既定のままにする。
 fn replace_file(
     path: &Path,
     content: &str,
@@ -268,7 +268,9 @@ fn replace_file(
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
 
-    let mut file = create_temp_file(parent, permissions.as_ref())?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
+        BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
+    })?;
     write_temp_config(&mut file, content.as_bytes())?;
     if let Some(permissions) = permissions {
         file.as_file_mut()
@@ -278,29 +280,6 @@ fn replace_file(
             })?;
     }
     persist_temp_config(file, path)
-}
-
-/// unix では `permissions` を作成時の mode にして、書き込み中も広い権限にならないようにする。
-fn create_temp_file(
-    parent: &Path,
-    permissions: Option<&fs::Permissions>,
-) -> Result<tempfile::NamedTempFile, BalomaError> {
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // 指定がなければ通常のファイルと同じく umask に任せる
-        builder.permissions(
-            permissions
-                .cloned()
-                .unwrap_or_else(|| fs::Permissions::from_mode(0o666)),
-        );
-    }
-    #[cfg(not(unix))]
-    let _ = permissions;
-    builder.tempfile_in(parent).map_err(|e| {
-        BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
-    })
 }
 
 /// `[permissions]` を書き換える層。ファイルの作り方(パーミッション)が異なる。
@@ -346,25 +325,24 @@ pub fn set_permissions_entry(
     layer.write(&doc, path)
 }
 
-/// `path` の `[permissions]` から `target` のキーを削除する。キーがあって削除したときだけ
-/// `true`(何も書き換えないときはファイルに触れない)。
+/// `path` の `[permissions]` から `target` のキーを削除する。ファイル・テーブル・キーの
+/// いずれかがなければ何もしない(ファイルに触れない)。
 pub fn remove_permissions_entry(
     layer: ConfigLayer,
     path: &Path,
     target: &PermissionTarget,
-) -> Result<bool, BalomaError> {
+) -> Result<(), BalomaError> {
     let Some(content) = read_optional_config(path, "設定ファイル")? else {
-        return Ok(false);
+        return Ok(());
     };
     let mut doc = parse_document(&content)?;
     let Some(table) = permissions_table_mut(&mut doc, false)? else {
-        return Ok(false);
+        return Ok(());
     };
     if table.remove(target.config_key()).is_none() {
-        return Ok(false);
+        return Ok(());
     }
-    layer.write(&doc, path)?;
-    Ok(true)
+    layer.write(&doc, path)
 }
 
 fn permissions_table_mut(
@@ -1230,7 +1208,7 @@ default = ["issue:read", "comment:read"]
         let path = directory.path().join("config.toml");
         fs::write(&path, FIXTURE_CONFIG).unwrap();
 
-        assert!(remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap());
+        remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap();
 
         let content = fs::read_to_string(&path).unwrap();
         assert!(!content.contains("MYAPP = "));
@@ -1246,7 +1224,7 @@ default = ["issue:read", "comment:read"]
         let path = directory.path().join(".baloma.toml");
         fs::write(&path, "[permissions]\nMYAPP = [\"issue:read\"]\n").unwrap();
 
-        assert!(remove_permissions_entry(ConfigLayer::Local, &path, &project("MYAPP")).unwrap());
+        remove_permissions_entry(ConfigLayer::Local, &path, &project("MYAPP")).unwrap();
 
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains("[permissions]"));
@@ -1272,41 +1250,23 @@ default = ["issue:read", "comment:read"]
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn temp_file_is_created_with_the_requested_mode() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let directory = isolated_tempdir();
-        let mode = |file: &tempfile::NamedTempFile| {
-            file.as_file().metadata().unwrap().permissions().mode() & 0o777
-        };
-
-        let private = fs::Permissions::from_mode(0o600);
-        let file = create_temp_file(directory.path(), Some(&private)).unwrap();
-        assert_eq!(mode(&file), 0o600);
-
-        let file = create_temp_file(directory.path(), None).unwrap();
-        assert_eq!(mode(&file) & 0o600, 0o600);
-    }
-
     #[test]
     fn remove_permissions_entry_is_noop_without_key_table_or_file() {
         let directory = isolated_tempdir();
         let path = directory.path().join("config.toml");
 
-        assert!(!remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap());
+        remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap();
         assert!(!path.exists());
 
         fs::write(&path, "done_statuses = [\"完了\"]\n").unwrap();
-        assert!(!remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap());
+        remove_permissions_entry(ConfigLayer::Global, &path, &project("MYAPP")).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "done_statuses = [\"完了\"]\n"
         );
 
         fs::write(&path, FIXTURE_CONFIG).unwrap();
-        assert!(!remove_permissions_entry(ConfigLayer::Global, &path, &project("ABSENT")).unwrap());
+        remove_permissions_entry(ConfigLayer::Global, &path, &project("ABSENT")).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE_CONFIG);
     }
 
@@ -1371,7 +1331,7 @@ default = ["issue:read", "comment:read"]
             &permission_set(&["issue:read"]),
         )
         .unwrap();
-        assert!(remove_permissions_entry(ConfigLayer::Local, &path, &project("MYAPP")).unwrap());
+        remove_permissions_entry(ConfigLayer::Local, &path, &project("MYAPP")).unwrap();
 
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o640);
@@ -1380,7 +1340,7 @@ default = ["issue:read", "comment:read"]
 
     #[cfg(unix)]
     #[test]
-    fn local_permissions_write_creates_file_with_umask_mode() {
+    fn local_permissions_write_creates_file_with_private_mode() {
         use std::os::unix::fs::PermissionsExt;
 
         let directory = isolated_tempdir();
@@ -1392,12 +1352,9 @@ default = ["issue:read", "comment:read"]
             &permission_set(&["issue:read"]),
         )
         .unwrap();
-        let reference = directory.path().join("reference");
-        fs::write(&reference, "").unwrap();
 
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        // umask に従う通常の作成と同じ(0600 に絞らない)
-        assert_eq!(mode(&path), mode(&reference));
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]
