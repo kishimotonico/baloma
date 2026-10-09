@@ -182,6 +182,13 @@ baloma/
 
 - Nulab アカウント統合済みスペースでは、ユーザーの `userId` が null になりうる(同一スペース内でもユーザーごとに null かどうかが異なる)。ログイン ID に相当する安定した文字列は `nulabAccount.uniqueId` が担う。クラシックアカウントでは逆に `nulabAccount` が null になるため、両方を Option として扱う
 
+メンションとお知らせ
+
+- 本文に `<@U{id}>` を書くと、画面ではメンションとして表示される。読み出しでは `@表示名` に置き換わって返り、ただの文字列の `@表示名` と区別できない
+- コメントの編集で本文にメンションを足すと、そのユーザーがコメントのお知らせ先(`notifications`)に加わる
+- コメントへのお知らせ追加(`POST .../comments/:id/notifications`)は、お知らせ先に入っているユーザーや自分を含めると HTTP 400(`Illegal notifiedUserId.`)になる。コメント追加の `notifiedUserId[]` はどちらも黙って無視する。そのため `comment edit --notify` では両方を除いてから送る
+- 自分以外のコメントの編集とお知らせ追加は HTTP 403(`It's not my own comment.`)になる。存在しないコメント ID も 404 ではなく HTTP 403(`Unauthorized resource access.`)
+
 エラーと上限
 
 - エラーコードと HTTP ステータスは 1 対 1 に対応する。6 → 404、7 → 400、11 → 401
