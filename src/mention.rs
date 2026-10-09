@@ -140,6 +140,9 @@ fn lookup(rest: &str, keys: &[Key]) -> Lookup {
         let Some(bytes) = match_key(rest, &key.chars) else {
             continue;
         };
+        if ends_inside_word(&key.chars, &rest[bytes..]) {
+            continue;
+        }
         let len = key.chars.len();
         if len > best_len {
             best_len = len;
@@ -177,6 +180,15 @@ fn match_key(rest: &str, key: &[char]) -> Option<usize> {
         end = index + c.len_utf8();
     }
     Some(end)
+}
+
+/// 名前の最後が英数字で、本文の続きも英数字なら、単語の途中で終わっている
+fn ends_inside_word(key: &[char], after: &str) -> bool {
+    key.last().is_some_and(char::is_ascii_alphanumeric)
+        && after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
 }
 
 fn is_skippable_space(c: char) -> bool {
@@ -786,6 +798,39 @@ mod tests {
         let result = convert("@sato", Markdown, &[]);
         assert_eq!(result.text, "@sato");
         assert_eq!(result.unresolved, vec![not_found("@sato")]);
+    }
+
+    #[test]
+    fn name_does_not_match_inside_longer_ascii_word() {
+        let targets = [user(1, "sato", &["sato"])];
+        let result = convert("@satoko", Markdown, &targets);
+        assert_eq!(result.text, "@satoko");
+        assert_eq!(result.unresolved, vec![not_found("@satoko")]);
+        let result = convert("@sato1", Markdown, &targets);
+        assert_eq!(result.unresolved, vec![not_found("@sato1")]);
+    }
+
+    #[test]
+    fn name_followed_by_non_alphanumeric_matches() {
+        let targets = [user(1, "sato", &["sato"])];
+        assert_eq!(md("@sato_", &targets), "<@U1>_");
+        assert_eq!(md("@sato.", &targets), "<@U1>.");
+        assert_eq!(md("@sato さん", &targets), "<@U1> さん");
+        assert_eq!(md("@satoさん", &targets), "<@U1>さん");
+    }
+
+    #[test]
+    fn shorter_key_boundary_does_not_block_longer_key() {
+        let targets = [user(1, "sato", &["sato"]), user(2, "satoko", &["satoko"])];
+        assert_eq!(md("@satoko", &targets), "<@U2>");
+        assert_eq!(md("@sato", &targets), "<@U1>");
+    }
+
+    #[test]
+    fn boundary_ignores_names_not_ending_in_ascii_alphanumeric() {
+        let targets = [user(1, "sato", &["佐藤"]), user(2, "emoji", &["寿司🍣"])];
+        assert_eq!(md("@佐藤abc", &targets), "<@U1>abc");
+        assert_eq!(md("@寿司🍣abc", &targets), "<@U2>abc");
     }
 
     #[test]
