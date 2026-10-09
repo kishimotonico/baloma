@@ -1663,7 +1663,7 @@ fn issue_comment_add_no_mention_sends_text_as_is() {
 }
 
 #[test]
-fn issue_comment_edit_without_body_or_notify_is_invalid_request() {
+fn issue_comment_edit_without_body_or_notify_is_usage_error() {
     let home = TestHome::new("issue_comment_edit_without_body_or_notify");
     let server = MockServer::start();
 
@@ -1674,9 +1674,9 @@ fn issue_comment_edit_without_body_or_notify_is_invalid_request() {
         .output()
         .unwrap();
 
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("コメント本文が指定されていません"));
+    assert!(stderr.contains("--body"));
 }
 
 #[test]
