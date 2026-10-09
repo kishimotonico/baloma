@@ -272,7 +272,14 @@ fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     // リンク・画像ごとに、これまでに見た中身の終端(これ以降がリンク先)
     let mut links: Vec<usize> = Vec::new();
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+    let parser = Parser::new_ext(text, options);
+    ranges.extend(
+        parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, definition)| definition.span.clone()),
+    );
+    for (event, range) in parser.into_offset_iter() {
         if !matches!(event, Event::End(TagEnd::Link | TagEnd::Image))
             && let Some(content_end) = links.last_mut()
         {
@@ -935,6 +942,20 @@ mod tests {
             md("[**@sato**](/@sato)", &[sato_taro()]),
             "[**<@U1>**](/@sato)"
         );
+    }
+
+    #[test]
+    fn markdown_reference_definition_is_kept() {
+        let targets = [sato_taro()];
+        let text = "[参照][x]\n\n[x]: /@sato";
+        assert_eq!(md(text, &targets), text);
+        assert_eq!(
+            md("[@sato][x]\n\n[x]: /@sato", &targets),
+            "[<@U1>][x]\n\n[x]: /@sato"
+        );
+        let titled = "[x]: /@sato \"@sato\"\n\n@sato";
+        assert_eq!(md(titled, &targets), "[x]: /@sato \"@sato\"\n\n<@U1>");
+        assert!(!has_mention_candidates("[x]: /@sato", Markdown));
     }
 
     #[test]
