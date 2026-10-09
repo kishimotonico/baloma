@@ -43,17 +43,8 @@ pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaEr
         cwd: cwd.as_deref(),
         home: home.as_deref(),
     };
-    let global = global_file(&layers)?;
-    let local = local_file(
-        layers.local_config_path(),
-        paths.cwd.and_then(config::new_local_config_path),
-    );
-    let snapshot = loaded.snapshot(
-        global.path.clone(),
-        local.as_ref().map(|file| file.path.clone()),
-    );
 
-    let file = choose_layer(&args, global, local, &ui, &paths, output)?;
+    let file = choose_layer(&args, &layers, &ui, &paths, output)?;
     let projects = match args.target {
         Some(_) => None,
         None => Some(fetch_projects(&loaded).await),
@@ -108,7 +99,6 @@ pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaEr
         return Err(BalomaError::cancelled());
     }
 
-    snapshot.ensure_unchanged()?;
     match &edit {
         Edit::Set(permissions) => {
             config::set_permissions_entry(file.layer, &file.path, &target, permissions)?;
@@ -171,27 +161,28 @@ fn map_inquire(error: InquireError) -> BalomaError {
     }
 }
 
-fn global_file(layers: &PermissionLayers) -> Result<LayerFile, BalomaError> {
-    let path = layers
-        .global_config_path()
-        .map(Path::to_path_buf)
-        .or_else(config::config_file_path)
-        .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
-    Ok(LayerFile {
-        layer: ConfigLayer::Global,
-        is_new: !path.exists(),
-        path,
-    })
-}
-
 fn choose_layer(
     args: &EditArgs,
-    global: LayerFile,
-    local: Option<LayerFile>,
+    layers: &PermissionLayers,
     ui: &Ui,
     paths: &PathDisplay<'_>,
     output: &Output,
 ) -> Result<LayerFile, BalomaError> {
+    let global_path = layers
+        .global_config_path()
+        .map(Path::to_path_buf)
+        .or_else(config::config_file_path)
+        .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
+    let global = LayerFile {
+        layer: ConfigLayer::Global,
+        is_new: !global_path.exists(),
+        path: global_path,
+    };
+    let local = local_file(
+        layers.local_config_path(),
+        paths.cwd.and_then(config::new_local_config_path),
+    );
+
     match select_layer(args.global, args.local, local.is_some())? {
         LayerSelection::Fixed(layer) => {
             let file = match (layer, local) {

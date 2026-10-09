@@ -87,42 +87,9 @@ pub struct LoadedConfig {
     local_config_path: Option<PathBuf>,
     /// ローカル設定の `[permissions]` を検証した形。`[permissions]` がなければ `None`。
     local_permissions: Option<PermissionConfig>,
-    /// 読み込んだグローバル設定ファイルの内容。なければ(空も含む)`None`。
-    global_content: Option<String>,
-    /// 読み込んだローカル設定ファイルの内容。なければ(空も含む)`None`。
-    local_content: Option<String>,
-}
-
-/// 読み込み時点のファイルの内容(なかったことも含む)。保存の直前に今の内容と比べ、
-/// 対話中に書き換えられていないかを確かめる。
-#[derive(Debug)]
-pub struct ConfigSnapshot {
-    files: Vec<(PathBuf, Option<String>)>,
-}
-
-impl ConfigSnapshot {
-    /// どれかのファイルが読み込み時点から変わっていれば `config_changed` を返す。
-    pub fn ensure_unchanged(&self) -> Result<(), BalomaError> {
-        for (path, content) in &self.files {
-            if read_optional_config(path, "設定ファイル")? != *content {
-                return Err(BalomaError::config_changed());
-            }
-        }
-        Ok(())
-    }
 }
 
 impl LoadedConfig {
-    /// `global_path` と `local_path`(ない場合は `None`)について、読み込み時点の内容を控える。
-    /// 新規作成先のパスを渡したときは、そこにファイルがなかったことを控える。
-    pub fn snapshot(&self, global_path: PathBuf, local_path: Option<PathBuf>) -> ConfigSnapshot {
-        let mut files = vec![(global_path, self.global_content.clone())];
-        if let Some(path) = local_path {
-            files.push((path, self.local_content.clone()));
-        }
-        ConfigSnapshot { files }
-    }
-
     /// ファイル・ローカル設定・デフォルトを反映した done_statuses。
     pub fn resolved_done_statuses(&self) -> Vec<String> {
         self.local_done_statuses
@@ -180,11 +147,9 @@ pub fn load() -> Result<LoadedConfig, BalomaError> {
     } else {
         None
     };
-    loaded.global_content = file_content;
     if let Some((path, content)) = local_config_file()? {
         apply_local_config(&mut loaded, &content, &path)?;
         loaded.local_config_path = Some(path);
-        loaded.local_content = Some(content);
     }
     Ok(loaded)
 }
@@ -1624,85 +1589,5 @@ default = ["issue:read", "comment:read"]
         assert_eq!(error.code(), "internal_error");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
-    }
-
-    fn snapshot_of(files: &[(&Path, Option<&str>)]) -> ConfigSnapshot {
-        ConfigSnapshot {
-            files: files
-                .iter()
-                .map(|(path, content)| (path.to_path_buf(), content.map(str::to_string)))
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn snapshot_passes_when_nothing_changed() {
-        let directory = isolated_tempdir();
-        let global = directory.path().join("config.toml");
-        let local = directory.path().join(LOCAL_CONFIG_FILE);
-        fs::write(&global, "a = 1\n").unwrap();
-
-        let snapshot = snapshot_of(&[(&global, Some("a = 1\n")), (&local, None)]);
-
-        snapshot.ensure_unchanged().unwrap();
-    }
-
-    #[test]
-    fn snapshot_detects_changed_global() {
-        let directory = isolated_tempdir();
-        let global = directory.path().join("config.toml");
-        let local = directory.path().join(LOCAL_CONFIG_FILE);
-        fs::write(&global, "a = 2\n").unwrap();
-
-        let snapshot = snapshot_of(&[(&global, Some("a = 1\n")), (&local, None)]);
-
-        assert_eq!(
-            snapshot.ensure_unchanged().unwrap_err().code(),
-            "config_changed"
-        );
-    }
-
-    #[test]
-    fn snapshot_detects_changed_local() {
-        let directory = isolated_tempdir();
-        let global = directory.path().join("config.toml");
-        let local = directory.path().join(LOCAL_CONFIG_FILE);
-        fs::write(&global, "a = 1\n").unwrap();
-        fs::write(&local, "b = 2\n").unwrap();
-
-        let snapshot = snapshot_of(&[(&global, Some("a = 1\n")), (&local, Some("b = 1\n"))]);
-
-        assert_eq!(
-            snapshot.ensure_unchanged().unwrap_err().code(),
-            "config_changed"
-        );
-    }
-
-    #[test]
-    fn snapshot_detects_file_created_after_loading() {
-        let directory = isolated_tempdir();
-        let global = directory.path().join("config.toml");
-        let local = directory.path().join(LOCAL_CONFIG_FILE);
-        fs::write(&local, "b = 1\n").unwrap();
-
-        let snapshot = snapshot_of(&[(&global, None), (&local, None)]);
-
-        assert_eq!(
-            snapshot.ensure_unchanged().unwrap_err().code(),
-            "config_changed"
-        );
-    }
-
-    #[test]
-    fn snapshot_detects_file_removed_after_loading() {
-        let directory = isolated_tempdir();
-        let global = directory.path().join("config.toml");
-
-        let snapshot = snapshot_of(&[(&global, Some("a = 1\n"))]);
-
-        assert_eq!(
-            snapshot.ensure_unchanged().unwrap_err().code(),
-            "config_changed"
-        );
     }
 }

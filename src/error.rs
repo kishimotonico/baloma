@@ -39,8 +39,6 @@ pub enum ErrorKind {
     TerminalRequired,
     /// 対話での編集を利用者が取りやめたとき(Esc、保存確認での No)。
     Cancelled,
-    /// 対話での編集中に設定ファイルが書き換えられたため、保存しなかったとき。
-    ConfigChanged,
     /// 対話が Ctrl-C で中断されたとき。
     Interrupted,
     /// パイプの読み手が先に閉じたとき。メッセージを出さず終了コード 0 で静かに終わる。
@@ -72,7 +70,6 @@ impl ErrorKind {
             Self::UsageError => "usage_error",
             Self::TerminalRequired => "terminal_required",
             Self::Cancelled => "cancelled",
-            Self::ConfigChanged => "config_changed",
             Self::Interrupted => "interrupted",
             Self::BrokenPipe => "broken_pipe",
         }
@@ -80,7 +77,7 @@ impl ErrorKind {
 
     pub fn exit_code(self) -> i32 {
         match self {
-            Self::InternalError | Self::Cancelled | Self::ConfigChanged => 1,
+            Self::InternalError | Self::Cancelled => 1,
             Self::Interrupted => 130,
             Self::BacklogInternalError => 7,
             Self::ConfigMissing | Self::AuthenticationError | Self::MfaRequired => 3,
@@ -279,14 +276,6 @@ impl BalomaError {
             ErrorKind::Cancelled,
             "キャンセルしました。何も変更していません",
             None,
-        )
-    }
-
-    pub fn config_changed() -> Self {
-        Self::new(
-            ErrorKind::ConfigChanged,
-            "編集中に設定ファイルが変更されたため、保存しませんでした",
-            Some("もう一度 baloma permission edit を実行してください".to_string()),
         )
     }
 
@@ -876,18 +865,6 @@ mod tests {
         assert_eq!(
             cancelled.message,
             "キャンセルしました。何も変更していません"
-        );
-
-        let changed = BalomaError::config_changed();
-        assert_eq!(changed.code(), "config_changed");
-        assert_eq!(changed.exit_code(), 1);
-        assert_eq!(
-            changed.message,
-            "編集中に設定ファイルが変更されたため、保存しませんでした"
-        );
-        assert_eq!(
-            changed.hint.as_deref(),
-            Some("もう一度 baloma permission edit を実行してください")
         );
 
         let interrupted = BalomaError::interrupted();
