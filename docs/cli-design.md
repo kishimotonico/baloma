@@ -157,7 +157,7 @@ baloma issue comment add PROJ-123 --body "連絡先は @support です" --no-men
 - 変換するのは地の文だけで、コードブロック・インラインコード・引用の中は残す。範囲はプロジェクトの書式設定に従い、Markdown は構文解析で、Backlog 記法は `{code}`・`{quote}` と行頭の `>` で判定する
 - `@` の直前が英数字のもの(メールアドレスなど)は対象にしない。どの名前にも一致しない `@`、同名のメンバーが複数いて決められない `@` は文字列のまま送り、stderr に警告する。投稿後に直すには `comment edit` を使う
 - `--no-mention` で変換を止める。`<@U{id}>` などの記法を直接書いた部分はそのまま送る
-- 読み出し(`view`・`comment list`・`export`)では記法を名前に戻さない
+- 読み出し(`view`・`comment list`・`export`)では、メンションは `@表示名` で返る
 
 `--notify 名前`(繰り返し指定可)は、本文とは別に通知先を足します(Backlog の「お知らせしたいユーザー」)。名前の指定方法は担当者と同じで、`create`・`update`・`comment add`・`comment edit` で使えます。`comment edit` では、既存のコメントにお知らせを追加します。
 
