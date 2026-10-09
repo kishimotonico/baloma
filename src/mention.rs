@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::models::TextFormattingRule;
 
@@ -214,10 +214,11 @@ fn mention_positions(text: &str, format: TextFormattingRule) -> Vec<usize> {
     if !text.contains('@') {
         return Vec::new();
     }
-    let excluded = match format {
+    let mut excluded = match format {
         TextFormattingRule::Markdown => markdown_excluded(text),
         TextFormattingRule::Backlog => backlog_excluded(text),
     };
+    excluded.extend(url_ranges(text));
     text.match_indices('@')
         .map(|(index, _)| index)
         .filter(|&index| is_candidate(text, index))
@@ -257,13 +258,58 @@ fn is_direct_notation(before: &str, after: &str) -> bool {
 fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    Parser::new_ext(text, options)
-        .into_offset_iter()
-        .filter_map(|(event, range)| match event {
-            Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote(_)) | Event::Code(_) => Some(range),
-            _ => None,
-        })
-        .collect()
+    let mut ranges = Vec::new();
+    // リンク・画像ごとに、これまでに見た中身の終端(これ以降がリンク先)
+    let mut links: Vec<usize> = Vec::new();
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        if !matches!(event, Event::End(TagEnd::Link | TagEnd::Image))
+            && let Some(content_end) = links.last_mut()
+        {
+            *content_end = (*content_end).max(range.end);
+        }
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote(_)) | Event::Code(_) => {
+                ranges.push(range);
+            }
+            Event::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. }) => {
+                if matches!(link_type, LinkType::Autolink | LinkType::Email) {
+                    ranges.push(range.clone());
+                }
+                links.push(range.start + 1);
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                if let Some(content_end) = links.pop() {
+                    ranges.push(content_end..range.end);
+                }
+                if let Some(parent_end) = links.last_mut() {
+                    *parent_end = (*parent_end).max(range.end);
+                }
+            }
+            _ => {}
+        }
+    }
+    ranges
+}
+
+/// 空白で区切られた語のうち `://` を含むものの範囲
+fn url_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = None;
+    for (index, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (start, c.is_whitespace()) {
+            (None, false) => start = Some(index),
+            (Some(from), true) => {
+                if let Some(found) = text[from..index].find("://") {
+                    let before_scheme = text[from..from + found]
+                        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+.-".contains(c));
+                    ranges.push(from + before_scheme.len()..index);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    ranges
 }
 
 fn backlog_excluded(text: &str) -> Vec<Range<usize>> {
@@ -831,6 +877,71 @@ mod tests {
         let targets = [user(1, "sato", &["佐藤"]), user(2, "emoji", &["寿司🍣"])];
         assert_eq!(md("@佐藤abc", &targets), "<@U1>abc");
         assert_eq!(md("@寿司🍣abc", &targets), "<@U2>abc");
+    }
+
+    #[test]
+    fn at_sign_inside_url_is_not_converted() {
+        let targets = [user(1, "foo", &["foo", "b"])];
+        for text in [
+            "https://github.com/@foo",
+            "https://example.com/a@b",
+            "見て https://github.com/@foo を",
+        ] {
+            assert_eq!(md(text, &targets), text);
+            assert_eq!(bl(text, &targets), text);
+            assert!(!has_mention_candidates(text, Markdown), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn mention_right_after_url_is_converted() {
+        assert_eq!(
+            md("https://x.test/a @sato", &[sato_taro()]),
+            "https://x.test/a <@U1>"
+        );
+        assert_eq!(
+            bl("https://x.test/a\n@sato", &[sato_taro()]),
+            "https://x.test/a\n<@U1>"
+        );
+    }
+
+    #[test]
+    fn markdown_link_text_is_converted_but_destination_is_kept() {
+        assert_eq!(
+            md("[@sato](https://x.test/@sato)", &[sato_taro()]),
+            "[<@U1>](https://x.test/@sato)"
+        );
+        assert_eq!(
+            md("[@sato](/@sato \"@sato\") @sato", &[sato_taro()]),
+            "[<@U1>](/@sato \"@sato\") <@U1>"
+        );
+        assert_eq!(md("![@sato](/@sato)", &[sato_taro()]), "![<@U1>](/@sato)");
+        assert_eq!(
+            md("[![@sato](/@sato)](/@sato)", &[sato_taro()]),
+            "[![<@U1>](/@sato)](/@sato)"
+        );
+        assert_eq!(
+            md("[**@sato**](/@sato)", &[sato_taro()]),
+            "[**<@U1>**](/@sato)"
+        );
+    }
+
+    #[test]
+    fn markdown_autolink_is_not_converted() {
+        let text = "<https://x.test/@sato> と <a@sato.jp>";
+        assert_eq!(md(text, &[sato_taro()]), text);
+        assert_eq!(
+            md("<https://x.test/@sato> @sato", &[sato_taro()]),
+            "<https://x.test/@sato> <@U1>"
+        );
+    }
+
+    #[test]
+    fn backlog_url_is_not_converted() {
+        assert_eq!(
+            bl("https://x.test/@sato @sato", &[sato_taro()]),
+            "https://x.test/@sato <@U1>"
+        );
     }
 
     #[test]
