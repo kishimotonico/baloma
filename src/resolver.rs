@@ -628,47 +628,41 @@ impl Resolver {
         ))
     }
 
-    #[tracing::instrument(skip_all, fields(assignee = %assignee))]
-    pub async fn resolve_assignee_id(
+    /// `kind` はエラーメッセージで報告する用途(担当者、通知先など)。
+    #[tracing::instrument(skip_all, fields(user = %name))]
+    pub async fn resolve_user_id(
         &self,
         project_key: &str,
-        assignee: &str,
+        name: &str,
+        kind: ResolverKind,
     ) -> Result<u64, BalomaError> {
-        if assignee.eq_ignore_ascii_case("@me") {
+        if name.eq_ignore_ascii_case("@me") {
             return self.resolve_myself_id().await;
         }
 
         let key = project_key.to_uppercase();
-        let mut matches = self.cache.lock().unwrap().find_user_matches(&key, assignee);
+        let mut matches = self.cache.lock().unwrap().find_user_matches(&key, name);
         let mut source = "cache";
 
         // 見つからないときはキャッシュを更新してから再検索する(更新は1回だけ)
         if matches.is_empty() {
             self.refresh_users(&key).await?;
-            matches = self.cache.lock().unwrap().find_user_matches(&key, assignee);
+            matches = self.cache.lock().unwrap().find_user_matches(&key, name);
             source = "api";
         }
 
         match matches.len() {
             0 => {
                 let candidates = self.cache.lock().unwrap().user_display_names(&key);
-                Err(BalomaError::resolver_not_found(
-                    ResolverKind::Assignee,
-                    assignee,
-                    &candidates,
-                ))
+                Err(BalomaError::resolver_not_found(kind, name, &candidates))
             }
             1 => {
-                tracing::debug!(id = matches[0].id, source, "resolved assignee");
+                tracing::debug!(id = matches[0].id, source, "resolved user");
                 Ok(matches[0].id)
             }
             _ => {
                 let login_ids: Vec<String> = matches.iter().map(CachedUser::display_id).collect();
-                Err(BalomaError::resolver_ambiguous(
-                    ResolverKind::Assignee,
-                    assignee,
-                    &login_ids,
-                ))
+                Err(BalomaError::resolver_ambiguous(kind, name, &login_ids))
             }
         }
     }

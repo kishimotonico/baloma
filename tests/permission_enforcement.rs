@@ -640,6 +640,14 @@ fn commands_are_denied_without_calling_api_when_permission_is_missing() {
             "attachment:read",
         ),
         (
+            "issue comment edit",
+            vec!["issue", "comment", "edit", "PROJ-1", "10", "--body", "本文"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            "comment:write",
+        ),
+        (
             "issue attach add",
             vec!["issue", "attach", "add", "PROJ-1", &attach_file]
                 .into_iter()
