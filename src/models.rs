@@ -354,6 +354,34 @@ pub fn comment_added_item(
     }
 }
 
+/// コメント編集の JSON 出力
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentEditedItem {
+    pub id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    pub created_user: User,
+    pub created: String,
+    pub updated: String,
+    pub permalink: String,
+}
+
+pub fn comment_edited_item(
+    comment: &Comment,
+    space_url: &str,
+    issue_key: &str,
+) -> CommentEditedItem {
+    CommentEditedItem {
+        id: comment.id,
+        content: comment.content.clone(),
+        created_user: comment.created_user.clone(),
+        created: comment.created.clone(),
+        updated: comment.updated.clone(),
+        permalink: comment_url(space_url, issue_key, comment.id),
+    }
+}
+
 pub fn issue_list_item(issue: &Issue, space_url: &str) -> IssueListItem {
     IssueListItem {
         id: issue.id,

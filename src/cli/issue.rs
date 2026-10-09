@@ -6,7 +6,9 @@ use crate::error::BalomaError;
 use crate::export::ExportInput;
 use crate::export::{default_export_dir, export_issues};
 use crate::mention::Unresolved;
-use crate::models::{comment_added_item, comment_item, issue_detail, issue_list_item};
+use crate::models::{
+    comment_added_item, comment_edited_item, comment_item, issue_detail, issue_list_item,
+};
 use crate::output::{
     Output, OutputFormat, attach_added_json, attachment_download_json, export_json,
 };
@@ -768,11 +770,10 @@ async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), Balo
         })
         .await?;
 
-    let item = comment_added_item(
+    let item = comment_edited_item(
         &result.comment,
         service.space_url(),
         &args.issue_key.to_string(),
-        Vec::new(),
     );
 
     match output.format() {
