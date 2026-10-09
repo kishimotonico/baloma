@@ -329,16 +329,13 @@ impl ResolverCache {
             .unwrap_or_default()
     }
 
-    /// 外側の `Option` はキャッシュの有無(期限切れを含む)、内側は書式設定が取れていたか
-    pub fn project_text_formatting_rule(
-        &self,
-        project_key: &str,
-    ) -> Option<Option<TextFormattingRule>> {
+    /// キャッシュが無い(期限切れを含む)ときは `None`
+    pub fn project_text_formatting_rule(&self, project_key: &str) -> Option<TextFormattingRule> {
         let entry = self.data.projects.get(project_key)?;
         if !is_fresh(entry.project_last_updated) {
             return None;
         }
-        Some(entry.text_formatting_rule)
+        entry.text_formatting_rule
     }
 
     pub fn has_fresh_users(&self, project_key: &str) -> bool {
@@ -409,7 +406,7 @@ impl ResolverCache {
         &mut self,
         project_key: &str,
         project_id: u64,
-        text_formatting_rule: Option<TextFormattingRule>,
+        text_formatting_rule: TextFormattingRule,
     ) {
         let entry = self
             .data
@@ -417,7 +414,7 @@ impl ResolverCache {
             .entry(project_key.to_string())
             .or_default();
         entry.id = project_id;
-        entry.text_formatting_rule = text_formatting_rule;
+        entry.text_formatting_rule = Some(text_formatting_rule);
         entry.project_last_updated = Some(now_secs());
     }
 
@@ -432,7 +429,7 @@ impl ResolverCache {
         issue_types: Vec<CachedIssueType>,
         custom_fields: Vec<CachedCustomField>,
     ) {
-        self.set_project(project_key, project_id, None);
+        self.set_project(project_key, project_id, TextFormattingRule::Markdown);
         self.set_statuses(project_key, statuses);
         self.set_users(project_key, users);
         self.set_issue_types(project_key, issue_types);
@@ -769,7 +766,6 @@ impl Resolver {
         }
     }
 
-    /// プロジェクトの書式設定。取得できなければ Markdown として扱う
     #[tracing::instrument(skip_all, fields(project = %project_key))]
     pub async fn resolve_text_formatting_rule(
         &self,
@@ -781,18 +777,10 @@ impl Resolver {
             .lock()
             .unwrap()
             .project_text_formatting_rule(&key);
-        let rule = match cached {
-            Some(rule) => rule,
-            None => {
-                self.refresh_project(&key).await?;
-                self.cache
-                    .lock()
-                    .unwrap()
-                    .project_text_formatting_rule(&key)
-                    .flatten()
-            }
-        };
-        Ok(rule.unwrap_or(TextFormattingRule::Markdown))
+        match cached {
+            Some(rule) => Ok(rule),
+            None => self.refresh_project(&key).await,
+        }
     }
 
     /// メンション変換の宛先(ユーザーとチーム)。期限切れ・未取得の種類だけ API から取る。
@@ -852,13 +840,13 @@ impl Resolver {
         Ok(user.id)
     }
 
-    async fn refresh_project(&self, project_key: &str) -> Result<(), BalomaError> {
+    async fn refresh_project(&self, project_key: &str) -> Result<TextFormattingRule, BalomaError> {
         let project = self.client.get_project(project_key).await?;
         let (_, path, data) = self.mutate_cache(|cache| {
             cache.set_project(project_key, project.id, project.text_formatting_rule)
         });
         persist_cache(path, data).await;
-        Ok(())
+        Ok(project.text_formatting_rule)
     }
 
     async fn refresh_teams(&self, project_key: &str) -> Result<(), BalomaError> {
@@ -1394,7 +1382,7 @@ mod tests {
     fn text_formatting_rule_and_teams_are_persisted() {
         let path = temp_cache_path("rule-teams");
         let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
-        cache.set_project("PROJ", 1, Some(TextFormattingRule::Backlog));
+        cache.set_project("PROJ", 1, TextFormattingRule::Backlog);
         cache.set_teams(
             "PROJ",
             vec![CachedTeam {
@@ -1407,7 +1395,7 @@ mod tests {
         let cache = ResolverCache::with_path(path.clone(), &test_api_key());
         assert_eq!(
             cache.project_text_formatting_rule("PROJ"),
-            Some(Some(TextFormattingRule::Backlog))
+            Some(TextFormattingRule::Backlog)
         );
         assert!(cache.has_fresh_teams("PROJ"));
         assert!(!cache.has_fresh_users("PROJ"));
@@ -1523,7 +1511,7 @@ mod tests {
                 .path("/api/v2/projects/PROJ")
                 .query_param("apiKey", "test-key");
             then.status(200)
-                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
         });
         server.mock(|when, then| {
             when.method(GET)
@@ -1749,7 +1737,7 @@ mod tests {
                 .path("/api/v2/projects/PROJ")
                 .query_param("apiKey", "test-key");
             then.status(200)
-                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
         });
         server.mock(|when, then| {
             when.method(GET)

@@ -378,7 +378,7 @@ fn issue_create_with_parent_in_other_project_succeeds_with_write_only() {
             .path("/api/v2/projects/TARGET")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .json_body(json!({"id": 1, "projectKey": "TARGET", "name": "Target"}));
+            .json_body(json!({"id": 1, "projectKey": "TARGET", "name": "Target", "textFormattingRule": "markdown"}));
     });
     server.mock(|when, then| {
         when.method(GET)

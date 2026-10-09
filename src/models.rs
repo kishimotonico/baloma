@@ -38,8 +38,7 @@ pub struct Project {
     pub id: u64,
     pub project_key: String,
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_formatting_rule: Option<TextFormattingRule>,
+    pub text_formatting_rule: TextFormattingRule,
 }
 
 /// プロジェクトの文章の書式設定

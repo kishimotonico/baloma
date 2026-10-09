@@ -1573,7 +1573,7 @@ mod tests {
                 .path("/api/v2/projects/PROJ")
                 .query_param("apiKey", "test-key");
             then.status(200)
-                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
         });
         server.mock(|when, then| {
             when.method(GET)
@@ -2095,7 +2095,7 @@ mod tests {
                 .path("/api/v2/projects/PROJ")
                 .query_param("apiKey", "test-key");
             then.status(200)
-                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
         });
         server.mock(|when, then| {
             when.method(GET)
@@ -2455,7 +2455,7 @@ mod tests {
                 .path("/api/v2/projects/PROJ")
                 .query_param("apiKey", "test-key");
             then.status(200)
-                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
         });
         server.mock(|when, then| {
             when.method(GET)
