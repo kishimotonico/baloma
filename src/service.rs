@@ -52,6 +52,21 @@ fn with_issue_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
     }
 }
 
+/// コメント編集系 API の 403 は、他人のコメントか存在しないコメント ID のときに返る。
+fn with_comment_edit_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
+    if err.kind == ErrorKind::Forbidden {
+        err.with_message_and_hint(
+            "コメントを編集できません",
+            Some(
+                "編集できるのは自分が投稿したコメントだけです。コメント ID を確認してください"
+                    .to_string(),
+            ),
+        )
+    } else {
+        with_issue_context(err, issue_key)
+    }
+}
+
 pub struct Service {
     client: BacklogClient,
     resolver: Resolver,
@@ -932,7 +947,7 @@ impl Service {
                 self.client
                     .update_comment(&issue_key, input.comment_id, &params)
                     .await
-                    .map_err(|err| with_issue_context(err, &issue_key))?,
+                    .map_err(|err| with_comment_edit_context(err, &issue_key))?,
             );
         }
         let current = match comment {
@@ -941,7 +956,7 @@ impl Service {
                 .client
                 .get_comment(&issue_key, input.comment_id)
                 .await
-                .map_err(|err| with_issue_context(err, &issue_key))?,
+                .map_err(|err| with_comment_edit_context(err, &issue_key))?,
         };
         let comment = if notify_ids.is_empty() {
             current
@@ -960,7 +975,7 @@ impl Service {
                 self.client
                     .add_comment_notification(&issue_key, input.comment_id, &params)
                     .await
-                    .map_err(|err| with_issue_context(err, &issue_key))?
+                    .map_err(|err| with_comment_edit_context(err, &issue_key))?
             }
         };
 
@@ -3299,6 +3314,36 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn edit_comment_forbidden_explains_own_comment_only() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(403).json_body(json!({
+                "errors": [{"message": "It's not my own comment.(commentId:456)", "code": 5, "errorInfo": "", "moreInfo": ""}]
+            }));
+        });
+
+        let err = service
+            .edit_comment(edit_input(Some("修正後"), &[]))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::Forbidden);
+        assert_eq!(err.message, "コメントを編集できません");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("編集できるのは自分が投稿したコメントだけです。コメント ID を確認してください")
+        );
+        assert_eq!(
+            err.errors.as_ref().unwrap()[0].message,
+            "It's not my own comment.(commentId:456)"
+        );
     }
 
     #[tokio::test]
