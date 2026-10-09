@@ -83,7 +83,7 @@ fn project_mocks(server: &MockServer) {
             .path("/api/v2/projects/PROJ")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
     });
     server.mock(|when, then| {
         when.method(GET)
@@ -162,7 +162,7 @@ fn issue_list_include_done_only_fetches_project_metadata() {
             .path("/api/v2/projects/PROJ")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
     });
     let issues_mock = server.mock(|when, then| {
         when.method(GET)
@@ -1546,7 +1546,7 @@ fn issue_comment_edit_text_and_json() {
     let parsed: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&json_output.stdout).trim()).unwrap();
     assert_eq!(parsed["data"]["id"], 456);
-    assert_eq!(parsed["data"]["attachments"], json!([]));
+    assert!(parsed["data"].get("attachments").is_none());
     patch_mock.assert_calls(2);
 }
 
@@ -1663,7 +1663,7 @@ fn issue_comment_add_no_mention_sends_text_as_is() {
 }
 
 #[test]
-fn issue_comment_edit_without_body_or_notify_is_invalid_request() {
+fn issue_comment_edit_without_body_or_notify_is_usage_error() {
     let home = TestHome::new("issue_comment_edit_without_body_or_notify");
     let server = MockServer::start();
 
@@ -1674,9 +1674,9 @@ fn issue_comment_edit_without_body_or_notify_is_invalid_request() {
         .output()
         .unwrap();
 
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("コメント本文が指定されていません"));
+    assert!(stderr.contains("--body"));
 }
 
 #[test]

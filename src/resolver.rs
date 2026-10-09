@@ -105,6 +105,19 @@ pub(crate) struct CachedResolution {
     name: String,
 }
 
+/// メンションの宛先のうち、キャッシュから使った種類
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CachedKinds {
+    pub users: bool,
+    pub teams: bool,
+}
+
+impl CachedKinds {
+    pub fn any(self) -> bool {
+        self.users || self.teams
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ProjectCacheEntry {
@@ -316,16 +329,13 @@ impl ResolverCache {
             .unwrap_or_default()
     }
 
-    /// 外側の `Option` はキャッシュの有無(期限切れを含む)、内側は書式設定が取れていたか
-    pub fn project_text_formatting_rule(
-        &self,
-        project_key: &str,
-    ) -> Option<Option<TextFormattingRule>> {
+    /// キャッシュが無い(期限切れを含む)ときは `None`
+    pub fn project_text_formatting_rule(&self, project_key: &str) -> Option<TextFormattingRule> {
         let entry = self.data.projects.get(project_key)?;
         if !is_fresh(entry.project_last_updated) {
             return None;
         }
-        Some(entry.text_formatting_rule)
+        entry.text_formatting_rule
     }
 
     pub fn has_fresh_users(&self, project_key: &str) -> bool {
@@ -396,7 +406,7 @@ impl ResolverCache {
         &mut self,
         project_key: &str,
         project_id: u64,
-        text_formatting_rule: Option<TextFormattingRule>,
+        text_formatting_rule: TextFormattingRule,
     ) {
         let entry = self
             .data
@@ -404,7 +414,7 @@ impl ResolverCache {
             .entry(project_key.to_string())
             .or_default();
         entry.id = project_id;
-        entry.text_formatting_rule = text_formatting_rule;
+        entry.text_formatting_rule = Some(text_formatting_rule);
         entry.project_last_updated = Some(now_secs());
     }
 
@@ -419,7 +429,7 @@ impl ResolverCache {
         issue_types: Vec<CachedIssueType>,
         custom_fields: Vec<CachedCustomField>,
     ) {
-        self.set_project(project_key, project_id, None);
+        self.set_project(project_key, project_id, TextFormattingRule::Markdown);
         self.set_statuses(project_key, statuses);
         self.set_users(project_key, users);
         self.set_issue_types(project_key, issue_types);
@@ -756,7 +766,6 @@ impl Resolver {
         }
     }
 
-    /// プロジェクトの書式設定。取得できなければ Markdown として扱う
     #[tracing::instrument(skip_all, fields(project = %project_key))]
     pub async fn resolve_text_formatting_rule(
         &self,
@@ -768,49 +777,53 @@ impl Resolver {
             .lock()
             .unwrap()
             .project_text_formatting_rule(&key);
-        let rule = match cached {
-            Some(rule) => rule,
-            None => {
-                self.refresh_project(&key).await?;
-                self.cache
-                    .lock()
-                    .unwrap()
-                    .project_text_formatting_rule(&key)
-                    .flatten()
-            }
-        };
-        Ok(rule.unwrap_or(TextFormattingRule::Markdown))
+        match cached {
+            Some(rule) => Ok(rule),
+            None => self.refresh_project(&key).await,
+        }
     }
 
     /// メンション変換の宛先(ユーザーとチーム)。期限切れ・未取得の種類だけ API から取る。
-    /// `refresh` なら両方を取り直す。戻り値の `bool` は両方とも API から取得したか
-    #[tracing::instrument(skip_all, fields(project = %project_key, refresh))]
+    /// 戻り値の `CachedKinds` はキャッシュから使った種類
+    #[tracing::instrument(skip_all, fields(project = %project_key))]
     pub async fn mention_targets(
         &self,
         project_key: &str,
-        refresh: bool,
-    ) -> Result<(Vec<MentionTarget>, bool), BalomaError> {
+    ) -> Result<(Vec<MentionTarget>, CachedKinds), BalomaError> {
         let key = project_key.to_uppercase();
-        let mut all_fetched = true;
+        let mut cached = CachedKinds::default();
 
-        if refresh || !self.cache.lock().unwrap().has_fresh_users(&key) {
+        if self.cache.lock().unwrap().has_fresh_users(&key) {
+            cached.users = true;
+        } else {
             self.refresh_users(&key).await?;
-        } else {
-            all_fetched = false;
         }
-        if refresh || !self.cache.lock().unwrap().has_fresh_teams(&key) {
-            self.refresh_teams(&key).await?;
+        if self.cache.lock().unwrap().has_fresh_teams(&key) {
+            cached.teams = true;
         } else {
-            all_fetched = false;
+            self.refresh_teams(&key).await?;
         }
 
         let targets = self.cache.lock().unwrap().mention_targets(&key);
-        tracing::debug!(
-            targets = targets.len(),
-            all_fetched,
-            "loaded mention targets"
-        );
-        Ok((targets, all_fetched))
+        tracing::debug!(targets = targets.len(), ?cached, "loaded mention targets");
+        Ok((targets, cached))
+    }
+
+    /// `stale` の種類だけ API から取り直して宛先を返す
+    #[tracing::instrument(skip_all, fields(project = %project_key))]
+    pub async fn refresh_mention_targets(
+        &self,
+        project_key: &str,
+        stale: CachedKinds,
+    ) -> Result<Vec<MentionTarget>, BalomaError> {
+        let key = project_key.to_uppercase();
+        if stale.users {
+            self.refresh_users(&key).await?;
+        }
+        if stale.teams {
+            self.refresh_teams(&key).await?;
+        }
+        Ok(self.cache.lock().unwrap().mention_targets(&key))
     }
 
     #[tracing::instrument(skip_all)]
@@ -827,13 +840,13 @@ impl Resolver {
         Ok(user.id)
     }
 
-    async fn refresh_project(&self, project_key: &str) -> Result<(), BalomaError> {
+    async fn refresh_project(&self, project_key: &str) -> Result<TextFormattingRule, BalomaError> {
         let project = self.client.get_project(project_key).await?;
         let (_, path, data) = self.mutate_cache(|cache| {
             cache.set_project(project_key, project.id, project.text_formatting_rule)
         });
         persist_cache(path, data).await;
-        Ok(())
+        Ok(project.text_formatting_rule)
     }
 
     async fn refresh_teams(&self, project_key: &str) -> Result<(), BalomaError> {
@@ -1369,7 +1382,7 @@ mod tests {
     fn text_formatting_rule_and_teams_are_persisted() {
         let path = temp_cache_path("rule-teams");
         let mut cache = ResolverCache::with_path(path.clone(), &test_api_key());
-        cache.set_project("PROJ", 1, Some(TextFormattingRule::Backlog));
+        cache.set_project("PROJ", 1, TextFormattingRule::Backlog);
         cache.set_teams(
             "PROJ",
             vec![CachedTeam {
@@ -1382,7 +1395,7 @@ mod tests {
         let cache = ResolverCache::with_path(path.clone(), &test_api_key());
         assert_eq!(
             cache.project_text_formatting_rule("PROJ"),
-            Some(Some(TextFormattingRule::Backlog))
+            Some(TextFormattingRule::Backlog)
         );
         assert!(cache.has_fresh_teams("PROJ"));
         assert!(!cache.has_fresh_users("PROJ"));
@@ -1498,7 +1511,7 @@ mod tests {
                 .path("/api/v2/projects/PROJ")
                 .query_param("apiKey", "test-key");
             then.status(200)
-                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
         });
         server.mock(|when, then| {
             when.method(GET)
@@ -1655,6 +1668,66 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn refresh_mention_targets_refetches_only_cached_kinds() {
+        use httpmock::prelude::*;
+        use serde_json::json;
+
+        let server = MockServer::start();
+        let users_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/users")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
+        let teams_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/teams")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!([{"id": 7, "name": "開発チーム"}]));
+        });
+
+        let cache_path = temp_cache_path("mention-refresh");
+        let mut cache = ResolverCache::with_path(cache_path.clone(), &test_api_key());
+        cache.set_users(
+            "PROJ",
+            vec![CachedUser {
+                id: 2,
+                user_id: Some("taro".to_string()),
+                name: "山田太郎".to_string(),
+                unique_id: None,
+            }],
+        );
+        cache.save();
+
+        let client = BacklogClient::new(&server.base_url(), &ApiKey::new("test-key")).unwrap();
+        let resolver = Resolver::with_cache_path(client, cache_path.clone(), &test_api_key());
+
+        let (targets, cached) = resolver.mention_targets("PROJ").await.unwrap();
+        assert_eq!(
+            cached,
+            CachedKinds {
+                users: true,
+                teams: false
+            }
+        );
+        assert_eq!(targets.len(), 2);
+        users_mock.assert_calls(0);
+        teams_mock.assert_calls(1);
+
+        let targets = resolver
+            .refresh_mention_targets("PROJ", cached)
+            .await
+            .unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].kind, MentionKind::Team);
+        users_mock.assert_calls(1);
+        teams_mock.assert_calls(1);
+
+        let _ = fs::remove_file(&cache_path);
+    }
+
     fn project_refresh_mocks(server: &httpmock::MockServer) {
         use httpmock::prelude::*;
         use serde_json::json;
@@ -1664,7 +1737,7 @@ mod tests {
                 .path("/api/v2/projects/PROJ")
                 .query_param("apiKey", "test-key");
             then.status(200)
-                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+                .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
         });
         server.mock(|when, then| {
             when.method(GET)

@@ -6,7 +6,9 @@ use crate::error::BalomaError;
 use crate::export::ExportInput;
 use crate::export::{default_export_dir, export_issues};
 use crate::mention::Unresolved;
-use crate::models::{comment_added_item, comment_item, issue_detail, issue_list_item};
+use crate::models::{
+    comment_added_item, comment_edited_item, comment_item, issue_detail, issue_list_item,
+};
 use crate::output::{
     Output, OutputFormat, attach_added_json, attachment_download_json, export_json,
 };
@@ -309,7 +311,13 @@ pub struct CommentAddArgs {
 #[command(
     help_template = CLI_HELP_TEMPLATE,
     disable_help_flag = true,
-    next_help_heading = "オプション"
+    next_help_heading = "オプション",
+    group(
+        clap::ArgGroup::new("edit_content")
+            .required(true)
+            .multiple(true)
+            .args(["body", "body_file", "notify"])
+    )
 )]
 pub struct CommentEditArgs {
     /// 課題キー(例: PROJ-123)
@@ -750,12 +758,6 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
 
 async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), BalomaError> {
     let content = resolve_body_content(args.body, args.body_file).await?;
-    if content.is_none() && args.notify.is_empty() {
-        return Err(BalomaError::invalid_request(
-            "コメント本文が指定されていません",
-            Some("--body、--body-file、--notify のいずれかを指定してください".to_string()),
-        ));
-    }
 
     let service = Service::from_config()?;
     let result = service
@@ -768,11 +770,10 @@ async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), Balo
         })
         .await?;
 
-    let item = comment_added_item(
+    let item = comment_edited_item(
         &result.comment,
         service.space_url(),
         &args.issue_key.to_string(),
-        Vec::new(),
     );
 
     match output.format() {
@@ -1032,6 +1033,21 @@ mod tests {
             "b.md",
         ]);
         assert!(result.is_err(), "--body と --body-file は排他であるべき");
+    }
+
+    #[test]
+    fn comment_edit_requires_body_body_file_or_notify() {
+        let none = parse(&["baloma", "issue", "comment", "edit", "PROJ-1", "456"]);
+        assert!(none.is_err());
+        for extra in [
+            ["--body", "a"],
+            ["--body-file", "b.md"],
+            ["--notify", "@me"],
+        ] {
+            let mut args = vec!["baloma", "issue", "comment", "edit", "PROJ-1", "456"];
+            args.extend(extra);
+            assert!(parse(&args).is_ok(), "{extra:?} だけで受理されるべき");
+        }
     }
 
     #[test]
