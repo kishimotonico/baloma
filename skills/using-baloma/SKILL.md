@@ -26,7 +26,7 @@ Backlog を扱う CLI は他にもあり(`bee` など)、同じ環境に同居�
 baloma issue list --project PROJ --json
 baloma issue list --project PROJ --keyword "ログイン" --assignee @me --json
 baloma issue list --project PROJ --include-done --json   # 完了も含める
-baloma issue list --project PROJ --status 処理中 --json   # 状態を明示(既定フィルタは効かない)
+baloma issue list --project PROJ --status 処理中 --json   # 状態を明示(既定フィルタは外れる)
 baloma issue list --project PROJ --all --json            # ページングして全件(--count と排他)
 
 # 詳細・コメント
@@ -56,7 +56,7 @@ baloma issue export PROJ-123 -o ./work/ --json
 
 一覧が既定で完了扱いの課題を除くのは、「未完了の課題」という一番多い問いをそのまま表現するためです。完了扱いの範囲は設定 `done_statuses` で決まり、プロジェクトによっては「処理済み」も完了扱いになっている場合があります。件数が想定と違うと感じたら `--include-done` と比べてみてください。
 
-コメントが多い課題や添付を読む必要がある課題は、`issue view` を繰り返すより `issue export` が向いています。1ファイル(issue.md)に本文とコメントが時系列で入るので grep と部分読みが効き、添付も同じディレクトリに落ちます。エクスポートは完全性を保証していて、成功したディレクトリは常に完全なスナップショットです。
+コメントが多い課題や添付を読む必要がある課題は、`issue view` を繰り返すより `issue export` が向いています。1ファイル(issue.md)に本文とコメントが時系列で入るので grep と部分読みで済み、添付も同じディレクトリに落ちます。エクスポートは完全性を保証していて、成功したディレクトリは常に完全なスナップショットです。
 
 ラッパーのない操作(プロジェクト一覧、カテゴリ、バージョンなど)は `baloma api` で直接叩けます。`gh api` と同じ発想です。
 

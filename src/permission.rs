@@ -158,8 +158,8 @@ pub fn builtin_default_permissions() -> BTreeSet<Permission> {
         .collect()
 }
 
-/// すべての権限。ローカル設定で `default` が省略されたときの「制限なし」に使う。
-fn all_permissions() -> BTreeSet<Permission> {
+/// すべての権限。表の行や選択肢の列挙に使う。
+pub fn all_permissions() -> BTreeSet<Permission> {
     all_resource_action_pairs().collect()
 }
 
@@ -237,6 +237,100 @@ impl PermissionConfig {
     pub fn project_keys(&self) -> impl Iterator<Item = &ProjectKey> {
         self.projects.keys()
     }
+
+    /// `target` の記述。`default` 対象では `default` の記述。
+    pub fn entry(&self, target: &PermissionTarget) -> Option<&BTreeSet<Permission>> {
+        match target {
+            PermissionTarget::Default => self.default.as_ref(),
+            PermissionTarget::Project(key) => self.projects.get(key),
+        }
+    }
+
+    pub fn set_entry(&mut self, target: &PermissionTarget, permissions: BTreeSet<Permission>) {
+        match target {
+            PermissionTarget::Default => self.default = Some(permissions),
+            PermissionTarget::Project(key) => {
+                self.projects.insert(key.clone(), permissions);
+            }
+        }
+    }
+
+    pub fn remove_project(&mut self, key: &ProjectKey) {
+        self.projects.remove(key);
+    }
+}
+
+/// 権限の確認・編集の対象。`default` かプロジェクトキー。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PermissionTarget {
+    Default,
+    Project(ProjectKey),
+}
+
+impl PermissionTarget {
+    /// `[permissions]` のキー(`default` かプロジェクトキー)。
+    pub fn config_key(&self) -> &str {
+        match self {
+            Self::Default => DEFAULT_KEY,
+            Self::Project(key) => key.as_str(),
+        }
+    }
+
+    /// `config` にこの対象の個別の記述があればその権限。`default` 対象は個別の記述を持たないので常に `None`。
+    fn individual<'a>(&self, config: &'a PermissionConfig) -> Option<&'a BTreeSet<Permission>> {
+        match self {
+            Self::Default => None,
+            Self::Project(key) => config.project_permissions(key),
+        }
+    }
+}
+
+impl fmt::Display for PermissionTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.config_key())
+    }
+}
+
+/// 層の権限が、対象の個別設定・`default`・組み込みの初期値のどれから来たか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerSource {
+    Project,
+    Default,
+    Builtin,
+}
+
+impl LayerSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Default => "default",
+            Self::Builtin => "builtin",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerPermissions {
+    pub permissions: BTreeSet<Permission>,
+    pub source: LayerSource,
+}
+
+impl LayerPermissions {
+    fn new(permissions: BTreeSet<Permission>, source: LayerSource) -> Self {
+        Self {
+            permissions,
+            source,
+        }
+    }
+}
+
+/// 1つの対象についての層ごとの権限と実効権限。
+/// `local` が `None` のときはローカル層が制限しない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionBreakdown {
+    pub global: LayerPermissions,
+    pub local: Option<LayerPermissions>,
+    pub effective: BTreeSet<Permission>,
 }
 
 /// グローバル層とローカル層の `[permissions]` から実効権限を求め、検査する。
@@ -266,68 +360,110 @@ impl PermissionLayers {
         }
     }
 
-    /// 効いているグローバル設定ファイルのパス。
+    /// 読み込んだグローバル設定ファイルのパス。
     pub fn global_config_path(&self) -> Option<&Path> {
         self.global_path.as_deref()
     }
 
-    /// 効いているローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
+    /// 読み込んだローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
     pub fn local_config_path(&self) -> Option<&Path> {
         self.local_path.as_deref()
     }
 
-    /// グローバル層でのプロジェクト `project_key` の権限。個別設定 → `default` →
-    /// 組み込みの初期値の順に解決する。
-    fn global_project_permissions(&self, project_key: &ProjectKey) -> BTreeSet<Permission> {
-        match &self.global {
-            Some(config) => config
-                .project_permissions(project_key)
-                .cloned()
-                .or_else(|| config.default_permissions().cloned())
-                .unwrap_or_else(builtin_default_permissions),
-            None => builtin_default_permissions(),
+    pub fn global_config(&self) -> Option<&PermissionConfig> {
+        self.global.as_ref()
+    }
+
+    pub fn local_config(&self) -> Option<&PermissionConfig> {
+        self.local.as_ref()
+    }
+
+    pub fn with_global_config(mut self, config: PermissionConfig) -> Self {
+        self.global = Some(config);
+        self
+    }
+
+    pub fn with_local_config(mut self, config: PermissionConfig) -> Self {
+        self.local = Some(config);
+        self
+    }
+
+    /// グローバル層での `target` の権限。個別設定 → `default` → 組み込みの初期値の順に解決する。
+    fn global_layer(&self, target: &PermissionTarget) -> LayerPermissions {
+        let config = self.global.as_ref();
+        if let Some(permissions) = config.and_then(|c| target.individual(c)) {
+            return LayerPermissions::new(permissions.clone(), LayerSource::Project);
+        }
+        match config.and_then(PermissionConfig::default_permissions) {
+            Some(permissions) => LayerPermissions::new(permissions.clone(), LayerSource::Default),
+            None => LayerPermissions::new(builtin_default_permissions(), LayerSource::Builtin),
         }
     }
 
-    /// ローカル層でのプロジェクト `project_key` の権限。個別設定 → `default` → 制限なしの順に解決する。
-    fn local_project_permissions(&self, project_key: &ProjectKey) -> BTreeSet<Permission> {
-        match &self.local {
-            Some(config) => config
-                .project_permissions(project_key)
-                .cloned()
-                .or_else(|| config.default_permissions().cloned())
-                .unwrap_or_else(all_permissions),
-            None => all_permissions(),
+    /// ローカル層での `target` の権限。個別設定 → `default` の順に解決し、
+    /// どちらもなければ制限なし(`None`)。
+    fn local_layer(&self, target: &PermissionTarget) -> Option<LayerPermissions> {
+        let config = self.local.as_ref()?;
+        if let Some(permissions) = target.individual(config) {
+            return Some(LayerPermissions::new(
+                permissions.clone(),
+                LayerSource::Project,
+            ));
+        }
+        config
+            .default_permissions()
+            .map(|permissions| LayerPermissions::new(permissions.clone(), LayerSource::Default))
+    }
+
+    /// `target` の層ごとの内訳と実効権限。プロジェクト対象には `api:*` を含めない
+    /// (api の権限は `default` にだけある)。
+    pub fn breakdown(&self, target: &PermissionTarget) -> PermissionBreakdown {
+        let mut global = self.global_layer(target);
+        let mut local = self.local_layer(target);
+        if matches!(target, PermissionTarget::Project(_)) {
+            let layers = std::iter::once(&mut global).chain(local.as_mut());
+            for layer in layers {
+                layer
+                    .permissions
+                    .retain(|permission| permission.resource() != Resource::Api);
+            }
+        }
+        let effective = match &local {
+            Some(local) => global
+                .permissions
+                .intersection(&local.permissions)
+                .copied()
+                .collect(),
+            None => global.permissions.clone(),
+        };
+        PermissionBreakdown {
+            global,
+            local,
+            effective,
         }
     }
 
     /// プロジェクト `project_key` の実効権限(グローバルとローカルの積集合)。
     pub fn effective_project_permissions(&self, project_key: &ProjectKey) -> BTreeSet<Permission> {
-        let global = self.global_project_permissions(project_key);
-        let local = self.local_project_permissions(project_key);
-        global.intersection(&local).copied().collect()
-    }
-
-    fn global_default_permissions(&self) -> BTreeSet<Permission> {
-        self.global
-            .as_ref()
-            .and_then(|config| config.default_permissions().cloned())
-            .unwrap_or_else(builtin_default_permissions)
-    }
-
-    fn local_default_permissions(&self) -> BTreeSet<Permission> {
-        self.local
-            .as_ref()
-            .and_then(|config| config.default_permissions().cloned())
-            .unwrap_or_else(all_permissions)
+        self.breakdown(&PermissionTarget::Project(project_key.clone()))
+            .effective
     }
 
     /// 既定権限の実効権限(グローバルの `default` か組み込みの初期値 と、
     /// ローカルの `default` か制限なし の積集合)。
     pub fn effective_default_permissions(&self) -> BTreeSet<Permission> {
-        let global = self.global_default_permissions();
-        let local = self.local_default_permissions();
-        global.intersection(&local).copied().collect()
+        self.breakdown(&PermissionTarget::Default).effective
+    }
+
+    /// 表示対象の一覧。`default` に続けて、個別設定のあるプロジェクトをキー順に並べる。
+    pub fn targets(&self) -> Vec<PermissionTarget> {
+        std::iter::once(PermissionTarget::Default)
+            .chain(
+                self.configured_project_keys()
+                    .into_iter()
+                    .map(PermissionTarget::Project),
+            )
+            .collect()
     }
 
     /// api の実効権限(既定権限の実効権限のうち `api:*` の部分)。
@@ -505,12 +641,18 @@ mod tests {
         );
     }
 
+    fn without_api(set: BTreeSet<Permission>) -> BTreeSet<Permission> {
+        set.into_iter()
+            .filter(|permission| permission.resource() != Resource::Api)
+            .collect()
+    }
+
     #[test]
     fn effective_permissions_use_builtin_default_when_global_unconfigured() {
         let layers = PermissionLayers::default();
         assert_eq!(
             layers.effective_project_permissions(&pk("MYAPP")),
-            builtin_default_permissions()
+            without_api(builtin_default_permissions())
         );
         assert_eq!(
             layers.effective_api_permissions(),
@@ -555,7 +697,7 @@ mod tests {
         // other projects are unrestricted locally, so global builtin default applies
         assert_eq!(
             layers.effective_project_permissions(&pk("OTHER")),
-            builtin_default_permissions()
+            without_api(builtin_default_permissions())
         );
     }
 
@@ -648,6 +790,127 @@ mod tests {
         assert_eq!(layers.global_config_path(), None);
         assert_eq!(layers.local_config_path(), None);
         assert!(layers.configured_project_keys().is_empty());
+    }
+
+    fn layers(
+        global: Option<&[(&str, &[&str])]>,
+        local: Option<&[(&str, &[&str])]>,
+    ) -> PermissionLayers {
+        let parse = |entries: &[(&str, &[&str])]| PermissionConfig::parse(&map(entries)).unwrap();
+        PermissionLayers::new(None, global.map(parse), None, local.map(parse))
+    }
+
+    fn set(items: &[&str]) -> BTreeSet<Permission> {
+        items.iter().map(|s| perm(s)).collect()
+    }
+
+    #[test]
+    fn breakdown_without_any_config_uses_builtin_and_no_local() {
+        let layers = PermissionLayers::default();
+
+        let default = layers.breakdown(&PermissionTarget::Default);
+        assert_eq!(default.global.permissions, builtin_default_permissions());
+        assert_eq!(default.global.source, LayerSource::Builtin);
+        assert_eq!(default.local, None);
+        assert_eq!(default.effective, builtin_default_permissions());
+
+        let project = layers.breakdown(&PermissionTarget::Project(pk("MYAPP")));
+        assert_eq!(project.global.source, LayerSource::Builtin);
+        assert_eq!(project.local, None);
+    }
+
+    #[test]
+    fn breakdown_reports_project_and_default_sources_per_layer() {
+        let layers = layers(
+            Some(&[
+                ("default", &["issue:read", "issue:write"]),
+                ("INFRA", &["issue:read"]),
+            ]),
+            Some(&[("default", &["issue:read", "comment:read"])]),
+        );
+
+        let infra = layers.breakdown(&PermissionTarget::Project(pk("INFRA")));
+        assert_eq!(infra.global.permissions, set(&["issue:read"]));
+        assert_eq!(infra.global.source, LayerSource::Project);
+        let local = infra.local.unwrap();
+        assert_eq!(local.permissions, set(&["issue:read", "comment:read"]));
+        assert_eq!(local.source, LayerSource::Default);
+        assert_eq!(infra.effective, set(&["issue:read"]));
+
+        let myapp = layers.breakdown(&PermissionTarget::Project(pk("MYAPP")));
+        assert_eq!(myapp.global.source, LayerSource::Default);
+        assert_eq!(myapp.effective, set(&["issue:read"]));
+    }
+
+    #[test]
+    fn breakdown_local_individual_setting_without_default_leaves_others_unrestricted() {
+        let layers = layers(None, Some(&[("MYAPP", &["issue:read"])]));
+
+        let myapp = layers.breakdown(&PermissionTarget::Project(pk("MYAPP")));
+        let local = myapp.local.unwrap();
+        assert_eq!(local.source, LayerSource::Project);
+        assert_eq!(myapp.effective, set(&["issue:read"]));
+
+        let other = layers.breakdown(&PermissionTarget::Project(pk("OTHER")));
+        assert_eq!(other.local, None);
+        assert_eq!(other.effective, without_api(builtin_default_permissions()));
+
+        assert_eq!(layers.breakdown(&PermissionTarget::Default).local, None);
+    }
+
+    #[test]
+    fn breakdown_includes_api_only_for_default_target() {
+        let layers = layers(
+            Some(&[("default", &["issue:read", "api:read", "api:write"])]),
+            Some(&[("default", &["issue:read", "api:read"])]),
+        );
+
+        let default = layers.breakdown(&PermissionTarget::Default);
+        assert_eq!(
+            default.global.permissions,
+            set(&["issue:read", "api:read", "api:write"])
+        );
+        assert_eq!(
+            default.local.unwrap().permissions,
+            set(&["issue:read", "api:read"])
+        );
+        assert_eq!(default.effective, set(&["issue:read", "api:read"]));
+
+        let project = layers.breakdown(&PermissionTarget::Project(pk("MYAPP")));
+        for layer_set in [
+            &project.global.permissions,
+            &project.local.unwrap().permissions,
+            &project.effective,
+        ] {
+            assert_eq!(layer_set, &set(&["issue:read"]));
+        }
+    }
+
+    #[test]
+    fn breakdown_effective_matches_api_check() {
+        let layers = layers(Some(&[("default", &["api:read", "api:write"])]), None);
+        assert_eq!(
+            layers.effective_api_permissions(),
+            set(&["api:read", "api:write"])
+        );
+    }
+
+    #[test]
+    fn targets_list_default_then_union_of_project_keys_in_order() {
+        let layers = layers(
+            Some(&[("MYAPP", &["issue:read"])]),
+            Some(&[("INFRA", &["issue:read"]), ("MYAPP", &[])]),
+        );
+        assert_eq!(
+            layers.targets(),
+            vec![
+                PermissionTarget::Default,
+                PermissionTarget::Project(pk("INFRA")),
+                PermissionTarget::Project(pk("MYAPP")),
+            ]
+        );
+        assert_eq!(layers.targets()[1].to_string(), "INFRA");
+        assert_eq!(PermissionTarget::Default.to_string(), "default");
     }
 
     #[test]

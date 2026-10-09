@@ -39,7 +39,7 @@ baloma auth login
 default = ["issue:read", "issue:write", "comment:read", "comment:write", "attachment:read", "attachment:write", "api:read", "api:write"]
 ```
 
-詳細は [config.md](docs/config.md) の「権限制御」を参照してください。
+確認は `baloma permission show`、編集は `baloma permission edit` で行います。詳細は [config.md](docs/config.md) の「権限制御」を参照してください。
 
 ## AI エージェントから使う
 
