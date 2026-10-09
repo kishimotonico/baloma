@@ -665,6 +665,7 @@ mod tests {
             created_user: user,
             created: "2026-07-30T14:02:31Z".to_string(),
             updated: "2026-07-30T14:02:31Z".to_string(),
+            notifications: vec![],
         };
 
         let mut paths = HashMap::new();
@@ -705,6 +706,7 @@ mod tests {
             },
             created: "2026-07-29T10:15:06Z".to_string(),
             updated: "2026-07-29T10:15:06Z".to_string(),
+            notifications: vec![],
         };
         assert!(!should_include_comment(&comment, false));
         assert!(should_include_comment(&comment, true));

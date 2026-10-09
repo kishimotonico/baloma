@@ -216,6 +216,18 @@ pub struct Comment {
     pub created_user: User,
     pub created: String,
     pub updated: String,
+    #[serde(default)]
+    pub notifications: Vec<CommentNotification>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CommentNotification {
+    pub user: NotifiedUser,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NotifiedUser {
+    pub id: u64,
 }
 
 /// 一覧用 JSON 出力(本文 description は含めない)
@@ -614,6 +626,7 @@ mod tests {
             created_user: sample_user(2, "sato", "佐藤花子"),
             created: "2026-07-29T10:15:06Z".to_string(),
             updated: "2026-07-30T14:02:31Z".to_string(),
+            notifications: vec![],
         };
 
         let item = comment_item(&comment);
@@ -633,6 +646,7 @@ mod tests {
             created_user: sample_user(2, "sato", "佐藤花子"),
             created: "2026-07-29T10:15:06Z".to_string(),
             updated: "2026-07-29T10:15:06Z".to_string(),
+            notifications: vec![],
         };
         let attachments = vec![AttachedFileItem {
             id: 501,

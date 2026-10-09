@@ -732,6 +732,7 @@ mod tests {
                 created_user: user.clone(),
                 created: "2026-07-29T10:15:06Z".to_string(),
                 updated: "2026-07-29T10:15:06Z".to_string(),
+                notifications: vec![],
             },
             // 本文のない操作履歴コメントもヘッダ行だけ残して省略しない
             Comment {
@@ -741,6 +742,7 @@ mod tests {
                 created_user: user,
                 created: "2026-07-30T14:02:31Z".to_string(),
                 updated: "2026-07-30T14:02:31Z".to_string(),
+                notifications: vec![],
             },
         ];
 

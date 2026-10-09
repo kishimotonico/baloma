@@ -253,6 +253,15 @@ impl BacklogClient {
         self.post_form(&path, params).await
     }
 
+    pub async fn get_comment(
+        &self,
+        issue_key: &IssueKey,
+        comment_id: u64,
+    ) -> Result<Comment, BalomaError> {
+        let path = format!("issues/{issue_key}/comments/{comment_id}");
+        self.get(&path).await
+    }
+
     pub async fn update_comment(
         &self,
         issue_key: &IssueKey,
