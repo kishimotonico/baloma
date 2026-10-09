@@ -298,6 +298,7 @@ pub struct CommentAddedItem {
     pub created: String,
     pub updated: String,
     pub permalink: String,
+    pub attachments: Vec<AttachedFileItem>,
 }
 
 /// 課題への添付追加の JSON 出力
@@ -308,7 +309,12 @@ pub struct AttachedFileItem {
     pub name: String,
 }
 
-pub fn comment_added_item(comment: &Comment, space_url: &str, issue_key: &str) -> CommentAddedItem {
+pub fn comment_added_item(
+    comment: &Comment,
+    space_url: &str,
+    issue_key: &str,
+    attachments: Vec<AttachedFileItem>,
+) -> CommentAddedItem {
     CommentAddedItem {
         id: comment.id,
         content: comment.content.clone(),
@@ -316,6 +322,7 @@ pub fn comment_added_item(comment: &Comment, space_url: &str, issue_key: &str) -
         created: comment.created.clone(),
         updated: comment.updated.clone(),
         permalink: comment_url(space_url, issue_key, comment.id),
+        attachments,
     }
 }
 
@@ -599,6 +606,38 @@ mod tests {
         assert_eq!(item.created_user.name, "佐藤花子");
         assert_eq!(item.created, "2026-07-29T10:15:06Z");
         assert_eq!(item.updated, "2026-07-30T14:02:31Z");
+    }
+
+    #[test]
+    fn comment_added_item_serializes_attachments() {
+        let comment = Comment {
+            id: 67890,
+            content: Some("添付します".to_string()),
+            change_log: None,
+            created_user: sample_user(2, "sato", "佐藤花子"),
+            created: "2026-07-29T10:15:06Z".to_string(),
+            updated: "2026-07-29T10:15:06Z".to_string(),
+        };
+        let attachments = vec![AttachedFileItem {
+            id: 501,
+            name: "設計書.png".to_string(),
+        }];
+
+        let item = comment_added_item(
+            &comment,
+            "https://example.backlog.com",
+            "PROJ-123",
+            attachments,
+        );
+        let value = serde_json::to_value(&item).unwrap();
+        assert_eq!(
+            value["attachments"],
+            serde_json::json!([{"id": 501, "name": "設計書.png"}])
+        );
+
+        let empty = comment_added_item(&comment, "https://example.backlog.com", "PROJ-123", vec![]);
+        let value = serde_json::to_value(&empty).unwrap();
+        assert_eq!(value["attachments"], serde_json::json!([]));
     }
 
     #[test]

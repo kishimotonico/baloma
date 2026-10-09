@@ -661,7 +661,12 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
         .await?;
 
     let space_url = service.space_url();
-    let item = comment_added_item(&result.comment, space_url, &result.issue_key);
+    let item = comment_added_item(
+        &result.comment,
+        space_url,
+        &result.issue_key,
+        attach_added_json(&result.attachments),
+    );
 
     match output.format() {
         OutputFormat::Text => output.write_comment_added_text(&item.permalink)?,

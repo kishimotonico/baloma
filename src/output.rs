@@ -922,4 +922,18 @@ mod tests {
         // · は dim
         assert!(lines[1].contains("\u{1b}[2m·\u{1b}[0m"));
     }
+
+    #[test]
+    fn attach_added_json_keeps_id_and_japanese_name() {
+        let files = vec![AttachedFile {
+            id: 501,
+            name: "設計書.png".to_string(),
+        }];
+
+        let value = serde_json::to_value(attach_added_json(&files)).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!([{"id": 501, "name": "設計書.png"}])
+        );
+    }
 }

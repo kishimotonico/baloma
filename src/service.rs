@@ -173,6 +173,7 @@ pub struct CommentAddInput {
 pub struct CommentAddResult {
     pub comment: Comment,
     pub issue_key: String,
+    pub attachments: Vec<AttachedFile>,
 }
 
 #[derive(Debug, Clone)]
@@ -804,11 +805,11 @@ impl Service {
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
 
-        let registered = count_attachment_change_logs(&comment);
-        if registered != uploaded.len() {
+        let attachments = attachment_change_logs(&comment);
+        if attachments.len() != uploaded.len() {
             return Err(BalomaError::attachment_not_registered(
                 uploaded.len(),
-                registered,
+                attachments.len(),
             ));
         }
 
@@ -820,6 +821,7 @@ impl Service {
         Ok(CommentAddResult {
             comment,
             issue_key: issue_key.to_string(),
+            attachments,
         })
     }
 
@@ -1197,12 +1199,18 @@ fn match_uploaded_attachments(
     Ok(matched)
 }
 
-fn count_attachment_change_logs(comment: &Comment) -> usize {
+fn attachment_change_logs(comment: &Comment) -> Vec<AttachedFile> {
     comment
         .change_log
-        .as_ref()
-        .map(|logs| logs.iter().filter(|e| e.field == "attachment").count())
-        .unwrap_or(0)
+        .iter()
+        .flatten()
+        .filter(|e| e.field == "attachment")
+        .filter_map(|e| e.attachment_info.as_ref())
+        .map(|info| AttachedFile {
+            id: info.id,
+            name: info.name.clone(),
+        })
+        .collect()
 }
 
 fn custom_field_allows_multiple(type_id: u64) -> bool {
@@ -2748,6 +2756,58 @@ mod tests {
             .unwrap_err();
 
         assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+    }
+
+    #[tokio::test]
+    async fn add_comment_returns_registered_attachments_from_change_log() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("設計書.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "設計書.png", "size": 3}));
+        });
+
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("apiKey", "test-key")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(json!({
+                "id": 67890,
+                "content": "添付します",
+                "changeLog": [
+                    {
+                        "field": "attachment",
+                        "newValue": "設計書.png",
+                        "originalValue": null,
+                        "attachmentInfo": { "id": 501, "name": "設計書.png" }
+                    }
+                ],
+                "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+                "created": "2026-07-29T10:15:06Z",
+                "updated": "2026-07-29T10:15:06Z",
+            }));
+        });
+
+        let result = service
+            .add_comment(CommentAddInput {
+                issue_key: ik("PROJ-123"),
+                content: "添付します".to_string(),
+                attachment_paths: vec![file_path],
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.attachments.len(), 1);
+        assert_eq!(result.attachments[0].id, 501);
+        assert_eq!(result.attachments[0].name, "設計書.png");
     }
 
     #[tokio::test]
