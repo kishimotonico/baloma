@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use serde_json::Value;
 
 /// テストごとに独立した設定・キャッシュ用のホームディレクトリ。

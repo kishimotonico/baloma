@@ -7,7 +7,7 @@ use crate::models::{Comment, Issue};
 
 /// エクスポートする課題1件分の取得結果
 #[derive(Debug, Clone)]
-pub struct IssueSnapshot {
+pub(crate) struct IssueSnapshot {
     pub issue: Issue,
     pub comments: Vec<Comment>,
     pub attachments: Vec<DownloadedAttachment>,
@@ -16,7 +16,7 @@ pub struct IssueSnapshot {
 impl Service {
     /// エクスポートする課題のプロジェクトすべてについて、権限をまとめて検査する。
     /// 1つでも足りなければ、何も取得しないうちに失敗させるために使う。
-    pub fn check_export_permissions(
+    pub(crate) fn check_export_permissions(
         &self,
         issue_keys: &[IssueKey],
         with_attachments: bool,
@@ -38,7 +38,7 @@ impl Service {
     /// 課題とコメント全件を取得する。`attachments_dir` を渡すと、添付を
     /// `<添付ID>_<名前>` でそこに保存する(添付がなければディレクトリを作らない)。
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
-    pub async fn fetch_for_export(
+    pub(crate) async fn fetch_for_export(
         &self,
         issue_key: &IssueKey,
         attachments_dir: Option<&Path>,

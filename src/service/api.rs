@@ -3,21 +3,24 @@ use crate::client::{API_PATH_HINT, Param};
 use crate::error::BalomaError;
 
 #[derive(Debug, Clone)]
-pub struct ApiRequestInput {
+pub(crate) struct ApiRequestInput {
     pub method: reqwest::Method,
     pub path: String,
     pub params: Vec<Param>,
 }
 
 #[derive(Debug, Clone)]
-pub struct ApiResponse {
+pub(crate) struct ApiResponse {
     pub is_json: bool,
     pub body: Vec<u8>,
 }
 
 impl Service {
     #[tracing::instrument(skip_all)]
-    pub async fn api_request(&self, input: ApiRequestInput) -> Result<ApiResponse, BalomaError> {
+    pub(crate) async fn api_request(
+        &self,
+        input: ApiRequestInput,
+    ) -> Result<ApiResponse, BalomaError> {
         let required = if input.method == reqwest::Method::GET {
             API_READ
         } else {

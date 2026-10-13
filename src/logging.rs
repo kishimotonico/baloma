@@ -75,12 +75,16 @@ pub fn invocation_span(command: &str) -> tracing::Span {
     tracing::info_span!(INVOCATION_SPAN, id = %uuid::Uuid::new_v4(), command = command)
 }
 
+fn elapsed_millis(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
 pub(crate) fn log_http_response(method: &str, path: &str, status: u16, elapsed: Duration) {
     tracing::info!(
         method = method,
         path = path,
         status = status,
-        elapsed_ms = elapsed.as_millis() as u64,
+        elapsed_ms = elapsed_millis(elapsed),
         "{}",
         HTTP_REQUEST_MESSAGE
     );
@@ -90,7 +94,7 @@ pub(crate) fn log_http_failure(method: &str, path: &str, elapsed: Duration, erro
     tracing::warn!(
         method = method,
         path = path,
-        elapsed_ms = elapsed.as_millis() as u64,
+        elapsed_ms = elapsed_millis(elapsed),
         error = %error,
         "{}",
         HTTP_REQUEST_FAILED_MESSAGE

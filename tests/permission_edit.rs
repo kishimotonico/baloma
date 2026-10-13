@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use serde_json::Value;
 
 const GLOBAL_CONFIG: &str = "[permissions]\ndefault = [\"issue:read\"]\n";

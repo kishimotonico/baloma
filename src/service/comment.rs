@@ -45,19 +45,19 @@ fn after_body_updated(err: BalomaError) -> BalomaError {
 }
 
 #[derive(Debug, Clone)]
-pub struct CommentListInput {
+pub(crate) struct CommentListInput {
     pub issue_key: IssueKey,
     pub limit: Limit,
 }
 
 #[derive(Debug, Clone)]
-pub struct CommentListResult {
+pub(crate) struct CommentListResult {
     pub comments: Vec<Comment>,
     pub has_more: bool,
 }
 
 #[derive(Debug, Clone)]
-pub struct CommentAddInput {
+pub(crate) struct CommentAddInput {
     pub issue_key: IssueKey,
     pub content: String,
     pub attachment_paths: Vec<PathBuf>,
@@ -66,7 +66,7 @@ pub struct CommentAddInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct CommentEditInput {
+pub(crate) struct CommentEditInput {
     pub issue_key: IssueKey,
     pub comment_id: u64,
     pub content: Option<String>,
@@ -75,13 +75,13 @@ pub struct CommentEditInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct CommentEditResult {
+pub(crate) struct CommentEditResult {
     pub comment: Comment,
     pub unresolved_mentions: Vec<Unresolved>,
 }
 
 #[derive(Debug, Clone)]
-pub struct CommentAddResult {
+pub(crate) struct CommentAddResult {
     pub comment: Comment,
     pub issue_key: IssueKey,
     pub unresolved_mentions: Vec<Unresolved>,
@@ -89,7 +89,7 @@ pub struct CommentAddResult {
 
 impl Service {
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
-    pub async fn list_comments(
+    pub(crate) async fn list_comments(
         &self,
         input: CommentListInput,
     ) -> Result<CommentListResult, BalomaError> {
@@ -176,7 +176,7 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
-    pub async fn add_comment(
+    pub(crate) async fn add_comment(
         &self,
         input: CommentAddInput,
     ) -> Result<CommentAddResult, BalomaError> {
@@ -244,7 +244,7 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key, comment_id = input.comment_id))]
-    pub async fn edit_comment(
+    pub(crate) async fn edit_comment(
         &self,
         input: CommentEditInput,
     ) -> Result<CommentEditResult, BalomaError> {
@@ -475,7 +475,7 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=21).map(|i| comment_json(67880 + i as u64)).collect();
+        let batch: Vec<_> = (1..=21_u64).map(|i| comment_json(67880 + i)).collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -505,7 +505,7 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=5).map(|i| comment_json(i as u64)).collect();
+        let batch: Vec<_> = (1..=5_u64).map(comment_json).collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -534,7 +534,7 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=100).map(|i| comment_json(67880 + i as u64)).collect();
+        let batch: Vec<_> = (1..=100_u64).map(|i| comment_json(67880 + i)).collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -573,7 +573,7 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=100).map(|i| comment_json(67880 + i as u64)).collect();
+        let batch: Vec<_> = (1..=100_u64).map(|i| comment_json(67880 + i)).collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)

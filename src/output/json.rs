@@ -17,7 +17,7 @@ use crate::stats::StatsResult;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UserJson {
+pub(crate) struct UserJson {
     id: u64,
     user_id: Option<String>,
     unique_id: Option<String>,
@@ -38,7 +38,7 @@ impl From<&User> for UserJson {
 /// 一覧の1課題(本文などは含めない)
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct IssueSummaryJson {
+pub(crate) struct IssueSummaryJson {
     id: u64,
     key: String,
     summary: String,
@@ -54,7 +54,7 @@ pub struct IssueSummaryJson {
 }
 
 impl IssueSummaryJson {
-    pub fn new(issue: &Issue, space_url: &str) -> Self {
+    pub(crate) fn new(issue: &Issue, space_url: &str) -> Self {
         Self {
             id: issue.id,
             key: issue.issue_key.clone(),
@@ -74,7 +74,7 @@ impl IssueSummaryJson {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct IssueJson {
+pub(crate) struct IssueJson {
     #[serde(flatten)]
     summary: IssueSummaryJson,
     description: String,
@@ -92,7 +92,7 @@ pub struct IssueJson {
 }
 
 impl IssueJson {
-    pub fn new(issue: &Issue, space_url: &str) -> Self {
+    pub(crate) fn new(issue: &Issue, space_url: &str) -> Self {
         Self {
             summary: IssueSummaryJson::new(issue, space_url),
             description: issue.description.clone(),
@@ -117,7 +117,7 @@ impl IssueJson {
 
 /// カスタム属性。値は `--field` で指定するときと同じく名前で表す
 #[derive(Serialize)]
-pub struct CustomFieldJson {
+pub(crate) struct CustomFieldJson {
     name: String,
     value: serde_json::Value,
 }
@@ -143,7 +143,7 @@ fn item_names(value: &serde_json::Value) -> serde_json::Value {
 }
 
 #[derive(Serialize)]
-pub struct AttachmentJson {
+pub(crate) struct AttachmentJson {
     id: u64,
     name: String,
     size: u64,
@@ -163,7 +163,7 @@ impl From<&Attachment> for AttachmentJson {
 
 /// 登録した添付(`attach add` とコメントの添付)
 #[derive(Serialize)]
-pub struct AttachedFileJson {
+pub(crate) struct AttachedFileJson {
     id: u64,
     name: String,
 }
@@ -187,7 +187,7 @@ impl From<&AttachmentInfo> for AttachedFileJson {
 }
 
 #[derive(Serialize)]
-pub struct DownloadedFileJson {
+pub(crate) struct DownloadedFileJson {
     id: u64,
     name: String,
     path: String,
@@ -208,7 +208,7 @@ impl From<&DownloadedAttachment> for DownloadedFileJson {
 /// コメント(一覧・追加・編集で共通)
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CommentJson {
+pub(crate) struct CommentJson {
     id: u64,
     content: Option<String>,
     created_user: UserJson,
@@ -219,7 +219,7 @@ pub struct CommentJson {
 }
 
 impl CommentJson {
-    pub fn new(comment: &Comment, space_url: &str, issue_key: &str) -> Self {
+    pub(crate) fn new(comment: &Comment, space_url: &str, issue_key: &str) -> Self {
         Self {
             id: comment.id,
             content: comment.content.clone(),
@@ -233,7 +233,7 @@ impl CommentJson {
 }
 
 #[derive(Serialize)]
-pub struct ExportJson {
+pub(crate) struct ExportJson {
     key: String,
     dir: String,
     files: Vec<String>,
@@ -251,13 +251,13 @@ impl From<&ExportedIssue> for ExportJson {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LoginJson {
+pub(crate) struct LoginJson {
     space_url: String,
     user: UserJson,
 }
 
 impl LoginJson {
-    pub fn new(space_url: &str, user: &User) -> Self {
+    pub(crate) fn new(space_url: &str, user: &User) -> Self {
         Self {
             space_url: space_url.to_string(),
             user: user.into(),
@@ -266,13 +266,13 @@ impl LoginJson {
 }
 
 #[derive(Serialize)]
-pub struct LogoutJson {
+pub(crate) struct LogoutJson {
     removed: bool,
     message: String,
 }
 
 impl LogoutJson {
-    pub fn new(removed: bool, message: &str) -> Self {
+    pub(crate) fn new(removed: bool, message: &str) -> Self {
         Self {
             removed,
             message: message.to_string(),
@@ -282,7 +282,7 @@ impl LogoutJson {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AuthStatusJson {
+pub(crate) struct AuthStatusJson {
     space_url: Option<String>,
     api_key_source: Option<&'static str>,
     user: UserJson,
@@ -290,7 +290,7 @@ pub struct AuthStatusJson {
 }
 
 impl AuthStatusJson {
-    pub fn new(loaded: &LoadedConfig, user: &User) -> Self {
+    pub(crate) fn new(loaded: &LoadedConfig, user: &User) -> Self {
         Self {
             space_url: loaded.space_url.as_ref().map(|url| url.value.clone()),
             api_key_source: loaded.api_key.as_ref().map(|key| match key.source {
@@ -308,14 +308,14 @@ impl AuthStatusJson {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PermissionShowJson {
+pub(crate) struct PermissionShowJson {
     global_config_path: Option<String>,
     local_config_path: Option<String>,
     targets: Vec<PermissionTargetJson>,
 }
 
 impl PermissionShowJson {
-    pub fn new(layers: &PermissionLayers) -> Self {
+    pub(crate) fn new(layers: &PermissionLayers) -> Self {
         let path = |path: Option<&std::path::Path>| path.map(|p| p.display().to_string());
         Self {
             global_config_path: path(layers.global_config_path()),
@@ -365,7 +365,7 @@ impl From<&LayerPermissions> for PermissionLayerJson {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StatsJson<'a> {
+pub(crate) struct StatsJson<'a> {
     total_requests: u64,
     by_command: &'a BTreeMap<String, u64>,
     by_status: &'a BTreeMap<String, u64>,
@@ -406,7 +406,6 @@ mod tests {
     fn sample_issue() -> Issue {
         Issue {
             id: 42,
-            project_id: 1,
             issue_key: "PROJ-123".to_string(),
             summary: "ログイン画面のエラー".to_string(),
             description: "本番環境で 500 エラー".to_string(),
@@ -416,7 +415,6 @@ mod tests {
             },
             status: Status {
                 id: 1,
-                project_id: 1,
                 name: "未対応".to_string(),
             },
             priority: Priority {
@@ -540,9 +538,7 @@ mod tests {
             ("期日", json!(null)),
         ]
         .into_iter()
-        .enumerate()
-        .map(|(i, (name, value))| CustomField {
-            id: i as u64,
+        .map(|(name, value)| CustomField {
             name: name.to_string(),
             value,
         })

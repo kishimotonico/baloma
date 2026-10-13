@@ -26,7 +26,7 @@ pub(crate) struct Styler {
 }
 
 impl Styler {
-    pub fn new(color: bool) -> Self {
+    pub(crate) fn new(color: bool) -> Self {
         Self { color }
     }
 
@@ -38,11 +38,11 @@ impl Styler {
         }
     }
 
-    pub fn dim(self, text: &str) -> String {
+    pub(crate) fn dim(self, text: &str) -> String {
         self.paint(Style::new().dimmed(), text)
     }
 
-    pub fn bold(self, text: &str) -> String {
+    pub(crate) fn bold(self, text: &str) -> String {
         self.paint(Style::new().bold(), text)
     }
 
@@ -482,7 +482,7 @@ pub(crate) enum Edit {
 }
 
 impl Edit {
-    pub fn target(&self) -> PermissionTarget {
+    pub(crate) fn target(&self) -> PermissionTarget {
         match self {
             Self::Set(target, _) => target.clone(),
             Self::Remove(key) => PermissionTarget::Project(key.clone()),

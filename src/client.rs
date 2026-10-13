@@ -1,7 +1,7 @@
 mod api_error;
 mod issue_write;
 
-pub use issue_write::{CustomFieldValues, IssueWrite};
+pub(crate) use issue_write::{CustomFieldValues, IssueWrite};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,48 +25,48 @@ const REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_RATE_LIMIT_WAIT_SECS: u64 = 90;
 
 /// API のパス指定に関するヒント文言。
-pub const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定してください。例: /users";
+pub(crate) const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定してください。例: /users";
 
 static REQUEST_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_REQUESTS);
 
 /// 同時実行セマフォの permit を本文消費完了まで保持する HTTP レスポンス。
 #[derive(Debug)]
-pub struct HeldResponse {
+pub(crate) struct HeldResponse {
     _permit: SemaphorePermit<'static>,
     inner: reqwest::Response,
 }
 
 impl HeldResponse {
-    pub fn status(&self) -> StatusCode {
+    pub(crate) fn status(&self) -> StatusCode {
         self.inner.status()
     }
 
-    pub fn headers(&self) -> &reqwest::header::HeaderMap {
+    pub(crate) fn headers(&self) -> &reqwest::header::HeaderMap {
         self.inner.headers()
     }
 
-    pub async fn json<T: DeserializeOwned>(self) -> Result<T, reqwest::Error> {
+    pub(crate) async fn json<T: DeserializeOwned>(self) -> Result<T, reqwest::Error> {
         self.inner.json().await
     }
 
-    pub async fn bytes(self) -> Result<bytes::Bytes, reqwest::Error> {
+    pub(crate) async fn bytes(self) -> Result<bytes::Bytes, reqwest::Error> {
         self.inner.bytes().await
     }
 
-    pub async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, reqwest::Error> {
+    pub(crate) async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, reqwest::Error> {
         self.inner.chunk().await
     }
 }
 
 /// クエリ文字列とフォームボディの両方で使う HTTP パラメータ。
 #[derive(Debug, Clone)]
-pub struct Param {
+pub(crate) struct Param {
     pub key: String,
     pub value: String,
 }
 
 impl Param {
-    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+    pub(crate) fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             key: key.into(),
             value: value.into(),
@@ -75,10 +75,10 @@ impl Param {
 }
 
 /// レート制限で待機する直前に、待機秒数を受け取って呼ばれる。
-pub type RateLimitNotice = Arc<dyn Fn(u64) + Send + Sync>;
+pub(crate) type RateLimitNotice = Arc<dyn Fn(u64) + Send + Sync>;
 
 #[derive(Clone)]
-pub struct BacklogClient {
+pub(crate) struct BacklogClient {
     http: Client,
     base_url: Url,
     api_key: ApiKey,
@@ -94,7 +94,7 @@ impl std::fmt::Debug for BacklogClient {
 }
 
 impl BacklogClient {
-    pub fn new(space_url: &str, api_key: &ApiKey) -> Result<Self, BalomaError> {
+    pub(crate) fn new(space_url: &str, api_key: &ApiKey) -> Result<Self, BalomaError> {
         let base = format!("{}/api/v2/", space_url.trim_end_matches('/'));
         let base_url = Url::parse(&base)
             .map_err(|e| BalomaError::config_invalid(format!("スペース URL が不正です: {e}")))?;
@@ -116,25 +116,28 @@ impl BacklogClient {
         })
     }
 
-    pub fn with_rate_limit_notice(mut self, notice: RateLimitNotice) -> Self {
+    pub(crate) fn with_rate_limit_notice(mut self, notice: RateLimitNotice) -> Self {
         self.rate_limit_notice = Some(notice);
         self
     }
 
-    pub async fn get_myself(&self) -> Result<User, BalomaError> {
+    pub(crate) async fn get_myself(&self) -> Result<User, BalomaError> {
         self.get("users/myself").await
     }
 
-    pub async fn get_projects(&self) -> Result<Vec<Project>, BalomaError> {
+    pub(crate) async fn get_projects(&self) -> Result<Vec<Project>, BalomaError> {
         self.get("projects").await
     }
 
-    pub async fn get_project(&self, project_key_or_id: &str) -> Result<Project, BalomaError> {
+    pub(crate) async fn get_project(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Project, BalomaError> {
         let path = format!("projects/{project_key_or_id}");
         self.get(&path).await
     }
 
-    pub async fn get_project_statuses(
+    pub(crate) async fn get_project_statuses(
         &self,
         project_key_or_id: &str,
     ) -> Result<Vec<Status>, BalomaError> {
@@ -142,7 +145,7 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn get_project_users(
+    pub(crate) async fn get_project_users(
         &self,
         project_key_or_id: &str,
     ) -> Result<Vec<User>, BalomaError> {
@@ -150,7 +153,7 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn get_project_teams(
+    pub(crate) async fn get_project_teams(
         &self,
         project_key_or_id: &str,
     ) -> Result<Vec<Team>, BalomaError> {
@@ -158,7 +161,7 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn get_project_issue_types(
+    pub(crate) async fn get_project_issue_types(
         &self,
         project_key_or_id: &str,
     ) -> Result<Vec<IssueType>, BalomaError> {
@@ -166,7 +169,7 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn get_project_categories(
+    pub(crate) async fn get_project_categories(
         &self,
         project_key_or_id: &str,
     ) -> Result<Vec<Category>, BalomaError> {
@@ -174,7 +177,7 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn get_project_versions(
+    pub(crate) async fn get_project_versions(
         &self,
         project_key_or_id: &str,
     ) -> Result<Vec<Version>, BalomaError> {
@@ -182,7 +185,7 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn get_project_custom_fields(
+    pub(crate) async fn get_project_custom_fields(
         &self,
         project_key_or_id: &str,
     ) -> Result<Vec<CustomFieldDefinition>, BalomaError> {
@@ -190,24 +193,24 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn get_priorities(&self) -> Result<Vec<Priority>, BalomaError> {
+    pub(crate) async fn get_priorities(&self) -> Result<Vec<Priority>, BalomaError> {
         self.get("priorities").await
     }
 
-    pub async fn get_resolutions(&self) -> Result<Vec<Resolution>, BalomaError> {
+    pub(crate) async fn get_resolutions(&self) -> Result<Vec<Resolution>, BalomaError> {
         self.get("resolutions").await
     }
 
-    pub async fn get_issues(&self, params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
+    pub(crate) async fn get_issues(&self, params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
         self.get_with_query("issues", params).await
     }
 
-    pub async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
+    pub(crate) async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
         let path = format!("issues/{issue_key}");
         self.get(&path).await
     }
 
-    pub async fn get_issue_comments(
+    pub(crate) async fn get_issue_comments(
         &self,
         issue_key: &IssueKey,
         params: &[Param],
@@ -216,7 +219,7 @@ impl BacklogClient {
         self.get_with_query(&path, params).await
     }
 
-    pub async fn get_issue_attachments(
+    pub(crate) async fn get_issue_attachments(
         &self,
         issue_key: &IssueKey,
     ) -> Result<Vec<Attachment>, BalomaError> {
@@ -224,7 +227,7 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn download_issue_attachment(
+    pub(crate) async fn download_issue_attachment(
         &self,
         issue_key: &IssueKey,
         attachment_id: u64,
@@ -237,7 +240,7 @@ impl BacklogClient {
     /// 汎用 api コマンド用。任意のパスとメソッドでリクエストする。
     /// GET はパラメータをクエリ文字列に、それ以外はフォームボディ
     /// (application/x-www-form-urlencoded)に載せる。
-    pub async fn request_raw(
+    pub(crate) async fn request_raw(
         &self,
         method: Method,
         path: &str,
@@ -253,11 +256,11 @@ impl BacklogClient {
         self.dispatch(method, &url, &body).await
     }
 
-    pub async fn create_issue(&self, issue: &IssueWrite) -> Result<Issue, BalomaError> {
+    pub(crate) async fn create_issue(&self, issue: &IssueWrite) -> Result<Issue, BalomaError> {
         self.post_form("issues", &issue.to_params()).await
     }
 
-    pub async fn update_issue(
+    pub(crate) async fn update_issue(
         &self,
         issue_key: &IssueKey,
         issue: &IssueWrite,
@@ -266,7 +269,7 @@ impl BacklogClient {
         self.patch_form(&path, &issue.to_params()).await
     }
 
-    pub async fn add_comment(
+    pub(crate) async fn add_comment(
         &self,
         issue_key: &IssueKey,
         params: &[Param],
@@ -275,7 +278,7 @@ impl BacklogClient {
         self.post_form(&path, params).await
     }
 
-    pub async fn get_comment(
+    pub(crate) async fn get_comment(
         &self,
         issue_key: &IssueKey,
         comment_id: u64,
@@ -284,7 +287,7 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub async fn update_comment(
+    pub(crate) async fn update_comment(
         &self,
         issue_key: &IssueKey,
         comment_id: u64,
@@ -294,7 +297,7 @@ impl BacklogClient {
         self.patch_form(&path, params).await
     }
 
-    pub async fn add_comment_notification(
+    pub(crate) async fn add_comment_notification(
         &self,
         issue_key: &IssueKey,
         comment_id: u64,
@@ -304,7 +307,7 @@ impl BacklogClient {
         self.post_form(&path, params).await
     }
 
-    pub async fn upload_attachment(
+    pub(crate) async fn upload_attachment(
         &self,
         file_name: &str,
         bytes: Vec<u8>,
@@ -555,13 +558,13 @@ fn api_path_outside_error(path: &str) -> BalomaError {
 /// `content_disposition` の `filename_full()` は `filename` と `filename*` が併存すると
 /// RFC 6266 とは逆に `filename` を優先するが、Backlog は `filename*` のみを返すことを
 /// 実機で確認済みなので、この差は問題にならない。
-pub fn filename_from_content_disposition(header: &str) -> Option<String> {
+pub(crate) fn filename_from_content_disposition(header: &str) -> Option<String> {
     let parsed = content_disposition::parse_content_disposition(header);
     parsed.filename_full()
 }
 
 /// ダウンロード先のファイル名を安全な最終成分だけにする。
-pub fn sanitize_download_filename(raw_name: &str, attachment_id: u64) -> String {
+pub(crate) fn sanitize_download_filename(raw_name: &str, attachment_id: u64) -> String {
     use std::path::Path;
 
     let file_name = Path::new(raw_name)

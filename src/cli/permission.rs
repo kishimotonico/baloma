@@ -9,13 +9,13 @@ use crate::permission::PermissionTarget;
 use crate::project_key::ProjectKey;
 
 #[derive(Args)]
-pub struct PermissionArgs {
+pub(crate) struct PermissionArgs {
     #[command(subcommand)]
     pub command: PermissionCommand,
 }
 
 #[derive(Subcommand)]
-pub enum PermissionCommand {
+pub(crate) enum PermissionCommand {
     /// 読み込んだ設定ファイルと、対象ごとの権限を表示する
     Show,
     /// 権限を対話で編集する(端末でのみ実行できる)
@@ -23,7 +23,7 @@ pub enum PermissionCommand {
 }
 
 #[derive(Args)]
-pub struct EditArgs {
+pub(crate) struct EditArgs {
     /// 編集する対象(default かプロジェクトキー。省略すると選ぶ)
     #[arg(value_name = "TARGET", value_parser = parse_target)]
     pub target: Option<PermissionTarget>,
@@ -47,7 +47,7 @@ fn parse_target(value: &str) -> Result<PermissionTarget, String> {
         .map_err(|e| format!("{e}(default かプロジェクトキーを指定してください)"))
 }
 
-pub async fn run(
+pub(super) async fn run(
     args: PermissionArgs,
     env: &Environment,
     output: &Output,
