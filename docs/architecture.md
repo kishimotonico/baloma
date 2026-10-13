@@ -188,6 +188,7 @@ baloma/
 - コメントの編集で本文にメンションを足すと、そのユーザーがコメントのお知らせ先(`notifications`)に加わる
 - コメントへのお知らせ追加(`POST .../comments/:id/notifications`)は、お知らせ先に入っているユーザーや自分を含めると HTTP 400(`Illegal notifiedUserId.`)になる。コメント追加の `notifiedUserId[]` はどちらも黙って無視する。そのため `comment edit --notify` では両方を除いてから送る
 - 自分以外のコメントの編集とお知らせ追加は HTTP 403(`It's not my own comment.`)になる。存在しないコメント ID も 404 ではなく HTTP 403(`Unauthorized resource access.`)
+- 課題の更新で `notifiedUserId[]` だけを渡すと HTTP 400(`No comment content.`)になる。そのため `update` で `--notify` だけを指定した場合は、送る前に変更なしのエラーにする
 
 エラーと上限
 
