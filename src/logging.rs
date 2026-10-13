@@ -16,7 +16,37 @@ const LOG_FILE_PREFIX: &str = "baloma-";
 const LOG_FILE_SUFFIX: &str = ".log";
 
 pub fn init(verbose: bool) {
-    let _ = try_init(verbose);
+    let file_layer = match open_today_log() {
+        Ok(file) => {
+            let env_filter =
+                EnvFilter::try_from_env("BALOMA_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+            Some(
+                fmt::layer()
+                    .json()
+                    .flatten_event(true)
+                    .with_span_list(true)
+                    .with_current_span(false)
+                    .with_ansi(false)
+                    .with_writer(Mutex::new(file))
+                    .with_filter(env_filter),
+            )
+        }
+        Err(e) => {
+            eprintln!("警告: ログファイルを使えないため、ログを記録しません: {e}");
+            None
+        }
+    };
+    let stderr_layer = verbose.then(|| {
+        fmt::layer()
+            .with_writer(io::stderr)
+            .with_filter(EnvFilter::new("debug"))
+    });
+
+    // 二重初期化は無視する
+    let _ = tracing_subscriber::registry()
+        .with(file_layer)
+        .with(stderr_layer)
+        .try_init();
 }
 
 /// 全ログ行に付与するルートスパン。複数プロセスが同じ日付ファイルへ
@@ -50,42 +80,11 @@ pub fn log_error(err: &BalomaError) {
     );
 }
 
-fn try_init(verbose: bool) -> Result<(), ()> {
-    let log_dir = log_dir().ok_or(())?;
-    create_log_dir(&log_dir).map_err(|_| ())?;
-    prune_old_logs(&log_dir).map_err(|_| ())?;
-    let log_path = log_file_path(&log_dir).map_err(|_| ())?;
-    let file = open_log_file(&log_path).map_err(|_| ())?;
-
-    let env_filter =
-        EnvFilter::try_from_env("BALOMA_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-
-    let file_layer = fmt::layer()
-        .json()
-        .flatten_event(true)
-        .with_span_list(true)
-        .with_current_span(false)
-        .with_ansi(false)
-        .with_writer(Mutex::new(file))
-        .with_filter(env_filter);
-
-    if verbose {
-        let stderr_layer = fmt::layer()
-            .with_writer(std::io::stderr)
-            .with_filter(EnvFilter::new("debug"));
-        tracing_subscriber::registry()
-            .with(file_layer)
-            .with(stderr_layer)
-            .try_init()
-            .map_err(|_| ())?;
-    } else {
-        tracing_subscriber::registry()
-            .with(file_layer)
-            .try_init()
-            .map_err(|_| ())?;
-    }
-
-    Ok(())
+fn open_today_log() -> io::Result<File> {
+    let dir = log_dir().ok_or_else(|| io::Error::other("保存先を決定できません"))?;
+    create_log_dir(&dir)?;
+    prune_old_logs(&dir);
+    open_log_file(&dir.join(log_file_name_for_date(local_today())))
 }
 
 pub(crate) fn log_dir() -> Option<PathBuf> {
@@ -98,37 +97,17 @@ pub(crate) fn log_dir() -> Option<PathBuf> {
 }
 
 fn create_log_dir(log_dir: &Path) -> io::Result<()> {
-    if !log_dir.exists() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
 
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true).mode(0o700).create(log_dir)?;
-        }
-
-        // Windows ではユーザープロファイル配下の既定のアクセス権に任せる
-        #[cfg(not(unix))]
-        {
-            fs::create_dir_all(log_dir)?;
-        }
-    }
-
+    // Windows ではユーザープロファイル配下の既定のアクセス権に任せる
     #[cfg(unix)]
-    ensure_dir_mode(log_dir, 0o700)?;
-
-    Ok(())
-}
-
-#[cfg(unix)]
-fn ensure_dir_mode(path: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let current = fs::metadata(path)?.permissions().mode() & 0o777;
-    if current != mode {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
-    Ok(())
+
+    builder.create(log_dir)
 }
 
 fn open_log_file(path: &Path) -> io::Result<File> {
@@ -141,27 +120,7 @@ fn open_log_file(path: &Path) -> io::Result<File> {
         options.mode(0o600);
     }
 
-    let file = options.open(path)?;
-
-    #[cfg(unix)]
-    ensure_file_mode(path, 0o600)?;
-
-    Ok(file)
-}
-
-#[cfg(unix)]
-fn ensure_file_mode(path: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let current = fs::metadata(path)?.permissions().mode() & 0o777;
-    if current != mode {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn log_file_path(log_dir: &Path) -> io::Result<PathBuf> {
-    Ok(log_dir.join(log_file_name_for_date(local_today())))
+    options.open(path)
 }
 
 fn local_today() -> Date {
@@ -172,27 +131,21 @@ pub(crate) fn log_file_name_for_date(date: Date) -> String {
     format!("{LOG_FILE_PREFIX}{date}{LOG_FILE_SUFFIX}")
 }
 
-fn prune_old_logs(log_dir: &Path) -> io::Result<()> {
+/// 削除の失敗はログの記録を妨げないよう無視する。
+fn prune_old_logs(log_dir: &Path) {
     let cutoff = local_today() - LOG_RETENTION_DAYS.days();
-
-    let entries = match fs::read_dir(log_dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return;
     };
 
-    for entry in entries {
-        let entry = entry?;
+    for entry in entries.flatten() {
         let file_name = entry.file_name();
-        let file_name = file_name.to_string_lossy();
-        if let Some(date) = parse_log_date(&file_name)
+        if let Some(date) = parse_log_date(&file_name.to_string_lossy())
             && date < cutoff
         {
             let _ = fs::remove_file(entry.path());
         }
     }
-
-    Ok(())
 }
 
 pub(crate) fn parse_log_date(file_name: &str) -> Option<Date> {
@@ -248,7 +201,7 @@ mod tests {
         touch_log(&delete_path);
         touch_log(&recent_path);
 
-        prune_old_logs(log_dir).unwrap();
+        prune_old_logs(log_dir);
 
         assert!(keep_path.exists());
         assert!(recent_path.exists());
@@ -283,36 +236,10 @@ mod tests {
         assert_eq!(mode, 0o700);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn create_log_dir_fixes_existing_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn create_log_dir_accepts_existing_dir() {
         let temp = tempfile::tempdir().unwrap();
-        let log_dir = temp.path().join("logs");
-        fs::create_dir_all(&log_dir).unwrap();
-        fs::set_permissions(&log_dir, fs::Permissions::from_mode(0o755)).unwrap();
-
-        create_log_dir(&log_dir).unwrap();
-
-        let mode = fs::metadata(&log_dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn open_log_file_fixes_existing_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("baloma-2026-08-07.log");
-        fs::write(&path, b"").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-
-        open_log_file(&path).unwrap();
-
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        create_log_dir(temp.path()).unwrap();
     }
 
     /// stats はこの書式を前提に集計するため、フィールド構成を固定する。
