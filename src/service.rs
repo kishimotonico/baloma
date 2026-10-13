@@ -10,7 +10,7 @@ use crate::client::{
     BacklogClient, Param, filename_from_content_disposition, sanitize_download_filename,
 };
 use crate::config::{self, LoadedConfig, ResolvedConfig};
-use crate::error::{BalomaError, ErrorKind, ResolverKind};
+use crate::error::{AttachmentOperation, BalomaError, ErrorKind, ResolverKind};
 pub use crate::issue_key::{ClearableIssueKey, IssueKey};
 use crate::mention::{self, Unresolved};
 use crate::models::{Attachment, Comment, CustomFieldDefinition, Issue, UploadedAttachment, User};
@@ -806,7 +806,13 @@ impl Service {
         // 課題キー向けのメッセージ(with_issue_context)には差し替えない
         let created = self.client.create_issue(&params).await?;
         if !uploaded.is_empty() {
-            registered_attachments(&uploaded, &HashSet::new(), created.attachments.clone())?;
+            registered_attachments(
+                &uploaded,
+                &HashSet::new(),
+                created.attachments.clone(),
+                AttachmentOperation::IssueCreated,
+                &created.issue_key,
+            )?;
         }
         tracing::debug!(issue = %created.issue_key, "issue created");
         Ok(IssueWriteResult {
@@ -938,7 +944,13 @@ impl Service {
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
         if !uploaded.is_empty() {
-            registered_attachments(&uploaded, &attachments_before, issue.attachments.clone())?;
+            registered_attachments(
+                &uploaded,
+                &attachments_before,
+                issue.attachments.clone(),
+                AttachmentOperation::IssueUpdated,
+                &issue_key,
+            )?;
         }
         Ok(IssueUpdateResult {
             issue,
@@ -984,11 +996,27 @@ impl Service {
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
 
+        // changeLog にはサイズがないので、ファイル名で1対1に消し込む
         let attachments = attachment_change_logs(&comment);
-        if attachments.len() != uploaded.len() {
+        let mut remaining = attachments.iter().map(|a| &a.name).collect::<Vec<_>>();
+        let missing: Vec<String> = uploaded
+            .iter()
+            .filter(
+                |file| match remaining.iter().position(|name| **name == file.name) {
+                    Some(index) => {
+                        remaining.remove(index);
+                        false
+                    }
+                    None => true,
+                },
+            )
+            .map(|file| file.name.clone())
+            .collect();
+        if !missing.is_empty() {
             return Err(BalomaError::attachment_not_registered(
-                uploaded.len(),
-                attachments.len(),
+                AttachmentOperation::CommentAdded,
+                &issue_key,
+                &missing,
             ));
         }
 
@@ -1234,7 +1262,13 @@ impl Service {
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
 
-        let files = registered_attachments(&uploaded, &before_ids, updated.attachments)?;
+        let files = registered_attachments(
+            &uploaded,
+            &before_ids,
+            updated.attachments,
+            AttachmentOperation::AttachAdded,
+            &issue_key,
+        )?;
 
         tracing::debug!(files = files.len(), "attachments added");
         Ok(AttachAddResult { files })
@@ -1557,12 +1591,21 @@ fn registered_attachments(
     uploaded: &[UploadedAttachment],
     before_ids: &HashSet<u64>,
     current: Vec<Attachment>,
+    done: AttachmentOperation,
+    issue_key: impl std::fmt::Display,
 ) -> Result<Vec<AttachedFile>, BalomaError> {
     let appeared = current
         .into_iter()
         .filter(|a| !before_ids.contains(&a.id))
         .collect();
-    match_uploaded_attachments(uploaded, appeared)
+    let (matched, missing) = match_uploaded_attachments(uploaded, appeared);
+    if missing.is_empty() {
+        Ok(matched)
+    } else {
+        Err(BalomaError::attachment_not_registered(
+            done, issue_key, &missing,
+        ))
+    }
 }
 
 /// 送ったファイルを、課題に増えた添付と名前・サイズで1対1に対応付ける。
@@ -1571,11 +1614,13 @@ fn registered_attachments(
 /// 別の利用者が添付したものを自分の登録結果と取り違える。全部登録できたのに
 /// 件数超過で失敗したり、逆に登録漏れが同時追加分で埋まって見逃されたりする。
 /// アップロード API は元のファイル名とサイズをそのまま返すので、これで絞れる。
+/// 対応付けできなかったファイルの名前も返す。
 fn match_uploaded_attachments(
     uploaded: &[UploadedAttachment],
     mut appeared: Vec<Attachment>,
-) -> Result<Vec<AttachedFile>, BalomaError> {
+) -> (Vec<AttachedFile>, Vec<String>) {
     let mut matched = Vec::with_capacity(uploaded.len());
+    let mut missing = Vec::new();
 
     for file in uploaded {
         // 同名同サイズを複数送ることもあるので、対応付けた分は候補から取り除く
@@ -1588,17 +1633,12 @@ fn match_uploaded_attachments(
                 id: attachment.id,
                 name: attachment.name,
             });
+        } else {
+            missing.push(file.name.clone());
         }
     }
 
-    if matched.len() != uploaded.len() {
-        return Err(BalomaError::attachment_not_registered(
-            uploaded.len(),
-            matched.len(),
-        ));
-    }
-
-    Ok(matched)
+    (matched, missing)
 }
 
 fn attachment_change_logs(comment: &Comment) -> Vec<AttachedFile> {
@@ -3202,7 +3242,19 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(
+            err.message
+                .contains("課題 PROJ-123 へのコメントは投稿しましたが")
+        );
+        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
+        assert_attach_add_hint(&err, "PROJ-123");
+        assert!(
+            err.hint
+                .as_deref()
+                .unwrap()
+                .contains("コメントには後から添付できない")
+        );
     }
 
     #[tokio::test]
@@ -3989,7 +4041,61 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+        assert!(
+            err.message
+                .contains("1 件が課題 PROJ-123 に登録されませんでした: shot.png")
+        );
+        assert_attach_add_hint(&err, "PROJ-123");
+    }
+
+    #[tokio::test]
+    async fn add_attachments_reports_only_unregistered_files_on_partial_failure() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.png");
+        let b = dir.path().join("b.png");
+        std::fs::write(&a, b"png").unwrap();
+        std::fs::write(&b, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-123/attachments");
+            then.status(200).json_body(json!([]));
+        });
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .body_includes("a.png");
+            then.status(200)
+                .json_body(json!({"id": 998, "name": "a.png", "size": 3}));
+        });
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .body_includes("b.png");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "b.png", "size": 3}));
+        });
+        let mut issue = issue_json("PROJ-123", 123);
+        issue["attachments"] = json!([{"id": 501, "name": "a.png", "size": 3}]);
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-123");
+            then.status(200).json_body(issue);
+        });
+
+        let err = service
+            .add_attachments(AttachAddInput {
+                issue_key: ik("PROJ-123"),
+                file_paths: vec![a, b],
+            })
+            .await
+            .unwrap_err();
+
+        assert!(
+            err.message
+                .contains("1 件が課題 PROJ-123 に登録されませんでした: b.png")
+        );
+        assert!(!err.message.contains("a.png"));
     }
 
     #[tokio::test]
@@ -4088,7 +4194,11 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+        assert!(
+            err.message
+                .contains("1 件が課題 PROJ-123 に登録されませんでした: shot.png")
+        );
+        assert_attach_add_hint(&err, "PROJ-123");
     }
 
     #[tokio::test]
@@ -4645,7 +4755,10 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(err.message.contains("課題 PROJ-99 は作成しましたが"));
+        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
+        assert_attach_add_hint(&err, "PROJ-99");
     }
 
     #[tokio::test]
@@ -4752,6 +4865,15 @@ mod tests {
         input.attachment_paths = vec![shot_file(&dir)];
         let err = service.update_issue(input).await.unwrap_err();
 
-        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(err.message.contains("課題 PROJ-99 は更新しましたが"));
+        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
+        assert_attach_add_hint(&err, "PROJ-99");
+    }
+
+    fn assert_attach_add_hint(err: &BalomaError, issue_key: &str) {
+        let hint = err.hint.as_deref().unwrap();
+        assert!(hint.contains("再実行せず"));
+        assert!(hint.contains(&format!("baloma issue attach add {issue_key} <ファイル>")));
     }
 }

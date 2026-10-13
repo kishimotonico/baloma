@@ -118,6 +118,15 @@ pub struct BalomaError {
 
 const MAX_HINT_CANDIDATES: usize = 20;
 
+/// 添付の登録確認に失敗した時点で、成功済みの操作
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentOperation {
+    IssueCreated,
+    IssueUpdated,
+    CommentAdded,
+    AttachAdded,
+}
+
 impl BalomaError {
     pub fn new(kind: ErrorKind, message: impl Into<String>, hint: Option<String>) -> Self {
         Self {
@@ -431,14 +440,41 @@ impl BalomaError {
         )
     }
 
-    pub fn attachment_not_registered(expected: usize, actual: usize) -> Self {
-        Self::invalid_request(
-            format!("添付ファイルの登録に失敗しました(送信: {expected} 件、登録: {actual} 件)"),
-            Some(
-                "アップロードから時間が経ちすぎた可能性があります。ファイルを添付し直してください"
-                    .to_string(),
-            ),
-        )
+    /// 添付の登録が確認できなかったとき、成功済みの操作と未登録のファイルを伝える
+    pub fn attachment_not_registered(
+        done: AttachmentOperation,
+        issue_key: impl std::fmt::Display,
+        missing: &[String],
+    ) -> Self {
+        let count = missing.len();
+        let names = missing.join(", ");
+        let message = match done {
+            AttachmentOperation::IssueCreated => {
+                format!(
+                    "課題 {issue_key} は作成しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
+                )
+            }
+            AttachmentOperation::IssueUpdated => {
+                format!(
+                    "課題 {issue_key} は更新しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
+                )
+            }
+            AttachmentOperation::CommentAdded => {
+                format!(
+                    "課題 {issue_key} へのコメントは投稿しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
+                )
+            }
+            AttachmentOperation::AttachAdded => {
+                format!("添付ファイル {count} 件が課題 {issue_key} に登録されませんでした: {names}")
+            }
+        };
+        let mut hint = format!(
+            "元のコマンドは再実行せず、未登録のファイルだけを `baloma issue attach add {issue_key} <ファイル>` で添付し直してください"
+        );
+        if done == AttachmentOperation::CommentAdded {
+            hint.push_str("(コメントには後から添付できないため、課題への添付になります)");
+        }
+        Self::invalid_request(message, Some(hint))
     }
 
     pub fn from_api_response(status: u16, body: &str) -> Self {
