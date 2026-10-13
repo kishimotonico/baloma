@@ -19,7 +19,7 @@ use crate::secrets::ApiKey;
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 /// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
 /// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
-const CACHE_FORMAT_VERSION: u32 = 5;
+const CACHE_FORMAT_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +71,21 @@ pub(crate) struct CachedStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CachedIssueType {
+    id: u64,
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CachedCategory {
+    id: u64,
+    name: String,
+}
+
+/// マイルストーンと発生バージョンは同じバージョン一覧から引く
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CachedVersion {
     id: u64,
     name: String,
 }
@@ -133,6 +148,10 @@ struct ProjectCacheEntry {
     teams_last_updated: Option<u64>,
     issue_types: Vec<CachedIssueType>,
     issue_types_last_updated: Option<u64>,
+    categories: Vec<CachedCategory>,
+    categories_last_updated: Option<u64>,
+    versions: Vec<CachedVersion>,
+    versions_last_updated: Option<u64>,
     custom_fields: Vec<CachedCustomField>,
     custom_fields_last_updated: Option<u64>,
 }
@@ -220,6 +239,26 @@ impl ResolverCache {
             .map(|t| t.id)
     }
 
+    pub fn get_category_id(&self, project_key: &str, name: &str) -> Option<u64> {
+        let entry = self.data.projects.get(project_key)?;
+        if !is_fresh(entry.categories_last_updated) {
+            return None;
+        }
+        entry
+            .categories
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| c.id)
+    }
+
+    pub fn get_version_id(&self, project_key: &str, name: &str) -> Option<u64> {
+        let entry = self.data.projects.get(project_key)?;
+        if !is_fresh(entry.versions_last_updated) {
+            return None;
+        }
+        entry.versions.iter().find(|v| v.name == name).map(|v| v.id)
+    }
+
     pub fn get_custom_field(&self, project_key: &str, name: &str) -> Option<CachedCustomField> {
         let entry = self.data.projects.get(project_key)?;
         if !is_fresh(entry.custom_fields_last_updated) {
@@ -274,6 +313,24 @@ impl ResolverCache {
             .get(project_key)
             .filter(|entry| is_fresh(entry.issue_types_last_updated))
             .map(|entry| entry.issue_types.iter().map(|t| t.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn category_names(&self, project_key: &str) -> Vec<String> {
+        self.data
+            .projects
+            .get(project_key)
+            .filter(|entry| is_fresh(entry.categories_last_updated))
+            .map(|entry| entry.categories.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn version_names(&self, project_key: &str) -> Vec<String> {
+        self.data
+            .projects
+            .get(project_key)
+            .filter(|entry| is_fresh(entry.versions_last_updated))
+            .map(|entry| entry.versions.iter().map(|v| v.name.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -477,6 +534,26 @@ impl ResolverCache {
         entry.issue_types_last_updated = Some(now_secs());
     }
 
+    pub fn set_categories(&mut self, project_key: &str, categories: Vec<CachedCategory>) {
+        let entry = self
+            .data
+            .projects
+            .entry(project_key.to_string())
+            .or_default();
+        entry.categories = categories;
+        entry.categories_last_updated = Some(now_secs());
+    }
+
+    pub fn set_versions(&mut self, project_key: &str, versions: Vec<CachedVersion>) {
+        let entry = self
+            .data
+            .projects
+            .entry(project_key.to_string())
+            .or_default();
+        entry.versions = versions;
+        entry.versions_last_updated = Some(now_secs());
+    }
+
     pub fn set_custom_fields(&mut self, project_key: &str, custom_fields: Vec<CachedCustomField>) {
         let entry = self
             .data
@@ -650,6 +727,62 @@ impl Resolver {
             name,
             &candidates,
         ))
+    }
+
+    #[tracing::instrument(skip_all, fields(category = %name))]
+    pub async fn resolve_category_id(
+        &self,
+        project_key: &str,
+        name: &str,
+    ) -> Result<u64, BalomaError> {
+        let key = project_key.to_uppercase();
+
+        if let Some(id) = self.cache.lock().unwrap().get_category_id(&key, name) {
+            tracing::debug!(id, source = "cache", "resolved category");
+            return Ok(id);
+        }
+
+        self.refresh_categories(&key).await?;
+
+        let cache = self.cache.lock().unwrap();
+        if let Some(id) = cache.get_category_id(&key, name) {
+            tracing::debug!(id, source = "api", "resolved category");
+            return Ok(id);
+        }
+
+        let candidates = cache.category_names(&key);
+        Err(BalomaError::resolver_not_found(
+            ResolverKind::Category,
+            name,
+            &candidates,
+        ))
+    }
+
+    /// `kind` はエラーメッセージで報告する用途(`Milestone` または `Version`)
+    #[tracing::instrument(skip_all, fields(version = %name))]
+    pub async fn resolve_version_id(
+        &self,
+        project_key: &str,
+        name: &str,
+        kind: ResolverKind,
+    ) -> Result<u64, BalomaError> {
+        let key = project_key.to_uppercase();
+
+        if let Some(id) = self.cache.lock().unwrap().get_version_id(&key, name) {
+            tracing::debug!(id, source = "cache", "resolved version");
+            return Ok(id);
+        }
+
+        self.refresh_versions(&key).await?;
+
+        let cache = self.cache.lock().unwrap();
+        if let Some(id) = cache.get_version_id(&key, name) {
+            tracing::debug!(id, source = "api", "resolved version");
+            return Ok(id);
+        }
+
+        let candidates = cache.version_names(&key);
+        Err(BalomaError::resolver_not_found(kind, name, &candidates))
     }
 
     #[tracing::instrument(skip_all, fields(priority = %name))]
@@ -895,6 +1028,34 @@ impl Resolver {
             })
             .collect();
         let (_, path, data) = self.mutate_cache(|cache| cache.set_issue_types(project_key, cached));
+        persist_cache(path, data).await;
+        Ok(())
+    }
+
+    async fn refresh_categories(&self, project_key: &str) -> Result<(), BalomaError> {
+        let categories = self.client.get_project_categories(project_key).await?;
+        let cached: Vec<CachedCategory> = categories
+            .iter()
+            .map(|c| CachedCategory {
+                id: c.id,
+                name: c.name.clone(),
+            })
+            .collect();
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_categories(project_key, cached));
+        persist_cache(path, data).await;
+        Ok(())
+    }
+
+    async fn refresh_versions(&self, project_key: &str) -> Result<(), BalomaError> {
+        let versions = self.client.get_project_versions(project_key).await?;
+        let cached: Vec<CachedVersion> = versions
+            .iter()
+            .map(|v| CachedVersion {
+                id: v.id,
+                name: v.name.clone(),
+            })
+            .collect();
+        let (_, path, data) = self.mutate_cache(|cache| cache.set_versions(project_key, cached));
         persist_cache(path, data).await;
         Ok(())
     }

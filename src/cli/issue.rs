@@ -14,8 +14,9 @@ use crate::output::{
 };
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, ClearableIssueKey,
-    CommentAddInput, CommentEditInput, CommentListInput, CustomFieldAssignment, IssueCreateInput,
-    IssueKey, IssueListInput, IssueUpdateInput, ProjectKey, Service, default_count,
+    CommentAddInput, CommentEditInput, CommentListInput, CustomFieldAssignment, IssueAttrs,
+    IssueCreateInput, IssueKey, IssueListInput, IssueUpdateInput, ProjectKey, Service,
+    default_count,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -159,6 +160,12 @@ pub struct CreateArgs {
     #[arg(long = "field")]
     pub fields: Vec<String>,
 
+    #[command(flatten)]
+    pub attrs: AttrArgs,
+    /// 添付ファイル(繰り返し指定可)
+    #[arg(long)]
+    pub attach: Vec<std::path::PathBuf>,
+
     /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
@@ -227,13 +234,73 @@ pub struct UpdateArgs {
     #[arg(long = "field")]
     pub fields: Vec<String>,
 
+    #[command(flatten)]
+    pub attrs: AttrArgs,
+    /// 添付ファイル(繰り返し指定可)
+    #[arg(long)]
+    pub attach: Vec<std::path::PathBuf>,
+
+    /// 更新と同時に投稿するコメント
+    #[arg(long, conflicts_with = "comment_file")]
+    pub comment: Option<String>,
+
+    /// 更新と同時に投稿するコメントのファイル
+    #[arg(long, conflicts_with = "comment")]
+    pub comment_file: Option<std::path::PathBuf>,
+
     /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
 
-    /// 本文の @名前 をメンションに変換しない
+    /// 本文とコメントの @名前 をメンションに変換しない
     #[arg(long)]
     pub no_mention: bool,
+}
+
+/// create と update で共通の属性オプション
+#[derive(Args, Default)]
+pub struct AttrArgs {
+    /// カテゴリー名(繰り返し指定可)。空文字でクリア
+    #[arg(long = "category")]
+    pub categories: Vec<String>,
+
+    /// マイルストーン名(繰り返し指定可)。空文字でクリア
+    #[arg(long = "milestone")]
+    pub milestones: Vec<String>,
+
+    /// 発生バージョン名(繰り返し指定可)。空文字でクリア
+    #[arg(long = "version")]
+    pub versions: Vec<String>,
+
+    /// 予定時間(小数可)。空文字でクリア
+    #[arg(long = "estimated-hours")]
+    pub estimated_hours: Option<String>,
+
+    /// 実績時間(小数可)。空文字でクリア
+    #[arg(long = "actual-hours")]
+    pub actual_hours: Option<String>,
+}
+
+impl AttrArgs {
+    fn is_empty(&self) -> bool {
+        self.categories.is_empty()
+            && self.milestones.is_empty()
+            && self.versions.is_empty()
+            && self.estimated_hours.is_none()
+            && self.actual_hours.is_none()
+    }
+}
+
+impl From<AttrArgs> for IssueAttrs {
+    fn from(args: AttrArgs) -> Self {
+        Self {
+            categories: args.categories,
+            milestones: args.milestones,
+            versions: args.versions,
+            estimated_hours: args.estimated_hours,
+            actual_hours: args.actual_hours,
+        }
+    }
 }
 
 impl UpdateArgs {
@@ -250,6 +317,10 @@ impl UpdateArgs {
             || self.start_date.is_some()
             || self.due_date.is_some()
             || !self.fields.is_empty()
+            || !self.attrs.is_empty()
+            || !self.attach.is_empty()
+            || self.comment.is_some()
+            || self.comment_file.is_some()
     }
 }
 
@@ -270,6 +341,9 @@ pub enum CommentCommand {
     /// コメント一覧
     List(CommentListArgs),
     /// コメント追加
+    #[command(
+        long_about = "コメント追加\n\n担当者や期限日などの変更も同時に行うときは issue update --comment を使ってください。"
+    )]
     Add(CommentAddArgs),
     /// コメント編集
     Edit(CommentEditArgs),
@@ -624,6 +698,8 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
             start_date: args.start_date,
             due_date: args.due_date,
             fields,
+            attrs: args.attrs.into(),
+            attachment_paths: args.attach,
             notify: args.notify,
             no_mention: args.no_mention,
         })
@@ -650,6 +726,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
 
     let service = Service::from_config()?;
     let description = resolve_body_content(args.body, args.body_file).await?;
+    let comment = resolve_body_content(args.comment, args.comment_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
 
     let result = service
@@ -666,6 +743,9 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             start_date: args.start_date,
             due_date: args.due_date,
             fields,
+            attrs: args.attrs.into(),
+            attachment_paths: args.attach,
+            comment,
             notify: args.notify,
             no_mention: args.no_mention,
         })
@@ -681,6 +761,11 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
         }
     }
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
+    report_unresolved_mentions(
+        output,
+        &result.comment_unresolved_mentions,
+        "issue comment edit",
+    );
 
     Ok(())
 }
@@ -1091,10 +1176,51 @@ mod tests {
             start_date: None,
             due_date: None,
             fields: vec![],
+            attrs: super::AttrArgs::default(),
+            attach: vec![],
+            comment: None,
+            comment_file: None,
             notify: vec!["佐藤 太郎".to_string()],
             no_mention: false,
         };
         assert!(!args.has_changes());
+    }
+
+    #[test]
+    fn update_attr_options_count_as_changes() {
+        for opts in [
+            ["--category", ""],
+            ["--milestone", "v1"],
+            ["--version", "v1"],
+            ["--estimated-hours", "1.5"],
+            ["--actual-hours", ""],
+        ] {
+            let mut argv = vec!["baloma", "issue", "update", "PROJ-1"];
+            argv.extend(opts);
+            let cli = parse(&argv).unwrap();
+            let crate::cli::Command::Issue(issue) = cli.command else {
+                panic!("issue であるべき");
+            };
+            let super::IssueCommand::Update(update) = issue.command else {
+                panic!("update であるべき");
+            };
+            assert!(update.has_changes(), "{opts:?}");
+        }
+    }
+
+    #[test]
+    fn update_comment_conflicts_with_comment_file() {
+        let result = parse(&[
+            "baloma",
+            "issue",
+            "update",
+            "PROJ-1",
+            "--comment",
+            "a",
+            "--comment-file",
+            "b.md",
+        ]);
+        assert!(result.is_err());
     }
 
     #[test]

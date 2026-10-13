@@ -7,8 +7,8 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use crate::error::BalomaError;
 use crate::issue_key::IssueKey;
 use crate::models::{
-    Attachment, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project, Resolution,
-    Status, Team, UploadedAttachment, User,
+    Attachment, Category, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project,
+    Resolution, Status, Team, UploadedAttachment, User, Version,
 };
 use crate::secrets::{ApiKey, mask_secrets};
 
@@ -142,6 +142,22 @@ impl BacklogClient {
         project_key_or_id: &str,
     ) -> Result<Vec<IssueType>, BalomaError> {
         let path = format!("projects/{project_key_or_id}/issueTypes");
+        self.get(&path).await
+    }
+
+    pub async fn get_project_categories(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Vec<Category>, BalomaError> {
+        let path = format!("projects/{project_key_or_id}/categories");
+        self.get(&path).await
+    }
+
+    pub async fn get_project_versions(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Vec<Version>, BalomaError> {
+        let path = format!("projects/{project_key_or_id}/versions");
         self.get(&path).await
     }
 

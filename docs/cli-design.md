@@ -118,6 +118,10 @@ baloma issue create --project PROJ --type バグ --summary "ログインでき�
   --body-file ./draft.md --priority 高 --assignee @me \
   --parent PROJ-100 --start-date 2026-08-01 --due-date 2026-09-30
 
+# カテゴリー・マイルストーン・発生バージョン・時間・添付(--category などは繰り返し指定可)
+baloma issue create --project PROJ --type タスク --summary "リリース作業" \
+  --category サーバー --milestone v1.2 --estimated-hours 4 --attach ./手順書.md
+
 # カスタム属性(繰り返し指定可)
 baloma issue create --project PROJ --type タスク --summary "リリース作業" \
   --field "環境=本番" --field "影響範囲=全体"
@@ -128,20 +132,30 @@ baloma issue update PROJ-123 --summary "修正版タイトル" --body-file ./upd
 baloma issue update PROJ-123 --status 完了 --resolution 対応済み
 baloma issue update PROJ-123 --parent PROJ-50 --due-date ""
 
+# コメントを付けて更新(1回の更新として記録される)
+baloma issue update PROJ-123 --assignee "佐藤 太郎" --due-date 2026-10-31 \
+  --comment-file ./reply.md --notify "鈴木 一郎"
+baloma issue update PROJ-123 --status 処理済み --actual-hours 2.5 \
+  --comment "修正しました" --attach ./screenshot.png
+
 # コメント追加・編集
 baloma issue comment add PROJ-123 --body "対応しました"
 baloma issue comment add PROJ-123 --body-file ./reply.md
 baloma issue comment edit PROJ-123 45678 --body-file ./fixed.md
 ```
 
+- `update --comment` / `--comment-file` は、Backlog の画面でコメントを書きながら担当者や期限日を変えたときと同じく、変更とコメントを1件の更新として記録します。返信と同時に属性を変えるときは `comment add` と `update` に分けずにこちらを使います。コメントだけを指定しても構いません
 - `comment edit` はコメント ID を指定して、本文の置き換えとお知らせの追加(`--notify`)を行います。どちらか一方だけでも構いません。編集できるのは自分が投稿したコメントだけで、添付は追加できません(Backlog の制約)
 
 - `--priority` を省略した場合は「中」を自動補完します(API では優先度が必須のため)
 - `--parent` は親課題の課題キーを指定します。`--start-date` / `--due-date` は `yyyy-MM-dd` 形式です
 - `--resolution` は更新時のみ指定でき、完了理由名を指定します(対応済み/対応しない/無効/重複/再現しない)
+- `--category` / `--milestone` / `--version`(発生バージョン)は名前で指定し、繰り返して複数指定します。更新では指定した値で置き換えます。`--milestone` と `--version` はどちらもプロジェクトのバージョン一覧から解決します
+- `--estimated-hours` / `--actual-hours` は時間数で、小数も指定できます
+- `--attach` は添付ファイルを登録します(繰り返し指定可)。更新では既存の添付に追加し、`--comment` と併用すると Backlog の画面と同じくコメントに添付が付きます
 - カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。値は型を問わず人間が読む表記で書き、リスト選択の項目名は内部で ID に解決します(日付は `2026-09-30`、数値は `42`、リスト選択は項目名)
 - 複数の値を取る属性(複数リスト、チェックボックス)は同じ属性名を繰り返して指定します(`--field "影響範囲=全体" --field "影響範囲=一部"`)。単一の値しか取れない属性を複数回指定した場合はエラーにします。リスト属性の「その他直接入力」には対応せず、項目一覧にない値はエラーにします
-- 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""` など)その属性をクリアします
+- 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""`、`--category ""` など)その属性をクリアします
 
 ### メンションと通知
 
@@ -151,7 +165,7 @@ baloma issue comment add PROJ-123 --body-file ./reply.md --notify "鈴木 一郎
 baloma issue comment add PROJ-123 --body "連絡先は @support です" --no-mention
 ```
 
-課題の説明とコメント本文に書いた `@名前` は、Backlog のメンション記法(ユーザーは `<@U{id}>`、チームは `<@T{id}>`)に変換して送ります。Backlog の画面で相手を選んだときと同じメンションになり、相手に通知が届きます。
+課題の説明とコメント本文(`update --comment` を含む)に書いた `@名前` は、Backlog のメンション記法(ユーザーは `<@U{id}>`、チームは `<@T{id}>`)に変換して送ります。Backlog の画面で相手を選んだときと同じメンションになり、相手に通知が届きます。
 
 - プロジェクトのメンバーとチームの名前一覧を持ち、`@` の直後がどの名前で始まるかを調べる。空白(半角・全角)の有無は無視し、複数に一致すれば最も長い名前を選ぶ。ユーザーは表示名のほか、ログイン ID でも一致する
 - 名前の最後が英数字のときは、本文の続く文字も英数字なら一致としない(`sato` は `@satoko` に一致しない)
@@ -161,7 +175,7 @@ baloma issue comment add PROJ-123 --body "連絡先は @support です" --no-men
 - `--no-mention` で変換を止める。`<@U{id}>` などの記法を直接書いた部分はそのまま送る
 - 読み出し(`view`・`comment list`・`export`)では、メンションは `@表示名` で返る
 
-`--notify 名前`(繰り返し指定可)は、本文とは別に通知先を足します(Backlog の「お知らせしたいユーザー」)。名前の指定方法は担当者と同じで、`create`・`update`・`comment add`・`comment edit` で使えます。`comment edit` では、既存のコメントにお知らせを追加します。`update` で `--notify` だけを指定した場合は、変更なしのエラーにします。
+`--notify 名前`(繰り返し指定可)は、本文とは別に通知先を足します(Backlog の「お知らせしたいユーザー」)。名前の指定方法は担当者と同じで、`create`・`update`・`comment add`・`comment edit` で使えます。`comment edit` では、既存のコメントにお知らせを追加します。`update` で `--notify` だけを指定した場合は、変更なしのエラーにします(`--comment` があれば通る)。
 
 ## 添付ファイル
 

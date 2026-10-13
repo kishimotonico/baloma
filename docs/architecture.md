@@ -155,6 +155,7 @@ baloma/
 
 - 課題更新の `attachmentId[]` は既存添付への追加で、置換ではない。`issue attach add` で既存 ID をマージする必要はない
 - 無効な `attachmentId`(存在しない ID、添付済みで消費された ID、未紐付けのまま1時間経って削除された ID)はエラーにならず黙って無視される。他に変更があれば HTTP 200 で返り、添付だけが行われない。そのためアップロード後は結果を検証し、添付されていなければ失敗として扱う。リトライは同じ ID の再送ではなくアップロードからやり直す
+- 課題更新で `comment` と `attachmentId[]` を一緒に送ると、添付は画面と同じくそのコメントに付く。属性の変更・本文・添付が1件のコメントの `changeLog` にまとまる
 - 検証の手がかりは操作ごとに異なる。コメント追加はレスポンスの `changeLog` に添付1件につき `field: "attachment"` のエントリが返る。課題更新は課題を返すだけなので、更新前後の添付 ID の差分を取る
 - アップロードの上限は 52,428,800 バイト(50MiB)ちょうど。超えると HTTP 400・コード 10(`err.multiupload.sizelimit`)。さらに大きいと Backlog に届く前に HTTP 400・コード 7(`Invalid Request. Request Entity Too Large`)になり、原因が分かりにくいうえ転送も無駄になるため、アップロード前にサイズを確認する
 - 日本語ファイル名の添付の Content-Disposition は RFC 5987 形式(`filename*=UTF-8''...`)で返る(ASCII 名も同形式)
@@ -171,11 +172,12 @@ baloma/
 - 状態オブジェクト(`/projects/:key/statuses`)に完了扱いを示すフラグはない(`id` / `name` / `color` / `displayOrder` / `projectId` のみ)。完了扱いの判別は名前で行う(設定 `done_statuses`)
 - プロジェクト設定「「処理済み」以降を「完了」とみなす」は GET `/projects/:key` の `useResolvedForChart` として返る(リファレンス未記載)。バーンダウンチャート向けの設定であり、baloma は自動追従しない
 
-完了理由・親課題・日付
+課題の属性
 
 - `resolutionId` は状態と独立している。「処理中」のまま完了理由だけを設定してもエラーにならず、値がそのまま入る。完了系の状態を要求しないので、CLI 側でも組み合わせを制限しない
 - 完了理由の ID は 0 始まり(対応済み = 0)。他の名前→ID 解決と違い、0 を「未設定」と扱うと取り違える
-- `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)
+- `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)。`categoryId[]` / `milestoneId[]` / `versionId[]` も空値1つでクリアされる
+- フリープランのスペースには予定時間・実績時間の欄がなく、`estimatedHours` / `actualHours` を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでの書き込みとクリアは未確認
 - `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
 
 ユーザー

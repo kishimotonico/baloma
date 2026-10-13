@@ -168,8 +168,20 @@ pub struct IssueCreateInput {
     pub start_date: Option<String>,
     pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
+    pub attrs: IssueAttrs,
+    pub attachment_paths: Vec<PathBuf>,
     pub notify: Vec<String>,
     pub no_mention: bool,
+}
+
+/// 課題のカテゴリー・マイルストーン・発生バージョン・時間。空文字の指定はクリア
+#[derive(Debug, Clone, Default)]
+pub struct IssueAttrs {
+    pub categories: Vec<String>,
+    pub milestones: Vec<String>,
+    pub versions: Vec<String>,
+    pub estimated_hours: Option<String>,
+    pub actual_hours: Option<String>,
 }
 
 /// 課題のカスタム属性に設定する値。
@@ -195,15 +207,26 @@ pub struct IssueUpdateInput {
     pub start_date: Option<String>,
     pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
+    pub attrs: IssueAttrs,
+    pub attachment_paths: Vec<PathBuf>,
+    pub comment: Option<String>,
     pub notify: Vec<String>,
     pub no_mention: bool,
 }
 
-/// 課題の作成・更新の結果。`unresolved_mentions` は変換できずに送った `@`
+/// 課題の作成の結果。`unresolved_mentions` は変換できずに送った `@`
 #[derive(Debug, Clone)]
 pub struct IssueWriteResult {
     pub issue: Issue,
     pub unresolved_mentions: Vec<Unresolved>,
+}
+
+/// 課題の更新の結果。直し方が違うため、変換できなかった `@` を説明とコメントで分ける
+#[derive(Debug, Clone)]
+pub struct IssueUpdateResult {
+    pub issue: Issue,
+    pub unresolved_mentions: Vec<Unresolved>,
+    pub comment_unresolved_mentions: Vec<Unresolved>,
 }
 
 #[derive(Debug, Clone)]
@@ -714,8 +737,12 @@ impl Service {
         input: IssueCreateInput,
     ) -> Result<IssueWriteResult, BalomaError> {
         let project_key = self.resolve_project_key(input.project)?;
-        self.permissions()
-            .check_project(&project_key, &[ISSUE_WRITE])?;
+        let mut required = vec![ISSUE_WRITE];
+        if !input.attachment_paths.is_empty() {
+            required.push(ATTACHMENT_WRITE);
+        }
+        self.permissions().check_project(&project_key, &required)?;
+        validate_attachment_files(&input.attachment_paths).await?;
         let project_id = self
             .resolver
             .resolve_project_id(project_key.as_str())
@@ -764,13 +791,23 @@ impl Service {
                 .await?,
         );
         params.extend(
+            self.issue_attr_params(project_key.as_str(), &input.attrs)
+                .await?,
+        );
+        params.extend(
             self.notified_user_params(project_key.as_str(), &input.notify)
                 .await?,
         );
 
+        let uploaded = self.upload_files(&input.attachment_paths).await?;
+        params.extend(attachment_id_params(&uploaded));
+
         // 作成時の not_found はプロジェクトや種別に対するものなので、
         // 課題キー向けのメッセージ(with_issue_context)には差し替えない
         let created = self.client.create_issue(&params).await?;
+        if !uploaded.is_empty() {
+            registered_attachments(&uploaded, &HashSet::new(), created.attachments.clone())?;
+        }
         tracing::debug!(issue = %created.issue_key, "issue created");
         Ok(IssueWriteResult {
             issue: created,
@@ -782,11 +819,18 @@ impl Service {
     pub async fn update_issue(
         &self,
         input: IssueUpdateInput,
-    ) -> Result<IssueWriteResult, BalomaError> {
+    ) -> Result<IssueUpdateResult, BalomaError> {
         let issue_key = input.issue_key.clone();
         let project_key = issue_key.project_key().clone();
-        self.permissions()
-            .check_project(&project_key, &[ISSUE_WRITE])?;
+        let mut required = vec![ISSUE_WRITE];
+        if input.comment.is_some() {
+            required.push(COMMENT_WRITE);
+        }
+        if !input.attachment_paths.is_empty() {
+            required.push(ATTACHMENT_WRITE);
+        }
+        self.permissions().check_project(&project_key, &required)?;
+        validate_attachment_files(&input.attachment_paths).await?;
 
         let mut params = Vec::new();
 
@@ -851,9 +895,22 @@ impl Service {
             self.resolve_custom_field_params(project_key.as_str(), &input.fields)
                 .await?,
         );
+        params.extend(
+            self.issue_attr_params(project_key.as_str(), &input.attrs)
+                .await?,
+        );
 
-        // 通知は変更に付随するものなので、変更の有無の判定には含めない
-        if params.is_empty() {
+        let mut comment_unresolved_mentions = Vec::new();
+        if let Some(comment) = input.comment {
+            let (comment, unresolved) = self
+                .convert_mentions(project_key.as_str(), comment, input.no_mention)
+                .await?;
+            comment_unresolved_mentions = unresolved;
+            params.push(Param::new("comment", comment));
+        }
+
+        // 通知は変更やコメントに付随するものなので、変更の有無の判定には含めない
+        if params.is_empty() && input.attachment_paths.is_empty() {
             return Err(BalomaError::no_changes_specified());
         }
 
@@ -862,15 +919,31 @@ impl Service {
                 .await?,
         );
 
+        let attachments_before = if input.attachment_paths.is_empty() {
+            HashSet::new()
+        } else {
+            self.fetch_issue_attachments(&issue_key)
+                .await?
+                .iter()
+                .map(|a| a.id)
+                .collect()
+        };
+        let uploaded = self.upload_files(&input.attachment_paths).await?;
+        params.extend(attachment_id_params(&uploaded));
+
         tracing::debug!(fields = params.len(), "updating issue");
         let issue = self
             .client
             .update_issue(&issue_key, &params)
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
-        Ok(IssueWriteResult {
+        if !uploaded.is_empty() {
+            registered_attachments(&uploaded, &attachments_before, issue.attachments.clone())?;
+        }
+        Ok(IssueUpdateResult {
             issue,
             unresolved_mentions,
+            comment_unresolved_mentions,
         })
     }
 
@@ -902,9 +975,7 @@ impl Service {
         let uploaded = self.upload_files(&input.attachment_paths).await?;
 
         let mut params = vec![Param::new("content", content)];
-        for attachment in &uploaded {
-            params.push(Param::new("attachmentId[]", attachment.id.to_string()));
-        }
+        params.extend(attachment_id_params(&uploaded));
         params.extend(notify_params);
 
         let comment = self
@@ -1047,6 +1118,69 @@ impl Service {
     }
 
     /// `--notify` の名前を解決し、重複を除いた `notifiedUserId[]` を返す。
+    async fn issue_attr_params(
+        &self,
+        project_key: &str,
+        attrs: &IssueAttrs,
+    ) -> Result<Vec<Param>, BalomaError> {
+        let mut params = Vec::new();
+
+        for (label, key, value) in [
+            ("予定時間", "estimatedHours", &attrs.estimated_hours),
+            ("実績時間", "actualHours", &attrs.actual_hours),
+        ] {
+            let Some(value) = value else { continue };
+            if !value.is_empty() && !value.parse::<f64>().is_ok_and(f64::is_finite) {
+                return Err(BalomaError::invalid_request(
+                    format!("{label}は数値で指定してください: {value}"),
+                    Some("時間数を指定してください(例: 2.5)".to_string()),
+                ));
+            }
+            params.push(Param::new(key, value.clone()));
+        }
+
+        let lists = [
+            ("categoryId[]", ResolverKind::Category, &attrs.categories),
+            ("milestoneId[]", ResolverKind::Milestone, &attrs.milestones),
+            ("versionId[]", ResolverKind::Version, &attrs.versions),
+        ];
+        for (key, kind, names) in lists {
+            if names.is_empty() {
+                continue;
+            }
+            if names.iter().any(String::is_empty) {
+                if names.len() > 1 {
+                    return Err(BalomaError::invalid_request(
+                        format!("{}に空文字と名前は同時に指定できません", kind.label()),
+                        Some("クリアするときは空文字だけを指定してください".to_string()),
+                    ));
+                }
+                params.push(clear_list_param(key));
+                continue;
+            }
+
+            let mut ids: Vec<u64> = Vec::new();
+            for name in names {
+                let id = match kind {
+                    ResolverKind::Category => {
+                        self.resolver.resolve_category_id(project_key, name).await?
+                    }
+                    _ => {
+                        self.resolver
+                            .resolve_version_id(project_key, name, kind)
+                            .await?
+                    }
+                };
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            params.extend(ids.into_iter().map(|id| Param::new(key, id.to_string())));
+        }
+
+        Ok(params)
+    }
+
     async fn notified_user_params(
         &self,
         project_key: &str,
@@ -1092,10 +1226,7 @@ impl Service {
 
         let uploaded = self.upload_files(&input.file_paths).await?;
 
-        let mut params = Vec::new();
-        for attachment in &uploaded {
-            params.push(Param::new("attachmentId[]", attachment.id.to_string()));
-        }
+        let params = attachment_id_params(&uploaded);
 
         let updated = self
             .client
@@ -1103,13 +1234,7 @@ impl Service {
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
 
-        let appeared: Vec<Attachment> = updated
-            .attachments
-            .into_iter()
-            .filter(|a| !before_ids.contains(&a.id))
-            .collect();
-
-        let files = match_uploaded_attachments(&uploaded, appeared)?;
+        let files = registered_attachments(&uploaded, &before_ids, updated.attachments)?;
 
         tracing::debug!(files = files.len(), "attachments added");
         Ok(AttachAddResult { files })
@@ -1390,6 +1515,11 @@ fn validate_api_path(path: &str) -> Result<(), BalomaError> {
     Ok(())
 }
 
+/// 配列パラメータをクリアする指定。送り方はここだけで決める
+fn clear_list_param(key: &str) -> Param {
+    Param::new(key, String::new())
+}
+
 /// 日付オプションを API のパラメータにする。空文字はクリア指定なので
 /// 書式検証をせずそのまま渡す(カスタム属性の `--field "環境="` と同じ扱い)。
 fn issue_date_params(
@@ -1413,6 +1543,26 @@ fn issue_date_params(
     }
 
     Ok(params)
+}
+
+fn attachment_id_params(uploaded: &[UploadedAttachment]) -> Vec<Param> {
+    uploaded
+        .iter()
+        .map(|a| Param::new("attachmentId[]", a.id.to_string()))
+        .collect()
+}
+
+/// 更新後の添付のうち、更新前になかったものから、送ったファイルが登録されたことを確かめる
+fn registered_attachments(
+    uploaded: &[UploadedAttachment],
+    before_ids: &HashSet<u64>,
+    current: Vec<Attachment>,
+) -> Result<Vec<AttachedFile>, BalomaError> {
+    let appeared = current
+        .into_iter()
+        .filter(|a| !before_ids.contains(&a.id))
+        .collect();
+    match_uploaded_attachments(uploaded, appeared)
 }
 
 /// 送ったファイルを、課題に増えた添付と名前・サイズで1対1に対応付ける。
@@ -2624,6 +2774,8 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec![],
                 no_mention: false,
             })
@@ -2664,6 +2816,8 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec![],
                 no_mention: false,
             })
@@ -2721,6 +2875,8 @@ mod tests {
                         values: vec!["メモ本文".to_string()],
                     },
                 ],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec![],
                 no_mention: false,
             })
@@ -2751,6 +2907,8 @@ mod tests {
                     name: "環境".to_string(),
                     values: vec!["本番".to_string(), "ステージング".to_string()],
                 }],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec![],
                 no_mention: false,
             })
@@ -2800,6 +2958,8 @@ mod tests {
                 start_date: Some("2026-08-01".to_string()),
                 due_date: Some("2026-09-30".to_string()),
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec![],
                 no_mention: false,
             })
@@ -2839,6 +2999,8 @@ mod tests {
                 start_date: Some(String::new()),
                 due_date: Some(String::new()),
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec![],
                 no_mention: false,
             })
@@ -2866,6 +3028,8 @@ mod tests {
                 start_date: None,
                 due_date: Some("2026-9-30".to_string()),
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec![],
                 no_mention: false,
             })
@@ -2907,6 +3071,9 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
+                comment: None,
                 notify: vec![],
                 no_mention: false,
             })
@@ -2936,6 +3103,9 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
+                comment: None,
                 notify: vec![],
                 no_mention: false,
             })
@@ -2977,6 +3147,9 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
+                comment: None,
                 notify: vec![],
                 no_mention: false,
             })
@@ -3548,6 +3721,8 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec!["佐藤 太郎".to_string(), "yamada".to_string()],
                 no_mention: false,
             })
@@ -3599,6 +3774,160 @@ mod tests {
         mock.assert_calls(0);
     }
 
+    fn write_attr_mocks(server: &MockServer) {
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/categories")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 5, "name": "サーバー"},
+                {"id": 6, "name": "画面"},
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/versions")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([
+                {"id": 7, "name": "v1.2"},
+                {"id": 8, "name": "v1.3"},
+            ]));
+        });
+    }
+
+    fn attr_update_input(attrs: IssueAttrs) -> IssueUpdateInput {
+        IssueUpdateInput {
+            attrs,
+            ..update_input_without_changes()
+        }
+    }
+
+    fn update_input_without_changes() -> IssueUpdateInput {
+        IssueUpdateInput {
+            summary: None,
+            ..update_input_with_summary("")
+        }
+    }
+
+    #[tokio::test]
+    async fn update_issue_resolves_categories_versions_and_hours() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        write_attr_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("categoryId[]", "5")
+                .form_urlencoded_tuple("categoryId[]", "6")
+                .form_urlencoded_tuple("milestoneId[]", "7")
+                .form_urlencoded_tuple("versionId[]", "8")
+                .form_urlencoded_tuple("estimatedHours", "2.5")
+                .form_urlencoded_tuple("actualHours", "");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        service
+            .update_issue(attr_update_input(IssueAttrs {
+                categories: vec!["サーバー".to_string(), "画面".to_string()],
+                milestones: vec!["v1.2".to_string()],
+                versions: vec!["v1.3".to_string()],
+                estimated_hours: Some("2.5".to_string()),
+                actual_hours: Some(String::new()),
+            }))
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_clears_list_attrs_with_empty_value() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        write_attr_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("categoryId[]", "");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        service
+            .update_issue(attr_update_input(IssueAttrs {
+                categories: vec![String::new()],
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn issue_attrs_not_found_lists_candidates() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        write_attr_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let err = service
+            .update_issue(attr_update_input(IssueAttrs {
+                categories: vec!["不明".to_string()],
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "カテゴリーが見つかりません: 不明");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("このプロジェクトのカテゴリー: サーバー, 画面")
+        );
+
+        let err = service
+            .update_issue(attr_update_input(IssueAttrs {
+                milestones: vec!["v9".to_string()],
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "マイルストーンが見つかりません: v9");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("このプロジェクトのマイルストーン: v1.2, v1.3")
+        );
+    }
+
+    #[tokio::test]
+    async fn issue_attrs_reject_empty_mixed_with_names_and_invalid_hours() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        write_attr_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let err = service
+            .update_issue(attr_update_input(IssueAttrs {
+                versions: vec![String::new(), "v1.2".to_string()],
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+
+        let err = service
+            .update_issue(attr_update_input(IssueAttrs {
+                estimated_hours: Some("abc".to_string()),
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(err.message, "予定時間は数値で指定してください: abc");
+    }
+
     fn update_input_with_summary(summary: &str) -> IssueUpdateInput {
         IssueUpdateInput {
             issue_key: ik("PROJ-99"),
@@ -3613,6 +3942,9 @@ mod tests {
             start_date: None,
             due_date: None,
             fields: vec![],
+            attrs: Default::default(),
+            attachment_paths: vec![],
+            comment: None,
             notify: vec![],
             no_mention: false,
         }
@@ -4154,6 +4486,8 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                attrs: Default::default(),
+                attachment_paths: vec![],
                 notify: vec![],
                 no_mention: false,
             })
@@ -4183,5 +4517,241 @@ mod tests {
 
         patch.assert();
         assert!(result.unresolved_mentions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_issue_converts_comment_and_separates_unresolved() {
+        let server = MockServer::start();
+        mention_mocks(&server, "markdown", mention_users());
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("summary", "新件名")
+                .form_urlencoded_tuple("comment", "<@T7> 確認 @unknown");
+            then.status(200).json_body(created_issue_json());
+        });
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mut input = update_input_with_summary("新件名");
+        input.comment = Some("@開発チーム 確認 @unknown".to_string());
+        let result = service.update_issue(input).await.unwrap();
+
+        patch.assert();
+        assert!(result.unresolved_mentions.is_empty());
+        assert_eq!(
+            result.comment_unresolved_mentions,
+            vec![not_found("@unknown")]
+        );
+    }
+
+    #[tokio::test]
+    async fn update_issue_with_only_comment_sends_comment_and_notify() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("comment", "確認お願いします")
+                .form_urlencoded_tuple("notifiedUserId[]", "3");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        let mut input = update_input_with_summary("");
+        input.summary = None;
+        input.comment = Some("確認お願いします".to_string());
+        input.notify = vec!["sato".to_string()];
+        service.update_issue(input).await.unwrap();
+
+        mock.assert();
+    }
+
+    fn mock_upload(server: &MockServer) -> httpmock::Mock<'_> {
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/space/attachment")
+                .query_param("apiKey", "test-key");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        })
+    }
+
+    fn shot_file(dir: &tempfile::TempDir) -> PathBuf {
+        let path = dir.path().join("shot.png");
+        std::fs::write(&path, b"png").unwrap();
+        path
+    }
+
+    fn create_input_with_attach(paths: Vec<PathBuf>) -> IssueCreateInput {
+        IssueCreateInput {
+            project: Some("PROJ".parse().unwrap()),
+            issue_type: "タスク".to_string(),
+            summary: "新機能".to_string(),
+            description: None,
+            priority: None,
+            assignee: None,
+            parent: None,
+            start_date: None,
+            due_date: None,
+            fields: vec![],
+            attrs: Default::default(),
+            attachment_paths: paths,
+            notify: vec![],
+            no_mention: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn create_issue_sends_uploaded_attachment_ids() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let upload = mock_upload(&server);
+
+        let mut issue = created_issue_json();
+        issue["attachments"] = json!([{"id": 501, "name": "shot.png", "size": 3}]);
+        let create = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(issue);
+        });
+
+        service
+            .create_issue(create_input_with_attach(vec![shot_file(&dir)]))
+            .await
+            .unwrap();
+
+        upload.assert();
+        create.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_rejects_unregistered_attachment() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        mock_upload(&server);
+        server.mock(|when, then| {
+            when.method(POST).path("/api/v2/issues");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        let err = service
+            .create_issue(create_input_with_attach(vec![shot_file(&dir)]))
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
+    }
+
+    #[tokio::test]
+    async fn create_issue_validates_attachment_before_any_request() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.txt");
+        std::fs::write(&empty, b"").unwrap();
+        let upload = mock_upload(&server);
+
+        let err = service
+            .create_issue(create_input_with_attach(vec![shot_file(&dir), empty]))
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("空のファイルは添付できません"));
+        upload.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn update_issue_with_only_attach_is_a_change() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-99/attachments");
+            then.status(200)
+                .json_body(json!([{"id": 500, "name": "old.png", "size": 1}]));
+        });
+        mock_upload(&server);
+
+        let mut issue = created_issue_json();
+        issue["attachments"] = json!([
+            {"id": 500, "name": "old.png", "size": 1},
+            {"id": 501, "name": "shot.png", "size": 3},
+        ]);
+        let update = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(issue);
+        });
+
+        let mut input = update_input_with_summary("");
+        input.summary = None;
+        input.attachment_paths = vec![shot_file(&dir)];
+        service.update_issue(input).await.unwrap();
+
+        update.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_sends_comment_and_attachment_in_one_request() {
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-99/attachments");
+            then.status(200).json_body(json!([]));
+        });
+        mock_upload(&server);
+
+        let mut issue = created_issue_json();
+        issue["attachments"] = json!([{"id": 501, "name": "shot.png", "size": 3}]);
+        let update = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("summary", "新件名")
+                .form_urlencoded_tuple("comment", "修正しました")
+                .form_urlencoded_tuple("attachmentId[]", "999");
+            then.status(200).json_body(issue);
+        });
+
+        let mut input = update_input_with_summary("新件名");
+        input.comment = Some("修正しました".to_string());
+        input.attachment_paths = vec![shot_file(&dir)];
+        service.update_issue(input).await.unwrap();
+
+        update.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_rejects_unregistered_attachment() {
+        // 既存の添付だけが残り、送った添付が黙って無視された場合
+        let server = MockServer::start();
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-99/attachments");
+            then.status(200)
+                .json_body(json!([{"id": 500, "name": "old.png", "size": 1}]));
+        });
+        mock_upload(&server);
+
+        let mut issue = created_issue_json();
+        issue["attachments"] = json!([{"id": 500, "name": "old.png", "size": 1}]);
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue);
+        });
+
+        let mut input = update_input_with_summary("新件名");
+        input.attachment_paths = vec![shot_file(&dir)];
+        let err = service.update_issue(input).await.unwrap_err();
+
+        assert!(err.message.contains("添付ファイルの登録に失敗しました"));
     }
 }
