@@ -15,8 +15,9 @@
 baloma/
 ├── Cargo.toml
 └── src/
-    ├── main.rs         # エントリポイント。clap で引数解釈しサブコマンドへ振り分け
+    ├── main.rs         # エントリポイント。パスと環境変数を解決し、clap で引数解釈しサブコマンドへ振り分け
     ├── lib.rs          # ライブラリクレート本体(統合テストから内部モジュールを参照するため bin と分離)
+    ├── environment.rs  # アプリのパス(設定・キャッシュ・ログ・エクスポートの既定先・HOME・カレントディレクトリ)と環境変数
     ├── cli/            # サブコマンドの定義と引数の解釈(薄く保つ)
     │   ├── issue.rs    #   issue list / view / create / update / comment / attach / export
     │   ├── api.rs      #   汎用 api コマンド
@@ -35,6 +36,7 @@ baloma/
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
     ├── mention.rs      # 本文の @名前 をメンション記法に変換
     ├── config.rs       # 設定の読込とマージ
+    ├── atomic_write.rs # 一時ファイルからの置き換えによる書き込み(設定ファイルと resolver キャッシュ)
     ├── permission.rs   # 権限モデルと実効権限の解決
     ├── permission_edit.rs # permission edit の選択肢・変更内容の組み立て(端末に依存しない部分)
     ├── client.rs       # Backlog API クライアント
@@ -47,6 +49,8 @@ baloma/
 ```
 
 ## 処理の流れ
+
+アプリのパスと環境変数は main で一度だけ解決し(environment)、config・service・resolver・logging・export へは引数で渡します。奥のモジュールはプロセスの環境を直接読みません。
 
 どのコマンドも同じ一本道を通ります。
 
@@ -101,8 +105,9 @@ baloma/
 
 ### config
 
-- グローバル設定 `~/.config/baloma/config.toml`、環境変数 `BALOMA_*`、ローカル設定 `.baloma.toml` を読み、優先順位に従ってマージした `Config` を返す
+- グローバル設定 `~/.config/baloma/config.toml`、環境変数 `BALOMA_*`、ローカル設定 `.baloma.toml` の順に重ねる。認証情報と既定プロジェクトは値と出どころ(設定ファイルか環境変数か)の組で持ち、`[permissions]` は読み込んだファイルのパスと組の層として権限の層(permission)に渡す
 - ローカル設定はカレントディレクトリから親へ辿って探す。詳細は [config.md](config.md)
+- 書き込みは一時ファイルからの置き換えで行う。グローバル設定は親ディレクトリ 0700・ファイル 0600、ローカル設定は既存ファイルのパーミッションを引き継ぐ
 
 ### permission
 
