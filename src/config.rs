@@ -1,8 +1,5 @@
-#[cfg(test)]
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
@@ -10,6 +7,7 @@ use serde::Deserialize;
 use toml_edit::{DocumentMut, value};
 use url::Url;
 
+use crate::atomic_write;
 use crate::error::BalomaError;
 use crate::permission::{Permission, PermissionConfig, PermissionLayers, PermissionTarget};
 use crate::secrets::ApiKey;
@@ -18,12 +16,6 @@ const ENV_SPACE_URL: &str = "BALOMA_SPACE_URL";
 pub const ENV_API_KEY: &str = "BALOMA_API_KEY";
 const ENV_DEFAULT_PROJECT: &str = "BALOMA_DEFAULT_PROJECT";
 const LOCAL_CONFIG_FILE: &str = ".baloma.toml";
-
-#[cfg(test)]
-thread_local! {
-    static FAIL_NEXT_WRITE: Cell<bool> = const { Cell::new(false) };
-    static FAIL_NEXT_PERSIST: Cell<bool> = const { Cell::new(false) };
-}
 
 pub fn default_done_statuses() -> Vec<String> {
     vec!["完了".to_string()]
@@ -220,31 +212,7 @@ fn parse_document(content: &str) -> Result<DocumentMut, BalomaError> {
 
 /// グローバル設定の `doc` を `path` へ書き込む。親ディレクトリは 0700、ファイルは 0600 にする。
 fn write_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent).map_err(|e| {
-            BalomaError::internal_error(format!("設定ディレクトリを作成できません: {e}"))
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|e| {
-                BalomaError::internal_error(format!("設定ディレクトリの権限を設定できません: {e}"))
-            })?;
-        }
-    }
-
-    #[cfg(unix)]
-    let permissions = {
-        use std::os::unix::fs::PermissionsExt;
-        fs::Permissions::from_mode(0o600)
-    };
-    // Windows ではユーザープロファイル配下の既定のアクセス権に任せる
-    #[cfg(not(unix))]
-    let permissions = fs::Permissions::readonly(false);
-    replace_file(path, &doc.to_string(), Some(permissions))
+    atomic_write::write_private(path, doc.to_string().as_bytes()).map_err(|e| write_error(path, e))
 }
 
 /// リポジトリ内のローカル設定の `doc` を `path` へ書き込む。親ディレクトリには触れず、
@@ -253,33 +221,15 @@ fn write_local_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaErro
     let permissions = fs::metadata(path)
         .ok()
         .map(|metadata| metadata.permissions());
-    replace_file(path, &doc.to_string(), permissions)
+    atomic_write::replace(path, doc.to_string().as_bytes(), permissions)
+        .map_err(|e| write_error(path, e))
 }
 
-/// `content` を `path` へアトミックに書き込む。一時ファイルへ書いてから置換し、
-/// 失敗時は既存のファイルを残す。`permissions` が `None` なら一時ファイルの既定のままにする。
-fn replace_file(
-    path: &Path,
-    content: &str,
-    permissions: Option<fs::Permissions>,
-) -> Result<(), BalomaError> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
-        BalomaError::internal_error(format!("設定ファイルの一時ファイルを作成できません: {e}"))
-    })?;
-    write_temp_config(&mut file, content.as_bytes())?;
-    if let Some(permissions) = permissions {
-        file.as_file_mut()
-            .set_permissions(permissions)
-            .map_err(|e| {
-                BalomaError::internal_error(format!("設定ファイルの権限を設定できません: {e}"))
-            })?;
-    }
-    persist_temp_config(file, path)
+fn write_error(path: &Path, error: std::io::Error) -> BalomaError {
+    BalomaError::internal_error(format!(
+        "設定ファイルを保存できません ({}): {error}",
+        path.display()
+    ))
 }
 
 /// `[permissions]` を書き換える層。ファイルの作り方(パーミッション)が異なる。
@@ -442,35 +392,6 @@ fn read_optional_config(path: &Path, label: &str) -> Result<Option<String>, Balo
             path.display()
         ))),
     }
-}
-
-fn write_temp_config(
-    file: &mut tempfile::NamedTempFile,
-    content: &[u8],
-) -> Result<(), BalomaError> {
-    #[cfg(test)]
-    if FAIL_NEXT_WRITE.with(|fail| fail.replace(false)) {
-        return Err(BalomaError::internal_error(
-            "設定ファイルを書き込めません (テスト用の失敗注入)",
-        ));
-    }
-    file.write_all(content)
-        .map_err(|e| BalomaError::internal_error(format!("設定ファイルを書き込めません: {e}")))?;
-    file.flush().map_err(|e| {
-        BalomaError::internal_error(format!("設定ファイルをフラッシュできません: {e}"))
-    })
-}
-
-fn persist_temp_config(file: tempfile::NamedTempFile, path: &Path) -> Result<(), BalomaError> {
-    #[cfg(test)]
-    if FAIL_NEXT_PERSIST.with(|fail| fail.replace(false)) {
-        return Err(BalomaError::internal_error(
-            "設定ファイルを置き換えられません (テスト用の失敗注入)",
-        ));
-    }
-    file.persist(path).map(|_| ()).map_err(|e| {
-        BalomaError::internal_error(format!("設定ファイルを置き換えられません: {}", e.error))
-    })
 }
 
 /// カレントディレクトリから探索を始め、見つかった `.baloma.toml` とその内容を返す。
@@ -1518,33 +1439,31 @@ default = ["issue:read", "comment:read"]
         assert_eq!(error.code(), "config_invalid");
     }
 
+    #[cfg(unix)]
     #[test]
-    fn injected_write_failure_keeps_existing_file_and_removes_temp_file() {
+    fn write_failure_keeps_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
+
         let directory = isolated_tempdir();
-        let path = directory.path().join("config.toml");
-        fs::write(&path, "original = true\n").unwrap();
-        FAIL_NEXT_WRITE.with(|fail| fail.set(true));
+        let repo = directory.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let path = repo.join(".baloma.toml");
+        let original = "[permissions]\ndefault = [\"issue:read\"]\n";
+        fs::write(&path, original).unwrap();
+        fs::set_permissions(&repo, fs::Permissions::from_mode(0o500)).unwrap();
 
-        let error = write_login_to_path("https://example.backlog.com", &ApiKey::new("key"), &path)
-            .unwrap_err();
+        let result = set_permissions_entry(
+            ConfigLayer::Local,
+            &path,
+            &PermissionTarget::Default,
+            &BTreeSet::new(),
+        );
+        fs::set_permissions(&repo, fs::Permissions::from_mode(0o700)).unwrap();
 
+        let error = result.unwrap_err();
         assert_eq!(error.code(), "internal_error");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn injected_persist_failure_keeps_existing_file_and_removes_temp_file() {
-        let directory = isolated_tempdir();
-        let path = directory.path().join("config.toml");
-        fs::write(&path, "original = true\n").unwrap();
-        FAIL_NEXT_PERSIST.with(|fail| fail.set(true));
-
-        let error = write_login_to_path("https://example.backlog.com", &ApiKey::new("key"), &path)
-            .unwrap_err();
-
-        assert_eq!(error.code(), "internal_error");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "original = true\n");
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+        assert!(error.message.contains(".baloma.toml"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(&repo).unwrap().count(), 1);
     }
 }

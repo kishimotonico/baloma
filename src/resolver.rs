@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::future::Future;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+use crate::atomic_write;
 use crate::client::BacklogClient;
 use crate::error::{BalomaError, ErrorKind, ResolverKind};
 use crate::models::{self, TextFormattingRule};
@@ -678,51 +678,14 @@ fn load_from_file(path: &Path, expected_fingerprint: &str) -> CacheData {
     }
 }
 
-/// キャッシュを同一ディレクトリの一時ファイル経由でアトミックに書き込む。設定ファイル
-/// (`config::save_to_path`)と同じ手順(tempfile → persist)。保存失敗はコマンドを失敗
-/// させず、`tracing::warn!` に残すだけにする
+/// 保存失敗はコマンドを失敗させず、`tracing::warn!` に残すだけにする
 fn write_cache_to_disk(path: &Path, data: &CacheData) {
-    if let Err(error) = try_write_cache_to_disk(path, data) {
+    let result = serde_json::to_string_pretty(data)
+        .map_err(std::io::Error::other)
+        .and_then(|json| atomic_write::write_private(path, json.as_bytes()));
+    if let Err(error) = result {
         tracing::warn!(%error, path = %path.display(), "resolver キャッシュの保存に失敗しました");
     }
-}
-
-fn try_write_cache_to_disk(path: &Path, data: &CacheData) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-    }
-
-    let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file_mut()
-            .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(unix))]
-    {
-        file.as_file_mut()
-            .set_permissions(fs::Permissions::readonly(false))
-            .map_err(|e| e.to_string())?;
-    }
-
-    file.persist(path)
-        .map(|_| ())
-        .map_err(|e| e.error.to_string())
 }
 
 fn now_secs() -> u64 {

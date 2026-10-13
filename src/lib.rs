@@ -3,6 +3,7 @@ pub mod logging;
 pub mod output;
 pub mod stats;
 
+pub(crate) mod atomic_write;
 pub(crate) mod client;
 pub(crate) mod config;
 pub(crate) mod error;
