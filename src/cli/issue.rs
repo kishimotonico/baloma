@@ -227,11 +227,19 @@ pub struct UpdateArgs {
     #[arg(long = "field")]
     pub fields: Vec<String>,
 
+    /// 更新と同時に投稿するコメント
+    #[arg(long, conflicts_with = "comment_file")]
+    pub comment: Option<String>,
+
+    /// 更新と同時に投稿するコメントのファイル
+    #[arg(long, conflicts_with = "comment")]
+    pub comment_file: Option<std::path::PathBuf>,
+
     /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
 
-    /// 本文の @名前 をメンションに変換しない
+    /// 本文とコメントの @名前 をメンションに変換しない
     #[arg(long)]
     pub no_mention: bool,
 }
@@ -250,6 +258,8 @@ impl UpdateArgs {
             || self.start_date.is_some()
             || self.due_date.is_some()
             || !self.fields.is_empty()
+            || self.comment.is_some()
+            || self.comment_file.is_some()
     }
 }
 
@@ -270,6 +280,9 @@ pub enum CommentCommand {
     /// コメント一覧
     List(CommentListArgs),
     /// コメント追加
+    #[command(
+        long_about = "コメント追加\n\n担当者や期限日などの変更も同時に行うときは issue update --comment を使ってください。"
+    )]
     Add(CommentAddArgs),
     /// コメント編集
     Edit(CommentEditArgs),
@@ -650,6 +663,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
 
     let service = Service::from_config()?;
     let description = resolve_body_content(args.body, args.body_file).await?;
+    let comment = resolve_body_content(args.comment, args.comment_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
 
     let result = service
@@ -666,6 +680,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             start_date: args.start_date,
             due_date: args.due_date,
             fields,
+            comment,
             notify: args.notify,
             no_mention: args.no_mention,
         })
@@ -681,6 +696,11 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
         }
     }
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
+    report_unresolved_mentions(
+        output,
+        &result.comment_unresolved_mentions,
+        "issue comment edit",
+    );
 
     Ok(())
 }
@@ -1091,10 +1111,27 @@ mod tests {
             start_date: None,
             due_date: None,
             fields: vec![],
+            comment: None,
+            comment_file: None,
             notify: vec!["佐藤 太郎".to_string()],
             no_mention: false,
         };
         assert!(!args.has_changes());
+    }
+
+    #[test]
+    fn update_comment_conflicts_with_comment_file() {
+        let result = parse(&[
+            "baloma",
+            "issue",
+            "update",
+            "PROJ-1",
+            "--comment",
+            "a",
+            "--comment-file",
+            "b.md",
+        ]);
+        assert!(result.is_err());
     }
 
     #[test]

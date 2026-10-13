@@ -195,15 +195,24 @@ pub struct IssueUpdateInput {
     pub start_date: Option<String>,
     pub due_date: Option<String>,
     pub fields: Vec<CustomFieldAssignment>,
+    pub comment: Option<String>,
     pub notify: Vec<String>,
     pub no_mention: bool,
 }
 
-/// 課題の作成・更新の結果。`unresolved_mentions` は変換できずに送った `@`
+/// 課題の作成の結果。`unresolved_mentions` は変換できずに送った `@`
 #[derive(Debug, Clone)]
 pub struct IssueWriteResult {
     pub issue: Issue,
     pub unresolved_mentions: Vec<Unresolved>,
+}
+
+/// 課題の更新の結果。直し方が違うため、変換できなかった `@` を説明とコメントで分ける
+#[derive(Debug, Clone)]
+pub struct IssueUpdateResult {
+    pub issue: Issue,
+    pub unresolved_mentions: Vec<Unresolved>,
+    pub comment_unresolved_mentions: Vec<Unresolved>,
 }
 
 #[derive(Debug, Clone)]
@@ -782,11 +791,14 @@ impl Service {
     pub async fn update_issue(
         &self,
         input: IssueUpdateInput,
-    ) -> Result<IssueWriteResult, BalomaError> {
+    ) -> Result<IssueUpdateResult, BalomaError> {
         let issue_key = input.issue_key.clone();
         let project_key = issue_key.project_key().clone();
-        self.permissions()
-            .check_project(&project_key, &[ISSUE_WRITE])?;
+        let mut required = vec![ISSUE_WRITE];
+        if input.comment.is_some() {
+            required.push(COMMENT_WRITE);
+        }
+        self.permissions().check_project(&project_key, &required)?;
 
         let mut params = Vec::new();
 
@@ -852,7 +864,16 @@ impl Service {
                 .await?,
         );
 
-        // 通知は変更に付随するものなので、変更の有無の判定には含めない
+        let mut comment_unresolved_mentions = Vec::new();
+        if let Some(comment) = input.comment {
+            let (comment, unresolved) = self
+                .convert_mentions(project_key.as_str(), comment, input.no_mention)
+                .await?;
+            comment_unresolved_mentions = unresolved;
+            params.push(Param::new("comment", comment));
+        }
+
+        // 通知は変更やコメントに付随するものなので、変更の有無の判定には含めない
         if params.is_empty() {
             return Err(BalomaError::no_changes_specified());
         }
@@ -868,9 +889,10 @@ impl Service {
             .update_issue(&issue_key, &params)
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
-        Ok(IssueWriteResult {
+        Ok(IssueUpdateResult {
             issue,
             unresolved_mentions,
+            comment_unresolved_mentions,
         })
     }
 
@@ -2907,6 +2929,7 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                comment: None,
                 notify: vec![],
                 no_mention: false,
             })
@@ -2936,6 +2959,7 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                comment: None,
                 notify: vec![],
                 no_mention: false,
             })
@@ -2977,6 +3001,7 @@ mod tests {
                 start_date: None,
                 due_date: None,
                 fields: vec![],
+                comment: None,
                 notify: vec![],
                 no_mention: false,
             })
@@ -3613,6 +3638,7 @@ mod tests {
             start_date: None,
             due_date: None,
             fields: vec![],
+            comment: None,
             notify: vec![],
             no_mention: false,
         }
@@ -4183,5 +4209,53 @@ mod tests {
 
         patch.assert();
         assert!(result.unresolved_mentions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_issue_converts_comment_and_separates_unresolved() {
+        let server = MockServer::start();
+        mention_mocks(&server, "markdown", mention_users());
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("summary", "新件名")
+                .form_urlencoded_tuple("comment", "<@T7> 確認 @unknown");
+            then.status(200).json_body(created_issue_json());
+        });
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mut input = update_input_with_summary("新件名");
+        input.comment = Some("@開発チーム 確認 @unknown".to_string());
+        let result = service.update_issue(input).await.unwrap();
+
+        patch.assert();
+        assert!(result.unresolved_mentions.is_empty());
+        assert_eq!(
+            result.comment_unresolved_mentions,
+            vec![not_found("@unknown")]
+        );
+    }
+
+    #[tokio::test]
+    async fn update_issue_with_only_comment_sends_comment_and_notify() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("comment", "確認お願いします")
+                .form_urlencoded_tuple("notifiedUserId[]", "3");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        let mut input = update_input_with_summary("");
+        input.summary = None;
+        input.comment = Some("確認お願いします".to_string());
+        input.notify = vec!["sato".to_string()];
+        service.update_issue(input).await.unwrap();
+
+        mock.assert();
     }
 }

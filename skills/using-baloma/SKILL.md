@@ -39,6 +39,8 @@ baloma issue create --project PROJ --type バグ --summary "ログインでき�
   --body-file ./draft.md --priority 高 --assignee @me --field "環境=本番" --json
 baloma issue update PROJ-123 --status 処理中 --json
 baloma issue comment add PROJ-123 --body "対応しました" --json
+baloma issue update PROJ-123 --assignee "佐藤 太郎" --due-date 2026-10-31 \
+  --comment-file ./reply.md --notify "鈴木 一郎" --json
 
 # 添付ファイル
 baloma issue attach list PROJ-123 --json

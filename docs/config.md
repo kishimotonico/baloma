@@ -49,7 +49,7 @@ Backlog の API キーはユーザーの全権限を持ち、プロジェクト�
 | 権限 | 許可するコマンド | 範囲 |
 |---|---|---|
 | `issue:read` | `issue list` / `issue view` | 対象プロジェクト |
-| `issue:write` | `issue create` / `issue update` | 対象プロジェクト |
+| `issue:write` | `issue create` / `issue update`(`--comment` は `comment:write` も要る) | 対象プロジェクト |
 | `comment:read` | `issue comment list` | 対象プロジェクト |
 | `comment:write` | `issue comment add` / `edit`(`--attach` は `attachment:write` も要る) | 対象プロジェクト |
 | `attachment:read` | `issue attach list` / `issue attach download` | 対象プロジェクト |
