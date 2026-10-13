@@ -737,6 +737,7 @@ fn project_required_when_no_default() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("プロジェクトが指定されていません"));
+    assert!(stderr.contains("--project を指定するか"));
 }
 
 #[test]
@@ -1249,6 +1250,7 @@ fn issue_update_without_changes_errors() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("変更する属性が指定されていません"));
+    assert!(stderr.contains("--summary、--status、--field など"));
 }
 
 #[test]

@@ -1,3 +1,5 @@
+mod api_error;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,7 +20,7 @@ const CONNECT_TIMEOUT_SECS: u64 = 10;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_RATE_LIMIT_WAIT_SECS: u64 = 90;
 
-/// api コマンドのパス指定に関するヒント文言。
+/// API のパス指定に関するヒント文言。
 pub const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定してください。例: /users";
 
 static REQUEST_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_REQUESTS);
@@ -509,7 +511,7 @@ impl Body<'_> {
 async fn api_error(response: reqwest::Response) -> BalomaError {
     let status = response.status().as_u16();
     let body = response.text().await.unwrap_or_default();
-    BalomaError::from_api_response(status, &body)
+    api_error::from_response(status, &body)
 }
 
 fn rate_limit_wait_secs(headers: &reqwest::header::HeaderMap) -> u64 {

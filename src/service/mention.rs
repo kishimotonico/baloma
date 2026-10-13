@@ -1,8 +1,9 @@
 use super::{ProjectKey, Service};
 use crate::client::Param;
-use crate::error::{BalomaError, ResolverKind};
+use crate::error::BalomaError;
 use crate::mention::{self, MentionKind, MentionTarget, Unresolved};
 use crate::resolver::ProjectMembers;
+use crate::resolver::ResolverKind;
 
 impl Service {
     /// 本文の `@名前` をメンション記法に変換する。変換できなかった `@` は本文のまま残して返す。

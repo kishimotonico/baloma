@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::client::{BacklogClient, RateLimitNotice};
 use crate::config::{self, LoadedConfig, ResolvedConfig};
-use crate::error::{BalomaError, ErrorKind};
+use crate::error::{BalomaError, ErrorKind, Reason};
 pub use crate::issue_key::{ClearableIssueKey, IssueKey};
 use crate::models::User;
 use crate::permission::{Action, Permission, PermissionLayers, Resource};
@@ -27,14 +27,12 @@ pub use attachment::{
 pub use comment::{CommentAddInput, CommentEditInput, CommentListInput};
 pub use issue::{
     CustomFieldAssignment, IssueAttrs, IssueCreateInput, IssueListInput, IssueUpdateInput,
+    no_changes_error,
 };
 
 const PAGE_SIZE: u32 = 100;
 const MAX_COUNT: u32 = 100;
 const DEFAULT_COUNT: u32 = 20;
-
-const ISSUE_NOT_FOUND_HINT: &str =
-    "課題キーを確認するか、baloma issue list で一覧を確認してください";
 
 /// 各操作が要求する権限(docs/config.md「権限制御」の権限表に対応)。
 const ISSUE_READ: Permission = Permission::new(Resource::Issue, Action::Read);
@@ -52,8 +50,9 @@ fn with_issue_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
     if err.kind == ErrorKind::NotFound {
         err.with_message_and_hint(
             format!("課題が見つかりません: {issue_key}"),
-            Some(ISSUE_NOT_FOUND_HINT.to_string()),
+            Some("課題キーを確認するか、課題の一覧で確認してください".to_string()),
         )
+        .with_reason(Reason::IssueNotFound)
     } else {
         err
     }
@@ -142,11 +141,16 @@ impl Service {
         match project {
             Some(key) => Ok(key),
             None => {
-                let raw = self
-                    .resolved
-                    .default_project
-                    .clone()
-                    .ok_or_else(BalomaError::project_required)?;
+                let raw = self.resolved.default_project.clone().ok_or_else(|| {
+                    BalomaError::new(
+                        ErrorKind::ProjectRequired,
+                        "プロジェクトが指定されていません",
+                        Some(
+                            "プロジェクトを指定するか、設定の default_project を設定してください"
+                                .to_string(),
+                        ),
+                    )
+                })?;
                 ProjectKey::parse_relaxed(&raw).map_err(|_| {
                     BalomaError::config_invalid_with_hint(
                         format!("default_project の値が不正です: {raw}"),

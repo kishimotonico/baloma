@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ErrorKind};
 use crate::issue_key::IssueKey;
 use crate::models::{ChangeLogEntry, Comment, Issue, issue_url};
 use crate::service::Service;
@@ -87,7 +87,7 @@ pub async fn export_issues(
         Err(err) => {
             if keys.len() > 1 {
                 let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
-                return Err(BalomaError::export_fetch_failed(&key_strings, err));
+                return Err(fetch_failed(&key_strings, err));
             }
             return Err(err);
         }
@@ -195,7 +195,48 @@ fn replace_error(message: String, replaced_keys: &[String], all_keys: &[String])
         .filter(|key| !replaced_keys.contains(key))
         .cloned()
         .collect();
-    BalomaError::export_replace_failed(message, replaced_keys, &pending_keys)
+    let message = format!(
+        "{message}(置換済み: {}、未置換: {})",
+        format_key_list(replaced_keys),
+        format_key_list(&pending_keys),
+    );
+    BalomaError::new(
+        ErrorKind::InternalError,
+        message,
+        Some(
+            "未置換の課題を再エクスポートし、置換済みの課題が意図どおりか確認してください"
+                .to_string(),
+        ),
+    )
+    .with_details(progress_details(replaced_keys, &pending_keys))
+}
+
+/// 出力先へ置換する前に失敗したときのエラー。原因のエラーに「置換済みは無い」ことを補う。
+fn fetch_failed(issue_keys: &[String], cause: BalomaError) -> BalomaError {
+    let message = format!(
+        "エクスポートに失敗しました(出力先はまだ置き換えていません): {}",
+        cause.message
+    );
+    let hint = cause.hint.clone();
+    cause
+        .with_message_and_hint(message, hint)
+        .with_details(progress_details(&[], issue_keys))
+}
+
+/// 置換済みと未置換の課題キー。`--json` の `error.details` に出す
+fn progress_details(replaced_keys: &[String], pending_keys: &[String]) -> serde_json::Value {
+    serde_json::json!({
+        "replacedIssueKeys": replaced_keys,
+        "pendingIssueKeys": pending_keys,
+    })
+}
+
+fn format_key_list(keys: &[String]) -> String {
+    if keys.is_empty() {
+        "なし".to_string()
+    } else {
+        keys.join(", ")
+    }
 }
 
 /// 課題キーの重複を取り除く(順序は維持)。プロジェクトキーは `IssueKey` が

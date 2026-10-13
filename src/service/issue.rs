@@ -1,15 +1,17 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use super::attachment::AttachmentOperation;
 use super::attachment::{attachment_id_params, registered_attachments, validate_attachment_files};
 use super::{
     ATTACHMENT_WRITE, COMMENT_WRITE, ClearableIssueKey, ISSUE_READ, ISSUE_WRITE, IssueKey,
     MAX_COUNT, PAGE_SIZE, ProjectKey, Service, clamp_count, with_issue_context,
 };
 use crate::client::Param;
-use crate::error::{AttachmentOperation, BalomaError, ResolverKind};
+use crate::error::{BalomaError, Reason};
 use crate::mention::Unresolved;
 use crate::models::Issue;
+use crate::resolver::ResolverKind;
 use crate::resolver::{CustomFieldDef, custom_field_item_id};
 
 const DEFAULT_PRIORITY: &str = "中";
@@ -399,7 +401,7 @@ impl Service {
 
         // 通知は変更やコメントに付随するものなので、変更の有無の判定には含めない
         if params.is_empty() && input.attachment_paths.is_empty() {
-            return Err(BalomaError::no_changes_specified());
+            return Err(no_changes_error());
         }
 
         params.extend(
@@ -540,7 +542,10 @@ impl Service {
                 .resolve_custom_field(project_key, name)
                 .await?;
             if !custom_field_allows_multiple(definition.type_id) && values.len() > 1 {
-                return Err(BalomaError::custom_field_multiple_values(name));
+                return Err(BalomaError::invalid_request(
+                    format!("カスタム属性「{name}」は複数の値を持てません"),
+                    None,
+                ));
             }
 
             for value in values {
@@ -601,13 +606,19 @@ fn resolve_custom_field_value(
         1 | 2 => Ok(value.to_string()),
         3 => {
             if !is_valid_numeric(value) {
-                return Err(BalomaError::custom_field_invalid_numeric(field_name, value));
+                return Err(BalomaError::invalid_request(
+                    format!("カスタム属性「{field_name}」の値が数値ではありません: {value}"),
+                    Some("整数または小数(例: 42、42.5)で指定してください".to_string()),
+                ));
             }
             Ok(value.to_string())
         }
         4 => {
             if !is_valid_date(value) {
-                return Err(BalomaError::custom_field_invalid_date(field_name, value));
+                return Err(BalomaError::invalid_request(
+                    format!("カスタム属性「{field_name}」の日付の書式が不正です: {value}"),
+                    Some("yyyy-MM-dd 形式で指定してください(例: 2026-09-30)".to_string()),
+                ));
             }
             Ok(value.to_string())
         }
@@ -616,11 +627,22 @@ fn resolve_custom_field_value(
             Ok(item_id.to_string())
         }
         // Backlog が型を増やした場合。値の書式が分からないまま送ると
-        // 読めない英語のエラーになるので、ここで止めて api コマンドに逃がす
-        unknown => Err(BalomaError::custom_field_unsupported_type(
-            field_name, unknown,
-        )),
+        // 読めない英語のエラーになるので、ここで止めて汎用の API 呼び出しに逃がす
+        unknown => Err(BalomaError::invalid_request(
+            format!("カスタム属性「{field_name}」の型に対応していません (typeId: {unknown})"),
+            Some("この属性は Backlog API を直接呼び出して更新してください".to_string()),
+        )
+        .with_reason(Reason::UnsupportedCustomField)),
     }
+}
+
+/// 課題の更新で、変更する属性が1つもないときのエラー
+pub fn no_changes_error() -> BalomaError {
+    BalomaError::invalid_request(
+        "変更する属性が指定されていません",
+        Some("更新したい属性を1つ以上指定してください".to_string()),
+    )
+    .with_reason(Reason::NoIssueChanges)
 }
 
 fn is_valid_numeric(value: &str) -> bool {
@@ -1642,7 +1664,7 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
         assert!(err.message.contains("課題 PROJ-99 は作成しましたが"));
         assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
-        assert_attach_add_hint(&err, "PROJ-99");
+        assert_attach_retry_hint(&err, "PROJ-99");
     }
 
     #[tokio::test]
@@ -1752,6 +1774,6 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
         assert!(err.message.contains("課題 PROJ-99 は更新しましたが"));
         assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
-        assert_attach_add_hint(&err, "PROJ-99");
+        assert_attach_retry_hint(&err, "PROJ-99");
     }
 }

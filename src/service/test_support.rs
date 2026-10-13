@@ -4,7 +4,7 @@ use httpmock::prelude::*;
 use serde_json::json;
 
 use super::*;
-use crate::error::BalomaError;
+use crate::error::{BalomaError, Reason};
 
 /// テスト用の課題キー(必ず妥当な形式なので unwrap してよい)。
 pub(super) fn ik(s: &str) -> IssueKey {
@@ -238,8 +238,12 @@ pub(super) fn update_input_with_summary(summary: &str) -> IssueUpdateInput {
     }
 }
 
-pub(super) fn assert_attach_add_hint(err: &BalomaError, issue_key: &str) {
+pub(super) fn assert_attach_retry_hint(err: &BalomaError, issue_key: &str) {
     let hint = err.hint.as_deref().unwrap();
     assert!(hint.contains("再実行せず"));
-    assert!(hint.contains(&format!("baloma issue attach add {issue_key} <ファイル>")));
+    assert!(hint.contains(&format!("課題 {issue_key} に添付し直してください")));
+    assert!(matches!(
+        err.reason(),
+        Some(Reason::AttachmentNotRegistered { issue_key: key, .. }) if key == issue_key
+    ));
 }

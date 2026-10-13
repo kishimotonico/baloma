@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod hint;
 mod issue;
 mod permission;
 mod permission_edit;
@@ -96,13 +97,14 @@ pub fn command_path(cli: &Cli) -> String {
 
 pub async fn run(cli: Cli, env: &Environment) -> Result<i32, BalomaError> {
     let format = cli.output_format();
-    match cli.command {
+    let result = match cli.command {
         Command::Auth(args) => auth::run(args, env, format).await,
         Command::Permission(args) => permission::run(args, env, format).await,
         Command::Issue(args) => issue::run(*args, env, format).await,
         Command::Api(args) => api::run(args, env, format).await,
         Command::Stats(args) => stats::run(args, env, format).await,
-    }
+    };
+    result.map_err(hint::with_cli_hint)
 }
 
 /// 設定を読み込んで Service を作る。
