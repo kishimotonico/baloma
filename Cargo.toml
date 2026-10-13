@@ -41,6 +41,9 @@ pulldown-cmark = { version = "0.13.4", default-features = false }
 [dev-dependencies]
 httpmock = "0.8.3"
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1
