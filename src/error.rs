@@ -502,10 +502,13 @@ pub enum ResolverKind {
     Resolution,
     CustomField,
     CustomFieldItem,
+    Category,
+    Milestone,
+    Version,
 }
 
 impl ResolverKind {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Project => "プロジェクト",
             Self::Status => "状態",
@@ -516,6 +519,9 @@ impl ResolverKind {
             Self::Resolution => "完了理由",
             Self::CustomField => "カスタム属性",
             Self::CustomFieldItem => "カスタム属性の項目",
+            Self::Category => "カテゴリー",
+            Self::Milestone => "マイルストーン",
+            Self::Version => "発生バージョン",
         }
     }
 
@@ -545,7 +551,10 @@ impl ResolverKind {
             | Self::Status
             | Self::Assignee
             | Self::NotifyTarget
-            | Self::CustomField => Some(format!(
+            | Self::CustomField
+            | Self::Category
+            | Self::Milestone
+            | Self::Version => Some(format!(
                 "このプロジェクトの{}: {}",
                 self.label(),
                 format_candidates_list(candidates)
