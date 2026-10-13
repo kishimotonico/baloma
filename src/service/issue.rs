@@ -9,8 +9,8 @@ use super::{
 use crate::client::Param;
 use crate::error::{AttachmentOperation, BalomaError, ResolverKind};
 use crate::mention::Unresolved;
-use crate::models::{CustomFieldDefinition, Issue};
-use crate::resolver::custom_field_item_id;
+use crate::models::Issue;
+use crate::resolver::{CustomFieldDef, custom_field_item_id};
 
 const DEFAULT_PRIORITY: &str = "中";
 
@@ -110,17 +110,14 @@ impl Service {
         let project_key = self.resolve_project_key(input.project)?;
         self.permissions()
             .check_project(&project_key, &[ISSUE_READ])?;
-        let project_id = self
-            .resolver
-            .resolve_project_id(project_key.as_str())
-            .await?;
+        let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
         let mut params: Vec<Param> = vec![Param::new("projectId[]", project_id.to_string())];
 
         if input.statuses.is_empty() && !input.include_done {
             let status_ids = self
                 .resolver
-                .status_ids_excluding(project_key.as_str(), &self.resolved.done_statuses)
+                .status_ids_excluding(&project_key, &self.resolved.done_statuses)
                 .await?;
             if status_ids.is_empty() {
                 return Ok(IssueListResult {
@@ -135,7 +132,7 @@ impl Service {
             for status_name in &input.statuses {
                 let status_id = self
                     .resolver
-                    .resolve_status_id(project_key.as_str(), status_name)
+                    .resolve_status_id(&project_key, status_name)
                     .await?;
                 params.push(Param::new("statusId[]", status_id.to_string()));
             }
@@ -144,7 +141,7 @@ impl Service {
         for assignee in &input.assignees {
             let assignee_id = self
                 .resolver
-                .resolve_user_id(project_key.as_str(), assignee, ResolverKind::Assignee)
+                .resolve_user_id(&project_key, assignee, ResolverKind::Assignee)
                 .await?;
             params.push(Param::new("assigneeId[]", assignee_id.to_string()));
         }
@@ -237,14 +234,11 @@ impl Service {
         }
         self.permissions().check_project(&project_key, &required)?;
         validate_attachment_files(&input.attachment_paths).await?;
-        let project_id = self
-            .resolver
-            .resolve_project_id(project_key.as_str())
-            .await?;
+        let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
         let issue_type_id = self
             .resolver
-            .resolve_issue_type_id(project_key.as_str(), &input.issue_type)
+            .resolve_issue_type_id(&project_key, &input.issue_type)
             .await?;
 
         let priority_name = input.priority.as_deref().unwrap_or(DEFAULT_PRIORITY);
@@ -260,7 +254,7 @@ impl Service {
         let mut unresolved_mentions = Vec::new();
         if let Some(description) = input.description {
             let (description, unresolved) = self
-                .convert_mentions(project_key.as_str(), description, input.no_mention)
+                .convert_mentions(&project_key, description, input.no_mention)
                 .await?;
             unresolved_mentions = unresolved;
             params.push(Param::new("description", description));
@@ -269,7 +263,7 @@ impl Service {
         if let Some(assignee) = &input.assignee {
             let assignee_id = self
                 .resolver
-                .resolve_user_id(project_key.as_str(), assignee, ResolverKind::Assignee)
+                .resolve_user_id(&project_key, assignee, ResolverKind::Assignee)
                 .await?;
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
@@ -281,15 +275,12 @@ impl Service {
         )?);
 
         params.extend(
-            self.resolve_custom_field_params(project_key.as_str(), &input.fields)
+            self.resolve_custom_field_params(&project_key, &input.fields)
                 .await?,
         );
+        params.extend(self.issue_attr_params(&project_key, &input.attrs).await?);
         params.extend(
-            self.issue_attr_params(project_key.as_str(), &input.attrs)
-                .await?,
-        );
-        params.extend(
-            self.notified_user_params(project_key.as_str(), &input.notify)
+            self.notified_user_params(&project_key, &input.notify)
                 .await?,
         );
 
@@ -341,7 +332,7 @@ impl Service {
         let mut unresolved_mentions = Vec::new();
         if let Some(description) = input.description {
             let (description, unresolved) = self
-                .convert_mentions(project_key.as_str(), description, input.no_mention)
+                .convert_mentions(&project_key, description, input.no_mention)
                 .await?;
             unresolved_mentions = unresolved;
             params.push(Param::new("description", description));
@@ -350,7 +341,7 @@ impl Service {
         if let Some(issue_type) = &input.issue_type {
             let issue_type_id = self
                 .resolver
-                .resolve_issue_type_id(project_key.as_str(), issue_type)
+                .resolve_issue_type_id(&project_key, issue_type)
                 .await?;
             params.push(Param::new("issueTypeId", issue_type_id.to_string()));
         }
@@ -358,7 +349,7 @@ impl Service {
         if let Some(status) = &input.status {
             let status_id = self
                 .resolver
-                .resolve_status_id(project_key.as_str(), status)
+                .resolve_status_id(&project_key, status)
                 .await?;
             params.push(Param::new("statusId", status_id.to_string()));
         }
@@ -371,7 +362,7 @@ impl Service {
         if let Some(assignee) = &input.assignee {
             let assignee_id = self
                 .resolver
-                .resolve_user_id(project_key.as_str(), assignee, ResolverKind::Assignee)
+                .resolve_user_id(&project_key, assignee, ResolverKind::Assignee)
                 .await?;
             params.push(Param::new("assigneeId", assignee_id.to_string()));
         }
@@ -392,18 +383,15 @@ impl Service {
         )?);
 
         params.extend(
-            self.resolve_custom_field_params(project_key.as_str(), &input.fields)
+            self.resolve_custom_field_params(&project_key, &input.fields)
                 .await?,
         );
-        params.extend(
-            self.issue_attr_params(project_key.as_str(), &input.attrs)
-                .await?,
-        );
+        params.extend(self.issue_attr_params(&project_key, &input.attrs).await?);
 
         let mut comment_unresolved_mentions = Vec::new();
         if let Some(comment) = input.comment {
             let (comment, unresolved) = self
-                .convert_mentions(project_key.as_str(), comment, input.no_mention)
+                .convert_mentions(&project_key, comment, input.no_mention)
                 .await?;
             comment_unresolved_mentions = unresolved;
             params.push(Param::new("comment", comment));
@@ -415,7 +403,7 @@ impl Service {
         }
 
         params.extend(
-            self.notified_user_params(project_key.as_str(), &input.notify)
+            self.notified_user_params(&project_key, &input.notify)
                 .await?,
         );
 
@@ -455,7 +443,7 @@ impl Service {
 
     async fn issue_attr_params(
         &self,
-        project_key: &str,
+        project_key: &ProjectKey,
         attrs: &IssueAttrs,
     ) -> Result<Vec<Param>, BalomaError> {
         let mut params = Vec::new();
@@ -539,7 +527,7 @@ impl Service {
 
     async fn resolve_custom_field_params(
         &self,
-        project_key: &str,
+        project_key: &ProjectKey,
         fields: &[CustomFieldAssignment],
     ) -> Result<Vec<Param>, BalomaError> {
         let mut params = Vec::new();
@@ -601,7 +589,7 @@ fn custom_field_allows_multiple(type_id: u64) -> bool {
 }
 
 fn resolve_custom_field_value(
-    field: &CustomFieldDefinition,
+    field: &CustomFieldDef,
     field_name: &str,
     value: &str,
 ) -> Result<String, BalomaError> {
@@ -770,7 +758,7 @@ mod tests {
         // count+1 件返ると has_more=true で count 件に切り詰める
         let server = MockServer::start();
         project_mocks(&server);
-        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let issues: Vec<_> = (1..=21)
             .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
@@ -810,7 +798,7 @@ mod tests {
         // count 件以下なら has_more=false
         let server = MockServer::start();
         project_mocks(&server);
-        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let issues: Vec<_> = (1..=5)
             .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
@@ -849,7 +837,7 @@ mod tests {
     async fn list_issues_count_100_probes_next_page_and_detects_more() {
         let server = MockServer::start();
         project_mocks(&server);
-        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let issues: Vec<_> = (1..=100)
             .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
@@ -900,7 +888,7 @@ mod tests {
     async fn list_issues_count_100_is_not_more_at_exact_boundary() {
         let server = MockServer::start();
         project_mocks(&server);
-        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let issues: Vec<_> = (1..=100)
             .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
@@ -950,7 +938,7 @@ mod tests {
     async fn list_issues_include_done_does_not_filter_by_status() {
         let server = MockServer::start();
         project_mocks(&server);
-        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -1020,7 +1008,7 @@ mod tests {
             then.status(200).json_body(json!([]));
         });
 
-        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let result = service
             .list_issues(IssueListInput {
@@ -1043,7 +1031,7 @@ mod tests {
     async fn list_issues_explicit_status_ignores_done_filter() {
         let server = MockServer::start();
         project_mocks(&server);
-        let (service, _home, _env_guard) = service_with_isolated_cache(&server).await;
+        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -1076,7 +1064,7 @@ mod tests {
     async fn create_issue_defaults_priority_to_medium() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -1120,7 +1108,7 @@ mod tests {
     async fn create_issue_resolves_type_priority_and_assignee() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -1161,7 +1149,7 @@ mod tests {
     async fn create_issue_sends_custom_fields_by_type() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -1220,7 +1208,7 @@ mod tests {
     async fn create_issue_rejects_multiple_values_for_single_field() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let err = service
             .create_issue(IssueCreateInput {
@@ -1255,7 +1243,7 @@ mod tests {
     async fn create_issue_sends_parent_and_dates() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         server.mock(|when, then| {
             when.method(GET)
@@ -1303,7 +1291,7 @@ mod tests {
     async fn create_issue_clears_parent_and_dates_with_empty_string() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -1344,7 +1332,7 @@ mod tests {
     async fn create_issue_rejects_invalid_due_date() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let err = service
             .create_issue(IssueCreateInput {
@@ -1377,7 +1365,7 @@ mod tests {
     async fn update_issue_resolves_resolution_and_sends_id_zero() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -1417,7 +1405,7 @@ mod tests {
     async fn update_issue_resolution_not_found_lists_candidates() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let err = service
             .update_issue(IssueUpdateInput {
@@ -1453,7 +1441,7 @@ mod tests {
     async fn update_issue_clears_resolution_with_empty_string() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -1494,7 +1482,7 @@ mod tests {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -1527,7 +1515,7 @@ mod tests {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -1552,7 +1540,7 @@ mod tests {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let err = service
             .update_issue(attr_update_input(IssueAttrs {
@@ -1586,7 +1574,7 @@ mod tests {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let err = service
             .update_issue(attr_update_input(IssueAttrs {
@@ -1612,7 +1600,7 @@ mod tests {
     async fn create_issue_sends_uploaded_attachment_ids() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let upload = mock_upload(&server);
 
@@ -1638,7 +1626,7 @@ mod tests {
     async fn create_issue_rejects_unregistered_attachment() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         mock_upload(&server);
         server.mock(|when, then| {
@@ -1660,7 +1648,7 @@ mod tests {
     #[tokio::test]
     async fn create_issue_validates_attachment_before_any_request() {
         let server = MockServer::start();
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let empty = dir.path().join("empty.txt");
         std::fs::write(&empty, b"").unwrap();
@@ -1678,7 +1666,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_with_only_attach_is_a_change() {
         let server = MockServer::start();
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/PROJ-99/attachments");
@@ -1710,7 +1698,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_sends_comment_and_attachment_in_one_request() {
         let server = MockServer::start();
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/PROJ-99/attachments");
@@ -1741,7 +1729,7 @@ mod tests {
     async fn update_issue_rejects_unregistered_attachment() {
         // 既存の添付だけが残り、送った添付が黙って無視された場合
         let server = MockServer::start();
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/PROJ-99/attachments");

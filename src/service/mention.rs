@@ -1,14 +1,15 @@
-use super::Service;
+use super::{ProjectKey, Service};
 use crate::client::Param;
 use crate::error::{BalomaError, ResolverKind};
-use crate::mention::{self, Unresolved};
+use crate::mention::{self, MentionKind, MentionTarget, Unresolved};
+use crate::resolver::ProjectMembers;
 
 impl Service {
     /// 本文の `@名前` をメンション記法に変換する。変換できなかった `@` は本文のまま残して返す。
     /// 候補はまずキャッシュで試し、見つからない `@` があればユーザーとチームを1回だけ更新して変換し直す
     pub(super) async fn convert_mentions(
         &self,
-        project_key: &str,
+        project_key: &ProjectKey,
         text: String,
         no_mention: bool,
     ) -> Result<(String, Vec<Unresolved>), BalomaError> {
@@ -23,14 +24,11 @@ impl Service {
             return Ok((text, Vec::new()));
         }
 
-        let (targets, cached) = self.resolver.mention_targets(project_key).await?;
-        let mut converted = mention::convert(&text, format, &targets);
-        if !converted.unresolved.is_empty() && cached.any() {
-            let targets = self
-                .resolver
-                .refresh_mention_targets(project_key, cached)
-                .await?;
-            converted = mention::convert(&text, format, &targets);
+        let members = self.resolver.project_members(project_key, false).await?;
+        let mut converted = mention::convert(&text, format, &mention_targets(&members));
+        if !converted.unresolved.is_empty() && members.cached {
+            let members = self.resolver.project_members(project_key, true).await?;
+            converted = mention::convert(&text, format, &mention_targets(&members));
         }
         Ok((converted.text, converted.unresolved))
     }
@@ -38,7 +36,7 @@ impl Service {
     /// `--notify` の名前を解決し、重複を除いた `notifiedUserId[]` を返す。
     pub(super) async fn notified_user_params(
         &self,
-        project_key: &str,
+        project_key: &ProjectKey,
         names: &[String],
     ) -> Result<Vec<Param>, BalomaError> {
         let ids = self.resolve_notify_ids(project_key, names).await?;
@@ -50,7 +48,7 @@ impl Service {
 
     pub(super) async fn resolve_notify_ids(
         &self,
-        project_key: &str,
+        project_key: &ProjectKey,
         names: &[String],
     ) -> Result<Vec<u64>, BalomaError> {
         let mut ids: Vec<u64> = Vec::new();
@@ -65,6 +63,22 @@ impl Service {
         }
         Ok(ids)
     }
+}
+
+fn mention_targets(members: &ProjectMembers) -> Vec<MentionTarget> {
+    let users = members.users.iter().map(|user| MentionTarget {
+        kind: MentionKind::User,
+        id: user.id,
+        label: user.display_id(),
+        names: user.names().map(String::from).collect(),
+    });
+    let teams = members.teams.iter().map(|team| MentionTarget {
+        kind: MentionKind::Team,
+        id: team.id,
+        label: team.name.clone(),
+        names: vec![team.name.clone()],
+    });
+    users.chain(teams).collect()
 }
 
 #[cfg(test)]
@@ -154,7 +168,7 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "メンションなし");
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let result = service
             .add_comment(comment_add_input("メンションなし", false))
@@ -174,7 +188,7 @@ mod tests {
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let text = "連絡先は foo@example.com と `@sato` です";
         let post = comment_post(&server, text);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         service
             .add_comment(comment_add_input(text, false))
@@ -191,7 +205,7 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "<@U3> さん、<@T7> に共有します");
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let result = service
             .add_comment(comment_add_input(
@@ -213,7 +227,7 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "@sato です");
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let result = service
             .add_comment(comment_add_input("@sato です", true))
@@ -232,7 +246,7 @@ mod tests {
         let backlog_server = MockServer::start();
         mention_mocks(&backlog_server, "backlog", mention_users());
         let post = comment_post(&backlog_server, "{code}@sato{/code} <@U3>");
-        let (service, _home, _guard) = service_with_isolated_cache(&backlog_server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&backlog_server).await;
         service
             .add_comment(comment_add_input("{code}@sato{/code} @sato", false))
             .await
@@ -243,7 +257,7 @@ mod tests {
         let markdown_server = MockServer::start();
         mention_mocks(&markdown_server, "markdown", mention_users());
         let post = comment_post(&markdown_server, "{code}<@U3>{/code} <@U3>");
-        let (service, _home, _guard) = service_with_isolated_cache(&markdown_server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&markdown_server).await;
         service
             .add_comment(comment_add_input("{code}@sato{/code} @sato", false))
             .await
@@ -256,7 +270,7 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "@nobody と <@U3>");
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let result = service
             .add_comment(comment_add_input("@nobody と @sato", false))
@@ -274,7 +288,7 @@ mod tests {
         let server = MockServer::start();
         let mut mocks = mention_mocks(&server, "markdown", mention_users());
         let first = comment_post(&server, "<@U3>");
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         service
             .add_comment(comment_add_input("@sato", false))
             .await
@@ -319,7 +333,7 @@ mod tests {
             ]),
         );
         let post = comment_post(&server, "@佐藤 さん");
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let result = service
             .add_comment(comment_add_input("@佐藤 さん", false))
@@ -341,11 +355,12 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "<@U3>");
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         service
             .add_comment(comment_add_input("@sato", false))
             .await
             .unwrap();
+        drop(service);
 
         let second_service = service_for(&server);
         second_service
@@ -370,7 +385,7 @@ mod tests {
             then.status(200)
                 .json_body(comment_response(456, "<@U3> と @x"));
         });
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mut input = edit_input(Some("@sato と @x"), &[]);
         let result = service.edit_comment(input.clone()).await.unwrap();
@@ -407,7 +422,7 @@ mod tests {
                 .form_urlencoded_tuple("description", "<@U3> お願いします @unknown");
             then.status(200).json_body(created_issue_json());
         });
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let result = service
             .create_issue(IssueCreateInput {
@@ -443,7 +458,7 @@ mod tests {
                 .form_urlencoded_tuple("description", "<@T7> 確認");
             then.status(200).json_body(created_issue_json());
         });
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mut input = update_input_with_summary("");
         input.summary = None;
@@ -465,7 +480,7 @@ mod tests {
                 .form_urlencoded_tuple("comment", "<@T7> 確認 @unknown");
             then.status(200).json_body(created_issue_json());
         });
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mut input = update_input_with_summary("新件名");
         input.comment = Some("@開発チーム 確認 @unknown".to_string());
@@ -483,7 +498,7 @@ mod tests {
     async fn update_issue_with_only_comment_sends_comment_and_notify() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -506,7 +521,7 @@ mod tests {
     async fn notify_unknown_user_is_reported_as_notify_target() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let err = service
             .edit_comment(edit_input(None, &["存在しない"]))
@@ -520,7 +535,7 @@ mod tests {
     async fn add_comment_sends_deduplicated_notified_users() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -555,7 +570,7 @@ mod tests {
         let server = MockServer::start();
         notify_user_mocks(&server);
         write_project_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -592,7 +607,7 @@ mod tests {
     async fn update_issue_sends_notified_users_with_changes() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -614,7 +629,7 @@ mod tests {
     async fn update_issue_with_only_notify_is_no_changes() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
 
         let mock = server.mock(|when, then| {
             when.method(PATCH).path("/api/v2/issues/PROJ-99");
