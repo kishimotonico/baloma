@@ -1,11 +1,11 @@
 use clap::{Args, ValueEnum};
 
-use super::{CLI_HELP_TEMPLATE, open_service};
+use super::open_service;
 
 use crate::client::Param;
 use crate::environment::Environment;
 use crate::error::BalomaError;
-use crate::output::{Output, OutputFormat};
+use crate::output::Output;
 use crate::service::ApiRequestInput;
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -31,14 +31,8 @@ impl HttpMethod {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
 pub struct ApiArgs {
     /// API のパス(/api/v2/ からの相対パス。例: /users、/projects/PROJ/categories)
-    #[arg(help_heading = "引数")]
     pub path: String,
 
     /// HTTP メソッド(既定 GET)
@@ -56,16 +50,7 @@ pub struct ApiArgs {
     pub params: Vec<String>,
 }
 
-pub async fn run(
-    args: ApiArgs,
-    env: &Environment,
-    format: OutputFormat,
-) -> Result<i32, BalomaError> {
-    let output = Output::new(format);
-    api_request(args, env, &output).await.map(|_| 0)
-}
-
-async fn api_request(args: ApiArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+pub async fn run(args: ApiArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let service = open_service(env, output)?;
     let params = parse_api_params(&args.params)?;
     let response = service
@@ -75,8 +60,7 @@ async fn api_request(args: ApiArgs, env: &Environment, output: &Output) -> Resul
             params,
         })
         .await?;
-    output.write_api_response(&response)?;
-    Ok(())
+    output.write_api_response(&response)
 }
 
 fn parse_api_params(params: &[String]) -> Result<Vec<Param>, BalomaError> {
@@ -101,12 +85,10 @@ fn parse_api_params(params: &[String]) -> Result<Vec<Param>, BalomaError> {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
-
     use crate::cli::Cli;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(args)
+        crate::cli::parse_from(args).map(|(cli, _)| cli)
     }
 
     #[test]

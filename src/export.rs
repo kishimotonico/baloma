@@ -10,7 +10,8 @@ use serde::Serialize;
 
 use crate::error::{BalomaError, ErrorKind};
 use crate::issue_key::IssueKey;
-use crate::models::{ChangeLogEntry, Comment, Issue, issue_url};
+use crate::models::{ChangeLogEntry, Comment, Issue};
+use crate::output::issue_url;
 use crate::service::Service;
 
 #[derive(Debug, Clone)]
@@ -545,7 +546,6 @@ mod tests {
                 id: 2,
                 user_id: Some("yamada".to_string()),
                 name: "山田太郎".to_string(),
-                mail_address: None,
                 nulab_account: None,
             }),
             category: vec![],
@@ -561,7 +561,6 @@ mod tests {
                 id: 1,
                 user_id: Some("admin".to_string()),
                 name: "admin".to_string(),
-                mail_address: None,
                 nulab_account: None,
             },
             created: "2026-07-23T06:10:15Z".to_string(),
@@ -569,7 +568,6 @@ mod tests {
                 id: 1,
                 user_id: Some("admin".to_string()),
                 name: "admin".to_string(),
-                mail_address: None,
                 nulab_account: None,
             },
             updated: "2026-07-30T08:09:49Z".to_string(),
@@ -653,7 +651,6 @@ mod tests {
             id: 2,
             user_id: Some("sato".to_string()),
             name: "佐藤花子".to_string(),
-            mail_address: None,
             nulab_account: None,
         };
         let comment = Comment {
@@ -707,7 +704,6 @@ mod tests {
                 id: 1,
                 user_id: Some("a".to_string()),
                 name: "a".to_string(),
-                mail_address: None,
                 nulab_account: None,
             },
             created: "2026-07-29T10:15:06Z".to_string(),

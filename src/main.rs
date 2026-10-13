@@ -1,4 +1,3 @@
-use clap::Parser;
 use tracing::Instrument;
 
 use baloma::cli;
@@ -9,20 +8,19 @@ use baloma::output::{Output, OutputFormat};
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let env = Environment::from_process();
-    let cli = match cli::Cli::try_parse() {
-        Ok(cli) => cli,
+    let (cli, command) = match cli::parse_from(std::env::args_os()) {
+        Ok(parsed) => parsed,
         Err(err) => return handle_parse_error(err, &env),
     };
 
-    let command = cli::command_path(&cli);
     init_logging(cli.verbose, &env);
 
     let output = Output::new(cli.output_format());
 
     async {
         logging::log_startup();
-        match cli::run(cli, &env).await {
-            Ok(exit_code) => exit_code_from_i32(exit_code),
+        match cli::run(cli, &env, &output).await {
+            Ok(()) => std::process::ExitCode::SUCCESS,
             Err(err) => {
                 if err.is_broken_pipe() {
                     std::process::ExitCode::SUCCESS
@@ -38,9 +36,6 @@ async fn main() -> std::process::ExitCode {
     .await
 }
 
-/// clap のパース失敗を扱う。ヘルプ・バージョン表示は従来どおり clap 自身に出力・終了させる。
-/// それ以外は `--json` の有無で、JSON エラーエンベロープか従来どおりの clap 出力かを切り替える。
-/// どちらの経路でもファイルログには記録する(コマンド名が分からないため `unknown` を使う)。
 fn init_logging(verbose: bool, env: &Environment) {
     logging::init(
         verbose,
@@ -49,6 +44,9 @@ fn init_logging(verbose: bool, env: &Environment) {
     );
 }
 
+/// clap のパース失敗を扱う。ヘルプ・バージョン表示は従来どおり clap 自身に出力・終了させる。
+/// それ以外は `--json` の有無で、JSON エラーエンベロープか従来どおりの clap 出力かを切り替える。
+/// どちらの経路でもファイルログには記録する(コマンド名が分からないため `unknown` を使う)。
 fn handle_parse_error(err: clap::Error, env: &Environment) -> std::process::ExitCode {
     use clap::error::ErrorKind as ClapErrorKind;
 

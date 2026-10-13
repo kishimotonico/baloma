@@ -322,7 +322,7 @@ baloma stats --json
 
 ## JSON 出力の構造
 
-`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。一覧系では `meta` に件数情報が入ります。
+`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。
 
 ```json
 {
@@ -330,6 +330,13 @@ baloma stats --json
   "meta": { "count": 20, "hasMore": true }
 }
 ```
+
+`data` の形は Backlog API のレスポンスをそのまま写さず、コマンドをまたいで揃えます。
+
+- 値のない項目もキーは省かず、`null` か空の配列を入れる
+- ユーザー(担当者・作成者など)はどこでも `{"id", "userId", "uniqueId", "name"}`。`userId` と `uniqueId` は持たないアカウントでは `null`
+- 課題の種別・状態・優先度・カテゴリー・マイルストーン・発生バージョン・完了理由は名前で返す。カスタム属性は `{"name", "value"}` の配列で、値は `--field` と同じ表記(リスト系は項目名、複数なら配列)
+- コメントは `comment list` / `add` / `edit` で同じ形(`id`・`content`・`createdUser`・`created`・`updated`・`permalink`・`attachments`)。`attachments` はそのコメントで添付したファイルの `{"id", "name"}`
 
 ## エラー出力
 
