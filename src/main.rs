@@ -1,4 +1,3 @@
-use clap::Parser;
 use tracing::Instrument;
 
 use baloma::cli;
@@ -9,20 +8,19 @@ use baloma::output::{Output, OutputFormat};
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let env = Environment::from_process();
-    let cli = match cli::Cli::try_parse() {
-        Ok(cli) => cli,
+    let (cli, command) = match cli::parse_from(std::env::args_os()) {
+        Ok(parsed) => parsed,
         Err(err) => return handle_parse_error(err, &env),
     };
 
-    let command = cli::command_path(&cli);
     init_logging(cli.verbose, &env);
 
     let output = Output::new(cli.output_format());
 
     async {
         logging::log_startup();
-        match cli::run(cli, &env).await {
-            Ok(exit_code) => exit_code_from_i32(exit_code),
+        match cli::run(cli, &env, &output).await {
+            Ok(()) => std::process::ExitCode::SUCCESS,
             Err(err) => {
                 if err.is_broken_pipe() {
                     std::process::ExitCode::SUCCESS

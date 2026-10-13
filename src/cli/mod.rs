@@ -15,23 +15,18 @@ use crate::output::{Output, OutputFormat};
 use crate::service::Service;
 
 /// clap の既定テンプレートは英語の見出しを含むため、見出しごと日本語で組み立てる。
-/// 組み込みの `-h` / `-V` も無効化して各コマンドで日本語の説明を定義している。
+/// 組み込みの `-h` / `-V` も無効化して日本語の説明で定義し直している。
 const HELP_TEMPLATE: &str = "\
 {about-with-newline}
 使い方: {usage}
 
 {all-args}";
 
-pub(crate) const CLI_HELP_TEMPLATE: &str = HELP_TEMPLATE;
-
 #[derive(Parser)]
 #[command(
     name = "baloma",
     about = "Backlog の課題を読み書きする CLI",
     version,
-    help_template = HELP_TEMPLATE,
-    subcommand_help_heading = "サブコマンド",
-    next_help_heading = "オプション",
     disable_help_flag = true,
     disable_version_flag = true,
     disable_help_subcommand = true,
@@ -78,31 +73,60 @@ impl Cli {
     }
 }
 
-pub fn command_path(cli: &Cli) -> String {
-    match &cli.command {
-        Command::Auth(args) => {
-            let subcommand = match args.command {
-                auth::AuthCommand::Login => "login",
-                auth::AuthCommand::Logout => "logout",
-                auth::AuthCommand::Status => "status",
-            };
-            format!("auth {subcommand}")
-        }
-        Command::Permission(args) => permission::command_path(&args.command).to_string(),
-        Command::Issue(args) => issue::command_path(&args.command),
-        Command::Api(_) => "api".to_string(),
-        Command::Stats(_) => "stats".to_string(),
-    }
+/// 日本語の見出しとヘルプの書式を、サブコマンドを含むすべてのコマンドに付けた定義。
+/// clap は書式や見出しを子へ伝播しないため、組み立て後にツリーをたどって付ける。
+pub fn command() -> clap::Command {
+    use clap::CommandFactory;
+
+    localize(Cli::command())
 }
 
-pub async fn run(cli: Cli, env: &Environment) -> Result<i32, BalomaError> {
-    let format = cli.output_format();
+fn localize(command: clap::Command) -> clap::Command {
+    command
+        .help_template(HELP_TEMPLATE)
+        .subcommand_help_heading("サブコマンド")
+        .mut_args(|arg| {
+            if arg.get_help_heading().is_some() {
+                arg
+            } else if arg.is_positional() {
+                arg.help_heading("引数")
+            } else {
+                arg.help_heading("オプション")
+            }
+        })
+        .mut_subcommands(localize)
+}
+
+/// 引数を解釈し、ログに付けるコマンド名(`issue comment add` など)と組で返す。
+pub fn parse_from<I, T>(args: I) -> Result<(Cli, String), clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    use clap::FromArgMatches;
+
+    let matches = command().try_get_matches_from(args)?;
+    let cli = Cli::from_arg_matches(&matches)?;
+    Ok((cli, command_path(&matches)))
+}
+
+fn command_path(matches: &clap::ArgMatches) -> String {
+    let mut names = Vec::new();
+    let mut current = matches;
+    while let Some((name, sub)) = current.subcommand() {
+        names.push(name);
+        current = sub;
+    }
+    names.join(" ")
+}
+
+pub async fn run(cli: Cli, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let result = match cli.command {
-        Command::Auth(args) => auth::run(args, env, format).await,
-        Command::Permission(args) => permission::run(args, env, format).await,
-        Command::Issue(args) => issue::run(*args, env, format).await,
-        Command::Api(args) => api::run(args, env, format).await,
-        Command::Stats(args) => stats::run(args, env, format).await,
+        Command::Auth(args) => auth::run(args, env, output).await,
+        Command::Permission(args) => permission::run(args, env, output).await,
+        Command::Issue(args) => issue::run(*args, env, output).await,
+        Command::Api(args) => api::run(args, env, output).await,
+        Command::Stats(args) => stats::run(args, env, output),
     };
     result.map_err(hint::with_cli_hint)
 }
@@ -120,7 +144,8 @@ pub fn usage_error_from_clap<'a>(
     err: &clap::Error,
     args: impl IntoIterator<Item = &'a str>,
 ) -> crate::error::BalomaError {
-    let full_text = strip_ansi(&err.render().to_string());
+    // StyledStr の Display は装飾を含まない
+    let full_text = err.render().to_string();
     let message = clap_error_message(err, &full_text);
     let hint = clap_error_hint(args);
     crate::error::BalomaError::usage_error(message, Some(hint))
@@ -179,27 +204,6 @@ fn subcommand_path<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     path
 }
 
-/// clap のエラー出力は端末でのみ色付けされるが、念のため ANSI エスケープを除去してから使う。
-fn strip_ansi(input: &str) -> String {
-    let mut result = String::with_capacity(input.len());
-    let mut chars = input.chars();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            result.push(c);
-            continue;
-        }
-        if chars.as_str().starts_with('[') {
-            chars.next();
-            for c2 in chars.by_ref() {
-                if ('@'..='~').contains(&c2) {
-                    break;
-                }
-            }
-        }
-    }
-    result
-}
-
 /// argv に `--json` が含まれるかを判定する。`--` 以降(位置引数扱い)は見ない。
 pub fn json_flag_requested<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
     for arg in args {
@@ -228,10 +232,22 @@ mod tests {
     }
 
     fn usage_error_for(args: &[&str]) -> crate::error::BalomaError {
-        match Cli::try_parse_from(args) {
+        match parse_from(args) {
             Ok(_) => panic!("expected a parse error for {args:?}"),
             Err(err) => usage_error_from_clap(&err, args[1..].iter().copied()),
         }
+    }
+
+    #[test]
+    fn command_path_joins_subcommand_names() {
+        let path = |args: &[&str]| parse_from(args).unwrap().1;
+        assert_eq!(
+            path(&["baloma", "issue", "comment", "list", "PROJ-1"]),
+            "issue comment list"
+        );
+        assert_eq!(path(&["baloma", "--json", "auth", "status"]), "auth status");
+        assert_eq!(path(&["baloma", "api", "/users"]), "api");
+        assert_eq!(path(&["baloma", "stats"]), "stats");
     }
 
     #[test]
@@ -287,9 +303,15 @@ mod tests {
     }
 
     #[test]
-    fn usage_error_message_has_no_ansi_escapes() {
-        let baloma_err = usage_error_for(&["baloma", "issue", "view", "--unknown"]);
+    fn usage_error_message_has_no_ansi_escapes_even_when_colored() {
+        let args = ["baloma", "issue", "view", "--unknown"];
+        let err = command()
+            .color(clap::ColorChoice::Always)
+            .try_get_matches_from(args)
+            .unwrap_err();
+        assert!(err.render().ansi().to_string().contains('\u{1b}'));
 
+        let baloma_err = usage_error_from_clap(&err, args[1..].iter().copied());
         assert!(!baloma_err.message.contains('\u{1b}'));
         assert!(baloma_err.message.contains("--unknown"));
     }

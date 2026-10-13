@@ -1,6 +1,5 @@
 use clap::{Args, Subcommand};
 
-use super::CLI_HELP_TEMPLATE;
 use serde::Serialize;
 
 use crate::config::{self, ConfigSource, LoadedConfig};
@@ -12,12 +11,6 @@ use crate::secrets::ApiKey;
 use crate::service::Service;
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    subcommand_help_heading = "サブコマンド",
-    next_help_heading = "オプション"
-)]
 pub struct AuthArgs {
     #[command(subcommand)]
     pub command: AuthCommand,
@@ -33,16 +26,11 @@ pub enum AuthCommand {
     Status,
 }
 
-pub async fn run(
-    args: AuthArgs,
-    env: &Environment,
-    format: OutputFormat,
-) -> Result<i32, BalomaError> {
-    let output = Output::new(format);
+pub async fn run(args: AuthArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     match args.command {
-        AuthCommand::Login => login(env, &output).await.map(|_| 0),
-        AuthCommand::Logout => logout(env, &output).await.map(|_| 0),
-        AuthCommand::Status => status(env, &output).await.map(|_| 0),
+        AuthCommand::Login => login(env, output).await,
+        AuthCommand::Logout => logout(env, output),
+        AuthCommand::Status => status(env, output).await,
     }
 }
 
@@ -85,7 +73,7 @@ async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
     Ok(())
 }
 
-async fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
+fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let removed = match &env.paths.config_file {
         Some(path) => config::remove_api_key(path)?,
         None => false,

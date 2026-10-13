@@ -1,6 +1,6 @@
 use clap::{Args, Subcommand};
 
-use super::{CLI_HELP_TEMPLATE, open_service};
+use super::open_service;
 
 use crate::environment::Environment;
 use crate::error::BalomaError;
@@ -31,12 +31,6 @@ macro_rules! long_about_with_name_resolver_note {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    subcommand_help_heading = "サブコマンド",
-    next_help_heading = "オプション"
-)]
 pub struct IssueArgs {
     #[command(subcommand)]
     pub command: IssueCommand,
@@ -66,11 +60,6 @@ pub enum IssueCommand {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
 pub struct ListArgs {
     /// プロジェクトキー(省略時は設定の default_project)
     #[arg(long)]
@@ -102,19 +91,12 @@ pub struct ListArgs {
 }
 
 #[derive(Args)]
-#[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
 pub struct ViewArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
 pub struct CreateArgs {
     /// プロジェクトキー(省略時は設定の default_project)
     #[arg(long)]
@@ -141,14 +123,8 @@ pub struct CreateArgs {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
 pub struct UpdateArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// 件名
@@ -293,12 +269,6 @@ fn limit(count: Count, all: bool) -> Limit {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    subcommand_help_heading = "サブコマンド",
-    next_help_heading = "オプション"
-)]
 pub struct CommentArgs {
     #[command(subcommand)]
     pub command: CommentCommand,
@@ -318,14 +288,8 @@ pub enum CommentCommand {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
 pub struct CommentAddArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// 本文
@@ -350,24 +314,17 @@ pub struct CommentAddArgs {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション",
-    group(
-        clap::ArgGroup::new("edit_content")
-            .required(true)
-            .multiple(true)
-            .args(["body", "body_file", "notify"])
-    )
-)]
+#[command(group(
+    clap::ArgGroup::new("edit_content")
+        .required(true)
+        .multiple(true)
+        .args(["body", "body_file", "notify"])
+))]
 pub struct CommentEditArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// コメント ID
-    #[arg(help_heading = "引数")]
     pub comment_id: u64,
 
     /// 本文
@@ -388,11 +345,8 @@ pub struct CommentEditArgs {
 }
 
 #[derive(Args)]
-#[command(help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true, next_help_heading = "オプション")]
 pub struct CommentListArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// 取得件数(1〜100、既定 20)
@@ -405,12 +359,6 @@ pub struct CommentListArgs {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    subcommand_help_heading = "サブコマンド",
-    next_help_heading = "オプション"
-)]
 pub struct AttachArgs {
     #[command(subcommand)]
     pub command: AttachCommand,
@@ -427,37 +375,29 @@ pub enum AttachCommand {
 }
 
 #[derive(Args)]
-#[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
 pub struct AttachAddArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// 添付するファイル(1つ以上)
-    #[arg(required = true, help_heading = "引数")]
+    #[arg(required = true)]
     pub files: Vec<std::path::PathBuf>,
 }
 
 #[derive(Args)]
-#[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
 pub struct AttachListArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 }
 
 #[derive(Args)]
 #[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション",
     // 構造体への #[group] は全フィールドを巻き込み、必須の issue_key だけで
     // グループが満たされてしまうため、対象の引数だけで明示的に定義する
     group = clap::ArgGroup::new("selector").required(true).multiple(true)
 )]
 pub struct AttachDownloadArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// すべての添付ファイルをダウンロードする(`--id` / `--name` と併用不可)
@@ -478,14 +418,9 @@ pub struct AttachDownloadArgs {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
 pub struct ExportArgs {
     /// 課題キー(例: PROJ-123、複数指定可)
-    #[arg(required = true, help_heading = "引数")]
+    #[arg(required = true)]
     pub issue_keys: Vec<IssueKey>,
 
     /// 出力先ディレクトリ(既定は ~/.cache/baloma/export/)
@@ -501,66 +436,23 @@ pub struct ExportArgs {
     pub full: bool,
 }
 
-pub(crate) fn command_path(command: &IssueCommand) -> String {
-    match command {
-        IssueCommand::List(_) => "issue list".to_string(),
-        IssueCommand::View(_) => "issue view".to_string(),
-        IssueCommand::Create(_) => "issue create".to_string(),
-        IssueCommand::Update(_) => "issue update".to_string(),
-        IssueCommand::Export(_) => "issue export".to_string(),
-        IssueCommand::Comment(args) => {
-            let subcommand = match args.command {
-                CommentCommand::List(_) => "list",
-                CommentCommand::Add(_) => "add",
-                CommentCommand::Edit(_) => "edit",
-            };
-            format!("issue comment {subcommand}")
-        }
-        IssueCommand::Attach(args) => {
-            let subcommand = match args.command {
-                AttachCommand::List(_) => "list",
-                AttachCommand::Download(_) => "download",
-                AttachCommand::Add(_) => "add",
-            };
-            format!("issue attach {subcommand}")
-        }
-    }
-}
-
-pub async fn run(
-    args: IssueArgs,
-    env: &Environment,
-    format: OutputFormat,
-) -> Result<i32, BalomaError> {
-    let output = Output::new(format);
+pub async fn run(args: IssueArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     match args.command {
-        IssueCommand::List(list_args) => list(list_args, env, &output).await.map(|_| 0),
-        IssueCommand::View(view_args) => view(view_args, env, &output).await.map(|_| 0),
-        IssueCommand::Create(create_args) => {
-            issue_create(create_args, env, &output).await.map(|_| 0)
-        }
-        IssueCommand::Update(update_args) => {
-            issue_update(update_args, env, &output).await.map(|_| 0)
-        }
-        IssueCommand::Comment(comment_args) => match comment_args.command {
-            CommentCommand::List(list_args) => {
-                comment_list(list_args, env, &output).await.map(|_| 0)
-            }
-            CommentCommand::Add(add_args) => comment_add(add_args, env, &output).await.map(|_| 0),
-            CommentCommand::Edit(edit_args) => {
-                comment_edit(edit_args, env, &output).await.map(|_| 0)
-            }
+        IssueCommand::List(args) => list(args, env, output).await,
+        IssueCommand::View(args) => view(args, env, output).await,
+        IssueCommand::Create(args) => issue_create(args, env, output).await,
+        IssueCommand::Update(args) => issue_update(args, env, output).await,
+        IssueCommand::Comment(comment) => match comment.command {
+            CommentCommand::List(args) => comment_list(args, env, output).await,
+            CommentCommand::Add(args) => comment_add(args, env, output).await,
+            CommentCommand::Edit(args) => comment_edit(args, env, output).await,
         },
-        IssueCommand::Attach(attach_args) => match attach_args.command {
-            AttachCommand::List(list_args) => attach_list(list_args, env, &output).await.map(|_| 0),
-            AttachCommand::Download(download_args) => attach_download(download_args, env, &output)
-                .await
-                .map(|_| 0),
-            AttachCommand::Add(add_args) => attach_add(add_args, env, &output).await.map(|_| 0),
+        IssueCommand::Attach(attach) => match attach.command {
+            AttachCommand::List(args) => attach_list(args, env, output).await,
+            AttachCommand::Download(args) => attach_download(args, env, output).await,
+            AttachCommand::Add(args) => attach_add(args, env, output).await,
         },
-        IssueCommand::Export(export_args) => {
-            issue_export(export_args, env, &output).await.map(|_| 0)
-        }
+        IssueCommand::Export(args) => issue_export(args, env, output).await,
     }
 }
 
@@ -1002,12 +894,10 @@ async fn attach_download(
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
-
     use crate::cli::Cli;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(args)
+        crate::cli::parse_from(args).map(|(cli, _)| cli)
     }
 
     #[test]

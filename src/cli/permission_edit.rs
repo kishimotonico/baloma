@@ -43,7 +43,7 @@ pub(super) async fn run(
     args: EditArgs,
     env: &Environment,
     output: &Output,
-) -> Result<i32, BalomaError> {
+) -> Result<(), BalomaError> {
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         return Err(terminal_required());
     }
@@ -80,7 +80,7 @@ pub(super) async fn run(
     let existing = existing_entry(layers, file.layer, &target);
     let Some(changes) = change_lines(existing, &edit, ui.styler) else {
         output.note_styled_lines(&[String::new(), "変更はありません".to_string()]);
-        return Ok(0);
+        return Ok(());
     };
 
     let after = apply_edit(layers, &file, &edit);
@@ -118,7 +118,7 @@ pub(super) async fn run(
         }
     }
     output.note(format!("保存しました: {shown_path}"));
-    Ok(0)
+    Ok(())
 }
 
 struct PathDisplay<'a> {

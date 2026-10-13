@@ -1,42 +1,30 @@
 use clap::Args;
 use jiff::{Span, ToSpan};
 
-use super::CLI_HELP_TEMPLATE;
 use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::output::{Output, OutputFormat};
 use crate::stats;
 
 #[derive(Args)]
-#[command(
-    about = "API リクエストログを集計する",
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
+#[command(about = "API リクエストログを集計する")]
 pub struct StatsArgs {
     /// 集計する期間(既定: 24h)
     #[arg(long, value_name = "期間")]
     pub since: Option<String>,
 }
 
-pub async fn run(
-    args: StatsArgs,
-    env: &Environment,
-    format: OutputFormat,
-) -> Result<i32, BalomaError> {
+pub fn run(args: StatsArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let since = parse_since(args.since.as_deref())?;
     let result = match &env.paths.log_dir {
         Some(dir) => stats::aggregate(dir, since),
         None => stats::StatsResult::empty(),
     };
 
-    let output = Output::new(format);
-    match format {
+    match output.format() {
         OutputFormat::Text => output.write_stats_text(&result),
         OutputFormat::Json => output.write_json_data(&result),
-    }?;
-    Ok(0)
+    }
 }
 
 fn parse_since(since: Option<&str>) -> Result<Span, BalomaError> {
