@@ -277,64 +277,60 @@ impl Service {
             )
             .with_reason(Reason::NoCommentEdit));
         }
+        // 名前と自分の ID は本文を更新する前に解決し、失敗しても本文を変えずに終わらせる
         let notify_ids = self
             .resolve_notify_ids(issue_key.project_key(), &input.notify)
             .await?;
-
         let myself = if notify_ids.is_empty() {
             None
         } else {
             Some(self.resolver.resolve_myself_id().await?)
         };
 
-        let mut unresolved_mentions = Vec::new();
-        let mut comment = None;
         let body_updated = input.content.is_some();
-        if let Some(content) = input.content {
-            let (content, unresolved) = self
-                .convert_mentions(issue_key.project_key(), content, input.no_mention)
-                .await?;
-            unresolved_mentions = unresolved;
-            let params = vec![Param::new("content", content)];
-            comment = Some(
-                self.client
+        let (comment, unresolved_mentions) = match input.content {
+            Some(content) => {
+                let (content, unresolved) = self
+                    .convert_mentions(issue_key.project_key(), content, input.no_mention)
+                    .await?;
+                let params = vec![Param::new("content", content)];
+                let comment = self
+                    .client
                     .update_comment(&issue_key, input.comment_id, &params)
                     .await
-                    .map_err(|err| with_comment_edit_context(err, &issue_key))?,
-            );
-        }
-        let current = match comment {
-            Some(comment) => comment,
-            None => self
-                .client
-                .get_comment(&issue_key, input.comment_id)
-                .await
-                .map_err(|err| with_comment_edit_context(err, &issue_key))?,
-        };
-        let comment = if let Some(myself) = myself {
-            let params: Vec<Param> = notify_ids
-                .into_iter()
-                .filter(|id| {
-                    *id != myself && !current.notifications.iter().any(|n| n.user.id == *id)
-                })
-                .map(|id| Param::new("notifiedUserId[]", id.to_string()))
-                .collect();
-            if params.is_empty() {
-                current
-            } else {
-                self.client
-                    .add_comment_notification(&issue_key, input.comment_id, &params)
-                    .await
-                    .map_err(|err| {
-                        if body_updated {
-                            after_body_updated(err)
-                        } else {
-                            with_comment_edit_context(err, &issue_key)
-                        }
-                    })?
+                    .map_err(|err| with_comment_edit_context(err, &issue_key))?;
+                (comment, unresolved)
             }
+            None => {
+                let comment = self
+                    .client
+                    .get_comment(&issue_key, input.comment_id)
+                    .await
+                    .map_err(|err| with_comment_edit_context(err, &issue_key))?;
+                (comment, Vec::new())
+            }
+        };
+
+        // 自分と既存のお知らせ先を含めると API がエラーにするので除く
+        let params: Vec<Param> = notify_ids
+            .into_iter()
+            .filter(|id| Some(*id) != myself)
+            .filter(|id| !comment.notifications.iter().any(|n| n.user.id == *id))
+            .map(|id| Param::new("notifiedUserId[]", id.to_string()))
+            .collect();
+        let comment = if params.is_empty() {
+            comment
         } else {
-            current
+            self.client
+                .add_comment_notification(&issue_key, input.comment_id, &params)
+                .await
+                .map_err(|err| {
+                    if body_updated {
+                        after_body_updated(err)
+                    } else {
+                        with_comment_edit_context(err, &issue_key)
+                    }
+                })?
         };
 
         tracing::debug!(comment_id = input.comment_id, "comment edited");
