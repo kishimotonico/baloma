@@ -1,16 +1,11 @@
-use std::collections::BTreeSet;
-
 use clap::{Args, Subcommand};
-use serde::Serialize;
 
 use super::permission_edit;
 use crate::config;
 use crate::environment::Environment;
 use crate::error::BalomaError;
-use crate::output::{Output, OutputFormat, format_permission_table_lines};
-use crate::permission::{
-    LayerPermissions, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget,
-};
+use crate::output::{Meta, Output, json, text};
+use crate::permission::PermissionTarget;
 use crate::project_key::ProjectKey;
 
 #[derive(Args)]
@@ -66,98 +61,9 @@ pub async fn run(
 fn show(env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let layers = config::load(&env.paths, &env.vars)?.permissions;
 
-    match output.format() {
-        OutputFormat::Text => output.write_styled_lines(&show_text_lines(&layers)),
-        OutputFormat::Json => output.write_json_data(&show_json(&layers)),
-    }
-}
-
-fn show_text_lines(layers: &PermissionLayers) -> Vec<String> {
-    let path_label = |path: Option<&std::path::Path>| {
-        path.map_or("なし".to_string(), |path| path.display().to_string())
-    };
-    let mut lines = vec![
-        format!(
-            "グローバル設定: {}",
-            path_label(layers.global_config_path())
-        ),
-        format!("ローカル設定: {}", path_label(layers.local_config_path())),
-    ];
-
-    for target in layers.targets() {
-        lines.push(String::new());
-        lines.push(target.to_string());
-        lines.extend(format_permission_table_lines(
-            &target,
-            &layers.breakdown(&target),
-        ));
-    }
-    lines
-}
-
-fn permission_strings(permissions: &BTreeSet<Permission>) -> Vec<String> {
-    permissions.iter().map(Permission::to_string).collect()
-}
-
-fn show_json(layers: &PermissionLayers) -> ShowResult {
-    let targets = layers
-        .targets()
-        .into_iter()
-        .map(|target| {
-            let breakdown = layers.breakdown(&target);
-            TargetJson::new(&target, breakdown)
-        })
-        .collect();
-
-    ShowResult {
-        global_config_path: layers
-            .global_config_path()
-            .map(|path| path.display().to_string()),
-        local_config_path: layers
-            .local_config_path()
-            .map(|path| path.display().to_string()),
-        targets,
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ShowResult {
-    global_config_path: Option<String>,
-    local_config_path: Option<String>,
-    targets: Vec<TargetJson>,
-}
-
-#[derive(Serialize)]
-struct TargetJson {
-    target: String,
-    global: LayerJson,
-    local: Option<LayerJson>,
-    effective: Vec<String>,
-}
-
-impl TargetJson {
-    fn new(target: &PermissionTarget, breakdown: PermissionBreakdown) -> Self {
-        Self {
-            target: target.to_string(),
-            global: LayerJson::from(&breakdown.global),
-            local: breakdown.local.as_ref().map(LayerJson::from),
-            effective: permission_strings(&breakdown.effective),
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct LayerJson {
-    permissions: Vec<String>,
-    source: &'static str,
-}
-
-impl From<&LayerPermissions> for LayerJson {
-    fn from(layer: &LayerPermissions) -> Self {
-        Self {
-            permissions: permission_strings(&layer.permissions),
-            source: layer.source.as_str(),
-        }
-    }
+    output.write_styled(
+        Meta::none(),
+        || json::PermissionShowJson::new(&layers),
+        || text::permission_show_lines(&layers),
+    )
 }

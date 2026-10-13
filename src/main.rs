@@ -36,9 +36,6 @@ async fn main() -> std::process::ExitCode {
     .await
 }
 
-/// clap のパース失敗を扱う。ヘルプ・バージョン表示は従来どおり clap 自身に出力・終了させる。
-/// それ以外は `--json` の有無で、JSON エラーエンベロープか従来どおりの clap 出力かを切り替える。
-/// どちらの経路でもファイルログには記録する(コマンド名が分からないため `unknown` を使う)。
 fn init_logging(verbose: bool, env: &Environment) {
     logging::init(
         verbose,
@@ -47,6 +44,9 @@ fn init_logging(verbose: bool, env: &Environment) {
     );
 }
 
+/// clap のパース失敗を扱う。ヘルプ・バージョン表示は従来どおり clap 自身に出力・終了させる。
+/// それ以外は `--json` の有無で、JSON エラーエンベロープか従来どおりの clap 出力かを切り替える。
+/// どちらの経路でもファイルログには記録する(コマンド名が分からないため `unknown` を使う)。
 fn handle_parse_error(err: clap::Error, env: &Environment) -> std::process::ExitCode {
     use clap::error::ErrorKind as ClapErrorKind;
 

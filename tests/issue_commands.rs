@@ -1549,7 +1549,7 @@ fn issue_comment_edit_text_and_json() {
     let parsed: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&json_output.stdout).trim()).unwrap();
     assert_eq!(parsed["data"]["id"], 456);
-    assert!(parsed["data"].get("attachments").is_none());
+    assert_eq!(parsed["data"]["attachments"], json!([]));
     patch_mock.assert_calls(2);
 }
 

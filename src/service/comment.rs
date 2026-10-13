@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use super::attachment::{AttachedFile, attachment_id_params, validate_attachment_files};
 use super::attachment::{AttachmentOperation, not_registered};
+use super::attachment::{attachment_id_params, validate_attachment_files};
 use super::{
     ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, PAGE_SIZE, Service,
     with_issue_context,
@@ -84,7 +84,6 @@ pub struct CommentEditResult {
 pub struct CommentAddResult {
     pub comment: Comment,
     pub issue_key: IssueKey,
-    pub attachments: Vec<AttachedFile>,
     pub unresolved_mentions: Vec<Unresolved>,
 }
 
@@ -227,8 +226,7 @@ impl Service {
             .map_err(|err| with_issue_context(err, &issue_key))?;
 
         // changeLog にはサイズがないので、ファイル名で1対1に消し込む
-        let attachments = attachment_change_logs(&comment);
-        let mut remaining = attachments.iter().map(|a| &a.name).collect::<Vec<_>>();
+        let mut remaining = comment.attachments().map(|a| &a.name).collect::<Vec<_>>();
         let missing: Vec<String> = uploaded
             .iter()
             .filter(
@@ -258,7 +256,6 @@ impl Service {
         Ok(CommentAddResult {
             comment,
             issue_key,
-            attachments,
             unresolved_mentions,
         })
     }
@@ -340,20 +337,6 @@ impl Service {
             unresolved_mentions,
         })
     }
-}
-
-fn attachment_change_logs(comment: &Comment) -> Vec<AttachedFile> {
-    comment
-        .change_log
-        .iter()
-        .flatten()
-        .filter(|e| e.field == "attachment")
-        .filter_map(|e| e.attachment_info.as_ref())
-        .map(|info| AttachedFile {
-            id: info.id,
-            name: info.name.clone(),
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -842,9 +825,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.attachments.len(), 1);
-        assert_eq!(result.attachments[0].id, 501);
-        assert_eq!(result.attachments[0].name, "設計書.png");
+        let attachments: Vec<_> = result.comment.attachments().collect();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].id, 501);
+        assert_eq!(attachments[0].name, "設計書.png");
     }
 
     #[tokio::test]

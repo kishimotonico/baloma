@@ -4,7 +4,6 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use jiff::{Span, Timestamp, Zoned};
-use serde::Serialize;
 
 use crate::logging::parse_log_date;
 
@@ -12,8 +11,7 @@ const HTTP_REQUEST: &str = "HTTP request";
 const HTTP_REQUEST_FAILED: &str = "HTTP request failed";
 const STATUS_ERROR: &str = "error";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatsResult {
     pub total_requests: u64,
     pub by_command: BTreeMap<String, u64>,

@@ -390,7 +390,7 @@ fn export_json_manifest_format() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(parsed["meta"]["count"], 1);
-    let exports = parsed["data"]["exports"].as_array().unwrap();
+    let exports = parsed["data"].as_array().unwrap();
     assert_eq!(exports.len(), 1);
     assert_eq!(exports[0]["key"], "PROJ-123");
     assert!(exports[0]["dir"].as_str().unwrap().ends_with("PROJ-123"));

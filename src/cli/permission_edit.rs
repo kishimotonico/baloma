@@ -14,7 +14,8 @@ use crate::config::{self, ConfigLayer};
 use crate::environment::Environment;
 use crate::error::{BalomaError, ErrorKind};
 use crate::models::Project;
-use crate::output::{Output, format_permission_table_lines};
+use crate::output::Output;
+use crate::output::text::permission_table_lines;
 use crate::permission::{Permission, PermissionLayers, PermissionTarget};
 use crate::permission_edit::{
     Edit, LayerChoice, LayerFile, ProjectEntry, Row, Styler, TargetChoice, addable_projects,
@@ -89,10 +90,7 @@ pub(super) async fn run(
     lines.extend(changes);
     lines.push(String::new());
     lines.push(ui.styler.bold(&format!("保存後に {target} で有効な権限")));
-    lines.extend(format_permission_table_lines(
-        &target,
-        &after.breakdown(&target),
-    ));
+    lines.extend(permission_table_lines(&target, &after.breakdown(&target)));
     if file.is_new {
         lines.push(ui.styler.dim(&format!("{shown_path} を作成します")));
     }

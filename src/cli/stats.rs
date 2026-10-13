@@ -3,7 +3,7 @@ use jiff::{Span, ToSpan};
 
 use crate::environment::Environment;
 use crate::error::BalomaError;
-use crate::output::{Output, OutputFormat};
+use crate::output::{Meta, Output, json, text};
 use crate::stats;
 
 #[derive(Args)]
@@ -21,10 +21,11 @@ pub fn run(args: StatsArgs, env: &Environment, output: &Output) -> Result<(), Ba
         None => stats::StatsResult::empty(),
     };
 
-    match output.format() {
-        OutputFormat::Text => output.write_stats_text(&result),
-        OutputFormat::Json => output.write_json_data(&result),
-    }
+    output.write(
+        Meta::none(),
+        || json::StatsJson::from(&result),
+        || text::stats_lines(&result),
+    )
 }
 
 fn parse_since(since: Option<&str>) -> Result<Span, BalomaError> {

@@ -1,276 +1,32 @@
-use std::sync::Arc;
+//! 既定のテキスト出力の行。grep しやすいプレーンな形にする(`permission` の表は例外)。
 
 use anstyle::{AnsiColor, Color, Style};
-use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
-use crate::client::RateLimitNotice;
-use crate::error::{ApiSubError, BalomaError};
-use crate::models::{Attachment, Comment, Issue, sanitize_single_line};
+use super::issue_url;
+use crate::config::{ConfigSource, LoadedConfig};
+use crate::export::ExportedIssue;
+use crate::models::{Attachment, Comment, Issue, User};
 use crate::permission::{
-    LayerSource, Permission, PermissionBreakdown, PermissionTarget, Resource, all_permissions,
+    LayerSource, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget, Resource,
+    all_permissions,
 };
-use crate::service::{ApiResponse, AttachedFile, DownloadedAttachment};
+use crate::service::{AttachedFile, DownloadedAttachment};
+use crate::stats::StatsResult;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputFormat {
-    Text,
-    Json,
-}
-
-impl OutputFormat {
-    pub fn from_json_flag(json: bool) -> Self {
-        if json { Self::Json } else { Self::Text }
-    }
-}
-
-#[derive(Serialize)]
-struct SuccessEnvelope<T: Serialize> {
-    data: T,
-    meta: serde_json::Value,
-}
-
-#[derive(Serialize)]
-struct ErrorEnvelope<'a> {
-    error: ErrorBody<'a>,
-}
-
-#[derive(Serialize)]
-struct ErrorBody<'a> {
-    code: &'a str,
-    message: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hint: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    errors: Option<&'a [ApiSubError]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<&'a serde_json::Value>,
-}
-
-/// stdout へ1行書き出す。`baloma issue list | head` のように読み手が先に閉じた場合、
-/// `println!` はパニックするため、SIGPIPE 相当として静かに終了する。
-fn write_stdout_line(line: &str) -> Result<(), BalomaError> {
-    use std::io::Write;
-
-    let stdout = std::io::stdout();
-    let mut handle = stdout.lock();
-    map_stdout_result(writeln!(handle, "{line}"))
-}
-
-/// ANSI の装飾付きの行を stdout へ書き出す。端末でないときや `NO_COLOR` のときの
-/// 装飾の除去は anstream に任せる。
-fn write_styled_stdout_line(line: &str) -> Result<(), BalomaError> {
-    use std::io::Write;
-
-    let stdout = anstream::stdout();
-    let mut handle = stdout.lock();
-    map_stdout_result(writeln!(handle, "{line}"))
-}
-
-fn map_stdout_result(result: std::io::Result<()>) -> Result<(), BalomaError> {
-    match result {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err(BalomaError::broken_pipe()),
-        Err(e) => Err(BalomaError::internal_error(format!(
-            "標準出力への書き込みに失敗しました: {e}"
-        ))),
-    }
-}
-
-/// stdout へバイト列を書き出す。BrokenPipe は静かに終了する。
-fn write_stdout_bytes(bytes: &[u8]) -> Result<(), BalomaError> {
-    use std::io::Write;
-
-    let stdout = std::io::stdout();
-    let mut handle = stdout.lock();
-    match handle.write_all(bytes) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err(BalomaError::broken_pipe()),
-        Err(e) => Err(BalomaError::internal_error(format!(
-            "標準出力への書き込みに失敗しました: {e}"
-        ))),
-    }
-}
-
-#[derive(Clone)]
-pub struct Output {
-    format: OutputFormat,
-}
-
-impl Output {
-    pub fn new(format: OutputFormat) -> Self {
-        Self { format }
-    }
-
-    pub fn write_json_data<T: Serialize>(&self, data: &T) -> Result<(), BalomaError> {
-        self.write_json_data_with_meta(data, &serde_json::json!({}))
-    }
-
-    pub fn write_json_data_with_meta<T: Serialize>(
-        &self,
-        data: &T,
-        meta: &serde_json::Value,
-    ) -> Result<(), BalomaError> {
-        let envelope = SuccessEnvelope {
-            data,
-            meta: meta.clone(),
-        };
-        let json = serde_json::to_string_pretty(&envelope)
-            .map_err(|e| BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}")))?;
-        write_stdout_line(&json)
-    }
-
-    pub fn write_text_lines(&self, lines: &[impl AsRef<str>]) -> Result<(), BalomaError> {
-        for line in lines {
-            write_stdout_line(line.as_ref())?;
-        }
-        Ok(())
-    }
-
-    pub fn write_styled_lines(&self, lines: &[impl AsRef<str>]) -> Result<(), BalomaError> {
-        for line in lines {
-            write_styled_stdout_line(line.as_ref())?;
-        }
-        Ok(())
-    }
-
-    pub fn write_error(&self, error: &BalomaError) -> Result<(), BalomaError> {
-        match self.format {
-            OutputFormat::Text => {
-                match &error.hint {
-                    Some(hint) => eprintln!("エラー: {}({hint})", error.message),
-                    None => eprintln!("エラー: {}", error.message),
-                }
-                if let Some(errors) = &error.errors {
-                    for sub in errors {
-                        eprintln!("API からの詳細: {}", sub.message);
-                    }
-                }
-                Ok(())
-            }
-            OutputFormat::Json => {
-                let envelope = ErrorEnvelope {
-                    error: ErrorBody {
-                        code: error.code(),
-                        message: &error.message,
-                        hint: error.hint.as_deref(),
-                        errors: error.errors.as_deref(),
-                        details: error.details.as_deref(),
-                    },
-                };
-                let json = serde_json::to_string(&envelope).map_err(|e| {
-                    BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}"))
-                })?;
-                eprintln!("{json}");
-                Ok(())
-            }
-        }
-    }
-
-    pub fn note(&self, message: impl AsRef<str>) {
-        eprintln!("{}", message.as_ref());
-    }
-
-    /// client がレート制限で待機するときに、待機秒数を note として知らせる。
-    pub fn rate_limit_notice(&self) -> RateLimitNotice {
-        let output = self.clone();
-        Arc::new(move |wait_secs| {
-            output.note(format!(
-                "レート制限に達しました。{wait_secs} 秒待機して再試行します…"
-            ));
+/// タブ・改行を含む件名を1行表示用に正規化する。
+/// 1行1課題の構造を壊す文字だけを置き換え、それ以外は原文のまま残す。
+pub fn sanitize_single_line(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\t' | '\n' | '\r' => ' ',
+            other => other,
         })
-    }
-
-    /// ANSI の装飾付きの行を stderr へ書き出す。装飾の除去は anstream に任せる。
-    pub fn note_styled_lines(&self, lines: &[impl AsRef<str>]) {
-        use std::io::Write;
-
-        let mut stderr = anstream::stderr().lock();
-        for line in lines {
-            let _ = writeln!(stderr, "{}", line.as_ref());
-        }
-    }
-
-    pub fn format(&self) -> OutputFormat {
-        self.format
-    }
-
-    pub fn write_issue_list_text(&self, issues: &[Issue]) -> Result<(), BalomaError> {
-        self.write_text_lines(&format_issue_list_lines(issues))
-    }
-
-    pub fn write_issue_view_text(&self, issue: &Issue, space_url: &str) -> Result<(), BalomaError> {
-        self.write_text_lines(&format_issue_view_lines(issue, space_url))
-    }
-
-    pub fn write_comment_list_text(&self, comments: &[Comment]) -> Result<(), BalomaError> {
-        self.write_text_lines(&format_comment_list_lines(comments))
-    }
-
-    pub fn write_attachment_list_text(
-        &self,
-        attachments: &[Attachment],
-    ) -> Result<(), BalomaError> {
-        self.write_text_lines(&format_attachment_list_lines(attachments))
-    }
-
-    pub fn write_attachment_download_text(
-        &self,
-        files: &[DownloadedAttachment],
-    ) -> Result<(), BalomaError> {
-        let lines: Vec<String> = files.iter().map(|f| f.path.display().to_string()).collect();
-        self.write_text_lines(&lines)
-    }
-
-    pub fn write_issue_key_text(&self, issue_key: &str) -> Result<(), BalomaError> {
-        write_stdout_line(issue_key)
-    }
-
-    pub fn write_comment_added_text(&self, permalink: &str) -> Result<(), BalomaError> {
-        write_stdout_line(permalink)
-    }
-
-    pub fn write_attach_added_text(&self, files: &[AttachedFile]) -> Result<(), BalomaError> {
-        self.write_text_lines(&format_attach_added_lines(files))
-    }
-
-    pub fn write_stats_text(&self, stats: &crate::stats::StatsResult) -> Result<(), BalomaError> {
-        self.write_text_lines(&format_stats_lines(stats))
-    }
-
-    /// api コマンドのレスポンス出力。JSON なら整形して、それ以外は生バイトのまま stdout へ。
-    pub fn write_api_response(&self, response: &ApiResponse) -> Result<(), BalomaError> {
-        use std::io::IsTerminal;
-
-        if response.body.is_empty() {
-            return Ok(());
-        }
-
-        if response.is_json
-            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body)
-        {
-            let json = serde_json::to_string_pretty(&value).map_err(|e| {
-                BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}"))
-            })?;
-            return write_stdout_line(&json);
-        }
-
-        if std::io::stdout().is_terminal() {
-            return Err(BalomaError::invalid_request(
-                "JSON ではないレスポンスを端末に出力しようとしました",
-                Some(
-                    "ファイルへリダイレクトしてください(例: baloma api /users/1/icon > icon.png)"
-                        .to_string(),
-                ),
-            ));
-        }
-
-        write_stdout_bytes(&response.body)
-    }
+        .collect()
 }
 
 /// 一覧のテキスト表示。1行1課題のタブ区切り。
-pub fn format_issue_list_lines(issues: &[Issue]) -> Vec<String> {
+pub fn issue_list_lines(issues: &[Issue]) -> Vec<String> {
     issues
         .iter()
         .map(|issue| {
@@ -291,7 +47,7 @@ pub fn format_issue_list_lines(issues: &[Issue]) -> Vec<String> {
 }
 
 /// 詳細のテキスト表示。値が無い属性は行ごと省く。
-pub fn format_issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
+pub fn issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
     let mut lines = vec![
         format!("key: {}", issue.issue_key),
         format!("summary: {}", issue.summary),
@@ -308,10 +64,7 @@ pub fn format_issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
     if let Some(due) = &issue.due_date {
         lines.push(format!("due: {due}"));
     }
-    lines.push(format!(
-        "url: {}",
-        crate::models::issue_url(space_url, &issue.issue_key)
-    ));
+    lines.push(format!("url: {}", issue_url(space_url, &issue.issue_key)));
 
     if !issue.attachments.is_empty() {
         let names: Vec<&str> = issue.attachments.iter().map(|a| a.name.as_str()).collect();
@@ -326,8 +79,30 @@ pub fn format_issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
     lines
 }
 
+/// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。
+pub fn comment_list_lines(comments: &[Comment]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (index, comment) in comments.iter().enumerate() {
+        lines.push(format!(
+            "#{}\t{}\t{}\t{}",
+            index + 1,
+            comment.id,
+            comment.created_user.name,
+            comment.created,
+        ));
+
+        if let Some(content) = &comment.content
+            && !content.is_empty()
+        {
+            lines.push(content.clone());
+        }
+        lines.push(String::new());
+    }
+    lines
+}
+
 /// 添付ファイル一覧のテキスト表示。1行1件のタブ区切り。
-pub fn format_attachment_list_lines(attachments: &[Attachment]) -> Vec<String> {
+pub fn attachment_list_lines(attachments: &[Attachment]) -> Vec<String> {
     attachments
         .iter()
         .map(|attachment| {
@@ -343,82 +118,50 @@ pub fn format_attachment_list_lines(attachments: &[Attachment]) -> Vec<String> {
         .collect()
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AttachmentDownloadJson {
-    pub files: Vec<AttachmentDownloadFileJson>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AttachmentDownloadFileJson {
-    pub id: u64,
-    pub name: String,
-    pub path: String,
-    pub size: u64,
-}
-
-pub fn attachment_download_json(files: &[DownloadedAttachment]) -> AttachmentDownloadJson {
-    AttachmentDownloadJson {
-        files: files
-            .iter()
-            .map(|file| AttachmentDownloadFileJson {
-                id: file.id,
-                name: file.name.clone(),
-                path: file.path.display().to_string(),
-                size: file.size,
-            })
-            .collect(),
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportJson {
-    pub exports: Vec<ExportItemJson>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportItemJson {
-    pub key: String,
-    pub dir: String,
-    pub files: Vec<String>,
-}
-
-pub fn export_json(exports: &[crate::export::ExportedIssue]) -> ExportJson {
-    ExportJson {
-        exports: exports
-            .iter()
-            .map(|exported| ExportItemJson {
-                key: exported.key.clone(),
-                dir: exported.dir.display().to_string(),
-                files: exported.files.clone(),
-            })
-            .collect(),
-    }
-}
-
 /// 課題への添付追加のテキスト表示。1行1件のタブ区切り。
-pub fn format_attach_added_lines(files: &[AttachedFile]) -> Vec<String> {
+pub fn attached_file_lines(files: &[AttachedFile]) -> Vec<String> {
     files
         .iter()
         .map(|file| format!("{}\t{}", file.id, sanitize_single_line(&file.name)))
         .collect()
 }
 
-pub fn attach_added_json(files: &[AttachedFile]) -> Vec<crate::models::AttachedFileItem> {
-    files
+pub fn downloaded_file_lines(files: &[DownloadedAttachment]) -> Vec<String> {
+    files.iter().map(|f| f.path.display().to_string()).collect()
+}
+
+pub fn export_lines(exports: &[ExportedIssue]) -> Vec<String> {
+    exports
         .iter()
-        .map(|file| crate::models::AttachedFileItem {
-            id: file.id,
-            name: file.name.clone(),
-        })
+        .map(|exported| exported.dir.display().to_string())
         .collect()
 }
 
+pub fn auth_status_lines(loaded: &LoadedConfig, user: &User) -> Vec<String> {
+    let mut lines = Vec::new();
+
+    if let Some(url) = &loaded.space_url {
+        lines.push(format!("スペース: {}", url.value));
+    }
+
+    let source = match loaded.api_key.as_ref().map(|key| key.source) {
+        Some(ConfigSource::Env) => " (環境変数)",
+        Some(ConfigSource::File) => " (設定ファイル)",
+        None => "",
+    };
+    lines.push(format!("APIキー: 設定済み{source}"));
+    lines.push(format!("ユーザー: {} ({})", user.name, user.display_id()));
+
+    match &loaded.default_project {
+        Some(project) => lines.push(format!("既定プロジェクト: {}", project.value)),
+        None => lines.push("既定プロジェクト: 未設定".to_string()),
+    }
+
+    lines
+}
+
 /// stats コマンドのテキスト表示。
-pub fn format_stats_lines(stats: &crate::stats::StatsResult) -> Vec<String> {
+pub fn stats_lines(stats: &StatsResult) -> Vec<String> {
     if stats.total_requests == 0 {
         return vec!["集計対象のリクエストログがありません".to_string()];
     }
@@ -443,24 +186,23 @@ pub fn format_stats_lines(stats: &crate::stats::StatsResult) -> Vec<String> {
     lines
 }
 
-/// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。
-pub fn format_comment_list_lines(comments: &[Comment]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (index, comment) in comments.iter().enumerate() {
-        lines.push(format!(
-            "#{}\t{}\t{}\t{}",
-            index + 1,
-            comment.id,
-            comment.created_user.name,
-            comment.created,
-        ));
+/// `permission show` の表示。読み込んだ設定ファイルと、対象ごとの権限の表
+pub fn permission_show_lines(layers: &PermissionLayers) -> Vec<String> {
+    let path_label = |path: Option<&std::path::Path>| {
+        path.map_or("なし".to_string(), |path| path.display().to_string())
+    };
+    let mut lines = vec![
+        format!(
+            "グローバル設定: {}",
+            path_label(layers.global_config_path())
+        ),
+        format!("ローカル設定: {}", path_label(layers.local_config_path())),
+    ];
 
-        if let Some(content) = &comment.content
-            && !content.is_empty()
-        {
-            lines.push(content.clone());
-        }
+    for target in layers.targets() {
         lines.push(String::new());
+        lines.push(target.to_string());
+        lines.extend(permission_table_lines(&target, &layers.breakdown(&target)));
     }
     lines
 }
@@ -508,7 +250,7 @@ impl Mark {
 /// 権限の表(列見出し・権限ごとの行・必要なら注記)を行に組み立てる。
 /// 有効の列だけ色を付けた ANSI 付きの文字列を返すので、端末への出力は anstream 経由で行う。
 /// 列幅は表示幅(全角は 2)で揃え、見出しの下に記号を中央寄せで置く。
-pub fn format_permission_table_lines(
+pub fn permission_table_lines(
     target: &PermissionTarget,
     breakdown: &PermissionBreakdown,
 ) -> Vec<String> {
@@ -587,7 +329,16 @@ pub fn format_permission_table_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{Attachment, Issue, IssueType, Priority, Status, User};
+    use crate::models::{IssueType, Priority, Status};
+
+    fn user(id: u64, user_id: &str, name: &str) -> User {
+        User {
+            id,
+            user_id: Some(user_id.to_string()),
+            name: name.to_string(),
+            nulab_account: None,
+        }
+    }
 
     fn sample_issue() -> Issue {
         Issue {
@@ -609,13 +360,7 @@ mod tests {
                 id: 1,
                 name: "高".to_string(),
             },
-            assignee: Some(User {
-                id: 2,
-                user_id: Some("yamada".to_string()),
-                name: "山田太郎".to_string(),
-                mail_address: None,
-                nulab_account: None,
-            }),
+            assignee: Some(user(2, "yamada", "山田太郎")),
             category: vec![],
             versions: vec![],
             milestone: vec![],
@@ -625,21 +370,9 @@ mod tests {
             actual_hours: None,
             parent_issue_id: None,
             resolution: None,
-            created_user: User {
-                id: 1,
-                user_id: Some("admin".to_string()),
-                name: "admin".to_string(),
-                mail_address: None,
-                nulab_account: None,
-            },
+            created_user: user(1, "admin", "admin"),
             created: "2026-07-23T06:10:15Z".to_string(),
-            updated_user: User {
-                id: 1,
-                user_id: Some("admin".to_string()),
-                name: "admin".to_string(),
-                mail_address: None,
-                nulab_account: None,
-            },
+            updated_user: user(1, "admin", "admin"),
             updated: "2026-07-30T08:09:49Z".to_string(),
             custom_fields: vec![],
             attachments: vec![
@@ -676,7 +409,7 @@ mod tests {
 
     #[test]
     fn issue_list_line_is_tab_separated() {
-        let lines = format_issue_list_lines(&[sample_issue()]);
+        let lines = issue_list_lines(&[sample_issue()]);
         assert_eq!(
             lines,
             vec!["PROJ-123\t未対応\t山田太郎\tログイン画面のエラー"]
@@ -689,7 +422,7 @@ mod tests {
         issue.assignee = None;
         issue.summary = "改行\nを含む件名".to_string();
 
-        let lines = format_issue_list_lines(&[issue]);
+        let lines = issue_list_lines(&[issue]);
         assert_eq!(lines, vec!["PROJ-123\t未対応\t-\t改行 を含む件名"]);
         assert_eq!(lines[0].matches('\t').count(), 3, "列がずれている");
     }
@@ -702,7 +435,7 @@ mod tests {
         issue.description = String::new();
         issue.attachments.clear();
 
-        let lines = format_issue_view_lines(&issue, "https://example.backlog.com");
+        let lines = issue_view_lines(&issue, "https://example.backlog.com");
 
         assert!(!lines.iter().any(|l| l.starts_with("assignee:")));
         assert!(!lines.iter().any(|l| l.starts_with("due:")));
@@ -716,7 +449,7 @@ mod tests {
 
     #[test]
     fn issue_view_text_includes_attributes_and_body() {
-        let lines = format_issue_view_lines(&sample_issue(), "https://example.backlog.com");
+        let lines = issue_view_lines(&sample_issue(), "https://example.backlog.com");
 
         assert_eq!(lines[0], "key: PROJ-123");
         assert!(lines.contains(&"assignee: 山田太郎".to_string()));
@@ -729,21 +462,13 @@ mod tests {
 
     #[test]
     fn comment_list_text_numbers_and_keeps_empty_content() {
-        use crate::models::Comment;
-
-        let user = User {
-            id: 2,
-            user_id: Some("sato".to_string()),
-            name: "佐藤花子".to_string(),
-            mail_address: None,
-            nulab_account: None,
-        };
+        let sato = user(2, "sato", "佐藤花子");
         let comments = vec![
             Comment {
                 id: 67889,
                 content: Some("ログを確認しました。".to_string()),
                 change_log: None,
-                created_user: user.clone(),
+                created_user: sato.clone(),
                 created: "2026-07-29T10:15:06Z".to_string(),
                 updated: "2026-07-29T10:15:06Z".to_string(),
                 notifications: vec![],
@@ -753,14 +478,14 @@ mod tests {
                 id: 67890,
                 content: None,
                 change_log: None,
-                created_user: user,
+                created_user: sato,
                 created: "2026-07-30T14:02:31Z".to_string(),
                 updated: "2026-07-30T14:02:31Z".to_string(),
                 notifications: vec![],
             },
         ];
 
-        let lines = format_comment_list_lines(&comments);
+        let lines = comment_list_lines(&comments);
         assert_eq!(
             lines,
             vec![
@@ -776,8 +501,8 @@ mod tests {
     fn permission_layers(
         global: &[(&str, &[&str])],
         local: Option<&[(&str, &[&str])]>,
-    ) -> crate::permission::PermissionLayers {
-        use crate::permission::{Layer, PermissionConfig, PermissionLayers};
+    ) -> PermissionLayers {
+        use crate::permission::{Layer, PermissionConfig};
         let layer = |entries: &[(&str, &[&str])]| {
             let raw = entries
                 .iter()
@@ -794,11 +519,8 @@ mod tests {
         }
     }
 
-    fn plain_table(
-        layers: &crate::permission::PermissionLayers,
-        target: &PermissionTarget,
-    ) -> Vec<String> {
-        format_permission_table_lines(target, &layers.breakdown(target))
+    fn plain_table(layers: &PermissionLayers, target: &PermissionTarget) -> Vec<String> {
+        permission_table_lines(target, &layers.breakdown(target))
             .iter()
             .map(|line| anstream::adapter::strip_str(line).to_string())
             .collect()
@@ -911,7 +633,7 @@ mod tests {
 
     #[test]
     fn permission_table_marks_builtin_global_as_default_and_unrestricted_local() {
-        let layers = crate::permission::PermissionLayers::default();
+        let layers = PermissionLayers::default();
         let target = PermissionTarget::Project("MYAPP".parse().unwrap());
         let lines = plain_table(&layers, &target);
 
@@ -931,7 +653,7 @@ mod tests {
     fn permission_table_colors_only_effective_column() {
         let layers = permission_layers(&[("default", &["issue:read"])], None);
         let target = PermissionTarget::Default;
-        let lines = format_permission_table_lines(&target, &layers.breakdown(&target));
+        let lines = permission_table_lines(&target, &layers.breakdown(&target));
 
         let green = "\u{1b}[32m✓\u{1b}[0m";
         let red = "\u{1b}[31m✗\u{1b}[0m";
@@ -943,19 +665,5 @@ mod tests {
         assert!(lines[2].contains(red));
         // · は dim
         assert!(lines[1].contains("\u{1b}[2m·\u{1b}[0m"));
-    }
-
-    #[test]
-    fn attach_added_json_keeps_id_and_japanese_name() {
-        let files = vec![AttachedFile {
-            id: 501,
-            name: "設計書.png".to_string(),
-        }];
-
-        let value = serde_json::to_value(attach_added_json(&files)).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!([{"id": 501, "name": "設計書.png"}])
-        );
     }
 }
