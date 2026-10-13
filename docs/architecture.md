@@ -28,7 +28,7 @@ baloma/
     │   └── hint.rs     #   エラーに CLI のオプション名やコマンド行を使った案内を付け直す
     ├── service/        # アプリケーションサービス層(各操作の本体。Service は1つで、impl を操作の種類ごとに分ける)
     │   ├── mod.rs      #   構築、権限定数、共通のエラー文脈
-    │   ├── issue.rs    #   課題の一覧・取得・作成・更新とパラメータの組み立て
+    │   ├── issue.rs    #   課題の一覧・取得・作成・更新(作成と更新で共通の属性は1つの入力型にまとめ、名前を ID に解決する)
     │   ├── comment.rs  #   コメントの一覧・追加・編集
     │   ├── attachment.rs #   添付の一覧・ダウンロード・アップロードと登録の確認
     │   ├── mention.rs  #   メンション変換と通知先の解決
@@ -40,7 +40,8 @@ baloma/
     ├── atomic_write.rs # 一時ファイルからの置き換えによる書き込み(設定ファイルと resolver キャッシュ)
     ├── permission.rs   # 権限モデルと実効権限の解決
     ├── permission_edit.rs # permission edit の選択肢・変更内容の組み立て(端末に依存しない部分)
-    ├── client.rs       # Backlog API クライアント(client/api_error.rs: エラーレスポンスの写像)
+    ├── input.rs        # 書式を検証して保持する入力値(空文字でクリアできる値、日付、時間数)
+    ├── client.rs       # Backlog API クライアント(client/api_error.rs: エラーレスポンスの写像、client/issue_write.rs: 課題の作成・更新の送信内容)
     ├── error.rs        # BalomaError と ErrorKind(コード・終了コード)
     ├── secrets.rs      # API キーの保持型とマスク処理
     ├── logging.rs      # ファイルログの初期化と古いログの削除
@@ -129,6 +130,7 @@ baloma/
 - API キーの漏洩防止: キーは `ApiKey` 型(Debug は伏せ字、Display 非実装)で保持し、生の値は URL 組み立て時のみ取り出す。reqwest のエラー文字列は API キー入り URL を含むことがあるため、エラーメッセージへ埋め込む前に必ず `mask_secrets` で `apiKey=` の値を伏せる
 - レートリミット対応: 429 時は `X-RateLimit-Reset` ヘッダを基に待機して1回だけ再試行する。待機の通知は表示の文言や出力先を決めず、構築時に渡されるコールバック(CLI では `Output::note` で stderr)で呼び出し側に委ねる。同時リクエスト数はセマフォで制限する(公式は同時リクエストを避けるよう推奨しており、並行実行はその範囲内で行う)
 - 提供するエンドポイントは課題・コメント・添付ファイル関連の10個前後のみ。それ以外は汎用リクエストメソッド(`api` コマンド用)で叩く
+- 課題の作成・更新は、ID に解決済みの値を持つ `IssueWrite` を受け取り、Backlog のフォーム形式(配列の `[]`、`customField_{id}` の繰り返し、空値によるクリア)への変換はここだけで行う
 - 添付ファイルのダウンロードでは Content-Disposition の RFC 5987 形式をパースし、パストラバーサルを防いだファイル名で保存する
 
 ### secrets
