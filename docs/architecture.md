@@ -46,8 +46,8 @@ baloma/
     ├── secrets.rs      # API キーの保持型とマスク処理
     ├── logging.rs      # ファイルログの初期化と古いログの削除
     ├── stats.rs        # リクエストログの集計
-    ├── models.rs       # Issue / Comment / Attachment などの型定義
-    ├── output.rs       # テキストと --json の出し分け
+    ├── models.rs       # Backlog API のレスポンス型
+    ├── output/         # テキストと --json の出し分け(text.rs: テキストの行、json.rs: --json の data の型)
     └── export.rs       # エクスポートの整形と出力先の置換
 ```
 
@@ -150,16 +150,17 @@ baloma/
 
 ### models
 
-- serde でデシリアライズする Backlog API のレスポンス型。使うフィールドだけを定義し、API 全体のミラーは作らない
+- serde でデシリアライズする Backlog API のレスポンス型。使うフィールドだけを定義し、API 全体のミラーは作らない。`--json` の出力には使わない
 
 ### output
 
-- 各コマンドの結果を人間向けテキストまたは JSON で出力する。データ構造(models)と表示の分離を保つ
+- CLI の表示層。各コマンドの結果をテキストまたは JSON で出力する。CLI ハンドラは結果・meta・テキストの組み立てを1つの関数に渡し、どちらで出すかは output が決める
+- `--json` の `data` の型は output/json.rs に集め、API の形(ユーザーの `nulabAccount` の入れ子、カスタム属性の `{id, name}` など)を出力の契約にしない
 
 ### stats
 
 - ログディレクトリ内の JSON Lines ログを読み、期間内の HTTP リクエストを集計する。API は叩かず、service 層も通さない
-- 集計ロジックは純粋関数として `stats.rs` に置き、CLI と出力整形はそれぞれ `cli/stats.rs` と `output.rs` が担う
+- 集計ロジックは純粋関数として `stats.rs` に置き、CLI と出力整形はそれぞれ `cli/stats.rs` と `output/` が担う
 
 ### export
 
