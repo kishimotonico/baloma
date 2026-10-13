@@ -78,6 +78,7 @@ baloma/
 | URL | url | スペース URL の検証と正規化、クエリ文字列の組み立て |
 | 設定パス | directories | `~/.config/baloma/` と `~/.cache/baloma/`、ログ置き場 `~/.local/state/baloma/` の解決 |
 | ログ | tracing + tracing-subscriber | 計装とファイルログ。tracing-appender は使わない(後述の logging を参照) |
+| 実行 ID | uuid | ログのルートスパンの相関 ID(v4) |
 | 対話入力 | rpassword | `auth login` の API キー入力(エコーなし) |
 | 対話 UI | inquire | `permission edit` の選択・複数選択・確認。crossterm バックエンドで Windows でも動き、Esc と Ctrl-C を区別できる |
 | 端末の色 | anstream + anstyle | `permission show` / `edit` の色付け。端末判定と `NO_COLOR` を任せる |
@@ -144,7 +145,7 @@ baloma/
 - 短命な CLI なのでプロセス内ローテーションはせず、書き込みも同期で行う。tracing-appender は使わない(non-blocking writer は `process::exit` で flush されない問題があり、ファイルパーミッションも制御できないため)。main は `ExitCode` を返す構成にし、exit 前にデストラクタが走ることを保証する
 - stats が集計の前提にするログ書式(HTTP 応答・失敗のメッセージ、ルートスパンの名前、コマンド名とステータスのフィールド名)は logging の定数で、HTTP ログの記録も logging の関数が担う(client はそれを呼ぶ)
 - ディレクトリは 0700、ファイルは作成時から 0600 で開く(後から chmod しない)
-- 全ログ行にルートスパン(`invocation`)として実行相関 ID とコマンド名を付与する。ID は `RandomState` の乱数シードから作る8桁の16進で、依存クレートを増やさずに実行ごとへ十分ばらける
+- 全ログ行にルートスパン(`invocation`)として実行相関 ID とコマンド名を付与する。ID は UUID v4(uuid クレート)
 - service / resolver の主要関数は `#[tracing::instrument(skip_all)]` で計装し、HTTP ログの行がどの操作から発生したかをスパン文脈で示す。引数の自動記録は使わず、明示したフィールドのみ載せる(シークレットや長文本文の混入を防ぐ)。名前→ID 解決はキャッシュヒットか API 問い合わせかを DEBUG で記録する
 - reqwest のエラーや URL を生のまま tracing フィールドへ渡さない。URL はパス抽出(クエリ除去)、エラーメッセージは `mask_secrets` を通した文字列に変換してから記録する
 - ログファイルを使えない(保存先の作成・オープンの失敗)ときは、stderr に警告を1行出してログなしで続行し、CLI の本来動作を妨げない。`--verbose` の stderr 出力はファイルの可否に関係なく有効。古いログの削除の失敗は無視する

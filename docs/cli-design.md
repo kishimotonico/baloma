@@ -388,5 +388,5 @@ Backlog API の数値エラーコード(1〜13)は `not_found` のような文�
 HTTP リクエスト1行の例:
 
 ```json
-{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::client","spans":[{"command":"api","id":"d91eba02","name":"invocation"}]}
+{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::client","spans":[{"command":"api","id":"d91eba02-5f3c-4e0b-9c1a-7b2f6a8d3e41","name":"invocation"}]}
 ```

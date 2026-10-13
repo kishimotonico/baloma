@@ -72,7 +72,7 @@ pub(crate) const STATUS_FIELD: &str = "status";
 /// 全ログ行に付与するルートスパン。複数プロセスが同じ日付ファイルへ
 /// 追記しても、実行単位でログ行を追えるようにする。
 pub fn invocation_span(command: &str) -> tracing::Span {
-    tracing::info_span!(INVOCATION_SPAN, id = %invocation_id(), command = command)
+    tracing::info_span!(INVOCATION_SPAN, id = %uuid::Uuid::new_v4(), command = command)
 }
 
 pub(crate) fn log_http_response(method: &str, path: &str, status: u16, elapsed: Duration) {
@@ -95,17 +95,6 @@ pub(crate) fn log_http_failure(method: &str, path: &str, elapsed: Duration, erro
         "{}",
         HTTP_REQUEST_FAILED_MESSAGE
     );
-}
-
-fn invocation_id() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-
-    // RandomState はプロセスごとに乱数シードを持つため、依存を増やさずに
-    // 実行ごとへ十分ばらける短い ID を作れる
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u32(std::process::id());
-    format!("{:08x}", hasher.finish() as u32)
 }
 
 pub fn log_startup() {
@@ -210,13 +199,6 @@ mod tests {
 
     fn touch_log(path: &Path) {
         open_log_file(path).expect("ログファイルを作成できません");
-    }
-
-    #[test]
-    fn invocation_id_is_8_hex_chars() {
-        let id = invocation_id();
-        assert_eq!(id.len(), 8);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
