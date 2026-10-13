@@ -782,8 +782,8 @@ mod tests {
         project_mocks(&server);
         let service = service_for(&server);
 
-        let issues: Vec<_> = (1..=21)
-            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+        let issues: Vec<_> = (1..=21_u64)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i))
             .collect();
 
         let mock = server.mock(|when, then| {
@@ -814,8 +814,8 @@ mod tests {
         project_mocks(&server);
         let service = service_for(&server);
 
-        let issues: Vec<_> = (1..=5)
-            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+        let issues: Vec<_> = (1..=5_u64)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i))
             .collect();
 
         let mock = server.mock(|when, then| {
@@ -845,8 +845,8 @@ mod tests {
         project_mocks(&server);
         let service = service_for(&server);
 
-        let issues: Vec<_> = (1..=100)
-            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+        let issues: Vec<_> = (1..=100_u64)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i))
             .collect();
 
         let mock = server.mock(|when, then| {
@@ -888,8 +888,8 @@ mod tests {
         project_mocks(&server);
         let service = service_for(&server);
 
-        let issues: Vec<_> = (1..=100)
-            .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
+        let issues: Vec<_> = (1..=100_u64)
+            .map(|i| issue_json(&format!("PROJ-{i}"), i))
             .collect();
 
         let mock = server.mock(|when, then| {

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -329,7 +329,7 @@ impl Resolver {
     }
 
     fn cache(&self) -> MutexGuard<'_, ResolverCache> {
-        self.cache.lock().unwrap()
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// キャッシュが新しければその値を返す。無いか古いか `refresh` なら API から取り直す。

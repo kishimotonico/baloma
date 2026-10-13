@@ -475,7 +475,7 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=21).map(|i| comment_json(67880 + i as u64)).collect();
+        let batch: Vec<_> = (1..=21_u64).map(|i| comment_json(67880 + i)).collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -505,7 +505,7 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=5).map(|i| comment_json(i as u64)).collect();
+        let batch: Vec<_> = (1..=5_u64).map(comment_json).collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -534,7 +534,7 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=100).map(|i| comment_json(67880 + i as u64)).collect();
+        let batch: Vec<_> = (1..=100_u64).map(|i| comment_json(67880 + i)).collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -573,7 +573,7 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=100).map(|i| comment_json(67880 + i as u64)).collect();
+        let batch: Vec<_> = (1..=100_u64).map(|i| comment_json(67880 + i)).collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)

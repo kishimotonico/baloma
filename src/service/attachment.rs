@@ -863,7 +863,11 @@ mod tests {
         let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("large.bin");
-        std::fs::write(&file_path, vec![0u8; (MAX_ATTACHMENT_SIZE + 1) as usize]).unwrap();
+        std::fs::write(
+            &file_path,
+            vec![0u8; usize::try_from(MAX_ATTACHMENT_SIZE + 1).unwrap()],
+        )
+        .unwrap();
 
         let err = service
             .add_attachments(AttachAddInput {
