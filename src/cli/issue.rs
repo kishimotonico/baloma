@@ -162,6 +162,9 @@ pub struct CreateArgs {
 
     #[command(flatten)]
     pub attrs: AttrArgs,
+    /// 添付ファイル(繰り返し指定可)
+    #[arg(long)]
+    pub attach: Vec<std::path::PathBuf>,
 
     /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
     #[arg(long)]
@@ -233,6 +236,9 @@ pub struct UpdateArgs {
 
     #[command(flatten)]
     pub attrs: AttrArgs,
+    /// 添付ファイル(繰り返し指定可)
+    #[arg(long)]
+    pub attach: Vec<std::path::PathBuf>,
 
     /// 更新と同時に投稿するコメント
     #[arg(long, conflicts_with = "comment_file")]
@@ -312,6 +318,7 @@ impl UpdateArgs {
             || self.due_date.is_some()
             || !self.fields.is_empty()
             || !self.attrs.is_empty()
+            || !self.attach.is_empty()
             || self.comment.is_some()
             || self.comment_file.is_some()
     }
@@ -692,6 +699,7 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
             due_date: args.due_date,
             fields,
             attrs: args.attrs.into(),
+            attachment_paths: args.attach,
             notify: args.notify,
             no_mention: args.no_mention,
         })
@@ -736,6 +744,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             due_date: args.due_date,
             fields,
             attrs: args.attrs.into(),
+            attachment_paths: args.attach,
             comment,
             notify: args.notify,
             no_mention: args.no_mention,
@@ -1168,6 +1177,7 @@ mod tests {
             due_date: None,
             fields: vec![],
             attrs: super::AttrArgs::default(),
+            attach: vec![],
             comment: None,
             comment_file: None,
             notify: vec!["佐藤 太郎".to_string()],
