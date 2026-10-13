@@ -168,7 +168,7 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "メンションなし");
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let result = service
             .add_comment(comment_add_input("メンションなし", false))
@@ -188,7 +188,7 @@ mod tests {
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let text = "連絡先は foo@example.com と `@sato` です";
         let post = comment_post(&server, text);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         service
             .add_comment(comment_add_input(text, false))
@@ -205,7 +205,7 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "<@U3> さん、<@T7> に共有します");
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let result = service
             .add_comment(comment_add_input(
@@ -227,7 +227,7 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "@sato です");
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let result = service
             .add_comment(comment_add_input("@sato です", true))
@@ -246,18 +246,17 @@ mod tests {
         let backlog_server = MockServer::start();
         mention_mocks(&backlog_server, "backlog", mention_users());
         let post = comment_post(&backlog_server, "{code}@sato{/code} <@U3>");
-        let (_guard, _home, service) = service_with_isolated_cache(&backlog_server).await;
+        let service = service_for(&backlog_server);
         service
             .add_comment(comment_add_input("{code}@sato{/code} @sato", false))
             .await
             .unwrap();
         post.assert();
-        drop(_guard);
 
         let markdown_server = MockServer::start();
         mention_mocks(&markdown_server, "markdown", mention_users());
         let post = comment_post(&markdown_server, "{code}<@U3>{/code} <@U3>");
-        let (_guard, _home, service) = service_with_isolated_cache(&markdown_server).await;
+        let service = service_for(&markdown_server);
         service
             .add_comment(comment_add_input("{code}@sato{/code} @sato", false))
             .await
@@ -270,7 +269,7 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "@nobody と <@U3>");
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let result = service
             .add_comment(comment_add_input("@nobody と @sato", false))
@@ -288,7 +287,7 @@ mod tests {
         let server = MockServer::start();
         let mut mocks = mention_mocks(&server, "markdown", mention_users());
         let first = comment_post(&server, "<@U3>");
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         service
             .add_comment(comment_add_input("@sato", false))
             .await
@@ -333,7 +332,7 @@ mod tests {
             ]),
         );
         let post = comment_post(&server, "@佐藤 さん");
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let result = service
             .add_comment(comment_add_input("@佐藤 さん", false))
@@ -355,14 +354,15 @@ mod tests {
         let server = MockServer::start();
         let mocks = mention_mocks(&server, "markdown", mention_users());
         let post = comment_post(&server, "<@U3>");
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let cache_dir = tempfile::tempdir().unwrap();
+        let service = service_with_cache_dir(&server, cache_dir.path());
         service
             .add_comment(comment_add_input("@sato", false))
             .await
             .unwrap();
         drop(service);
 
-        let second_service = service_for(&server);
+        let second_service = service_with_cache_dir(&server, cache_dir.path());
         second_service
             .add_comment(comment_add_input("@sato", false))
             .await
@@ -385,7 +385,7 @@ mod tests {
             then.status(200)
                 .json_body(comment_response(456, "<@U3> と @x"));
         });
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mut input = edit_input(Some("@sato と @x"), &[]);
         let result = service.edit_comment(input.clone()).await.unwrap();
@@ -422,7 +422,7 @@ mod tests {
                 .form_urlencoded_tuple("description", "<@U3> お願いします @unknown");
             then.status(200).json_body(created_issue_json());
         });
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let result = service
             .create_issue(IssueCreateInput {
@@ -458,7 +458,7 @@ mod tests {
                 .form_urlencoded_tuple("description", "<@T7> 確認");
             then.status(200).json_body(created_issue_json());
         });
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mut input = update_input_with_summary("");
         input.summary = None;
@@ -480,7 +480,7 @@ mod tests {
                 .form_urlencoded_tuple("comment", "<@T7> 確認 @unknown");
             then.status(200).json_body(created_issue_json());
         });
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mut input = update_input_with_summary("新件名");
         input.comment = Some("@開発チーム 確認 @unknown".to_string());
@@ -498,7 +498,7 @@ mod tests {
     async fn update_issue_with_only_comment_sends_comment_and_notify() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -521,7 +521,7 @@ mod tests {
     async fn notify_unknown_user_is_reported_as_notify_target() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let err = service
             .edit_comment(edit_input(None, &["存在しない"]))
@@ -535,7 +535,7 @@ mod tests {
     async fn add_comment_sends_deduplicated_notified_users() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -570,7 +570,7 @@ mod tests {
         let server = MockServer::start();
         notify_user_mocks(&server);
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -607,7 +607,7 @@ mod tests {
     async fn update_issue_sends_notified_users_with_changes() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -629,7 +629,7 @@ mod tests {
     async fn update_issue_with_only_notify_is_no_changes() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(PATCH).path("/api/v2/issues/PROJ-99");

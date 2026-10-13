@@ -1,46 +1,47 @@
+use std::ops::Deref;
+
 use httpmock::prelude::*;
 use serde_json::json;
-use tokio::sync::Mutex;
 
 use super::*;
 use crate::error::BalomaError;
-
-static ENV_MUTEX: Mutex<()> = Mutex::const_new(());
 
 /// テスト用の課題キー(必ず妥当な形式なので unwrap してよい)。
 pub(super) fn ik(s: &str) -> IssueKey {
     s.parse().unwrap()
 }
 
-pub(super) fn service_for(server: &MockServer) -> Service {
+/// resolver キャッシュを専用の一時ディレクトリに置く Service。
+/// フィールドは宣言順に破棄されるので、Service(Drop でキャッシュを保存する)が先に破棄される
+pub(super) struct TestService {
+    service: Service,
+    _cache_dir: tempfile::TempDir,
+}
+
+impl Deref for TestService {
+    type Target = Service;
+
+    fn deref(&self) -> &Service {
+        &self.service
+    }
+}
+
+pub(super) fn service_for(server: &MockServer) -> TestService {
+    let cache_dir = tempfile::tempdir().unwrap();
+    TestService {
+        service: service_with_cache_dir(server, cache_dir.path()),
+        _cache_dir: cache_dir,
+    }
+}
+
+pub(super) fn service_with_cache_dir(server: &MockServer, cache_dir: &Path) -> Service {
     Service::with_credentials(
         server.base_url(),
         ApiKey::new("test-key"),
+        cache_dir,
         std::sync::Arc::new(|_| {}),
     )
     .unwrap()
-}
-
-/// resolver のキャッシュパスは使用時に環境変数から解決されるため、
-/// テスト終了までロックを保持して環境変数の差し替えが他のテストと重ならないようにする。
-/// 変数は宣言の逆順に破棄されるので、Service(Drop でキャッシュを保存する)を最後に置き、
-/// 一時ディレクトリより先に破棄されるようにする
-pub(super) async fn service_with_isolated_cache(
-    server: &MockServer,
-) -> (
-    tokio::sync::MutexGuard<'static, ()>,
-    tempfile::TempDir,
-    Service,
-) {
-    let guard = ENV_MUTEX.lock().await;
-    let home = tempfile::tempdir().unwrap();
-    unsafe {
-        std::env::set_var("HOME", home.path());
-        std::env::set_var("XDG_CONFIG_HOME", home.path().join("config"));
-        std::env::set_var("XDG_CACHE_HOME", home.path().join("cache"));
-    }
-    let service = service_for(server);
-    (guard, home, service)
 }
 
 pub(super) fn issue_json(key: &str, id: u64) -> serde_json::Value {

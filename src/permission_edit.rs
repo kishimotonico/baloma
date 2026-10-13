@@ -12,7 +12,7 @@ use crate::config::ConfigLayer;
 use crate::error::BalomaError;
 use crate::models::Project;
 use crate::permission::{
-    Action, Permission, PermissionLayers, PermissionTarget, Resource, all_permissions,
+    Action, Layer, Permission, PermissionLayers, PermissionTarget, Resource, all_permissions,
 };
 use crate::project_key::ProjectKey;
 
@@ -492,23 +492,29 @@ impl Edit {
     }
 }
 
-/// `edit` を適用した後の層ごとの設定。
+/// `edit` を `file` に保存した後の層ごとの設定。
 pub(crate) fn apply_edit(
     layers: &PermissionLayers,
-    layer: ConfigLayer,
+    file: &LayerFile,
     edit: &Edit,
 ) -> PermissionLayers {
-    let mut config = layer_permissions(layers, layer)
+    let mut config = layer_permissions(layers, file.layer)
         .cloned()
         .unwrap_or_default();
     match edit {
         Edit::Set(target, permissions) => config.set_entry(target, permissions.clone()),
         Edit::Remove(key) => config.remove_project(key),
     }
-    match layer {
-        ConfigLayer::Global => layers.clone().with_global_config(config),
-        ConfigLayer::Local => layers.clone().with_local_config(config),
-    }
+    let mut after = layers.clone();
+    let slot = match file.layer {
+        ConfigLayer::Global => &mut after.global,
+        ConfigLayer::Local => &mut after.local,
+    };
+    *slot = Some(Layer {
+        path: file.path.clone(),
+        permissions: Some(config),
+    });
+    after
 }
 
 /// 「変更内容」の見出しの下に出す行。変更がなければ `None`。
@@ -607,7 +613,22 @@ mod tests {
         global: Option<&[(&str, &[&str])]>,
         local: Option<&[(&str, &[&str])]>,
     ) -> PermissionLayers {
-        PermissionLayers::new(None, global.map(config), None, local.map(config))
+        let layer = |entries| Layer {
+            path: "config.toml".into(),
+            permissions: Some(config(entries)),
+        };
+        PermissionLayers {
+            global: global.map(layer),
+            local: local.map(layer),
+        }
+    }
+
+    fn layer_file(layer: ConfigLayer) -> LayerFile {
+        LayerFile {
+            layer,
+            path: "config.toml".into(),
+            is_new: false,
+        }
     }
 
     #[test]
@@ -930,7 +951,7 @@ mod tests {
         let initial = initial_permissions(&l, ConfigLayer::Local, &PermissionTarget::Default);
         let applied = apply_edit(
             &l,
-            ConfigLayer::Local,
+            &layer_file(ConfigLayer::Local),
             &Edit::Set(PermissionTarget::Default, initial),
         );
         let myapp = key("MYAPP");
@@ -950,7 +971,7 @@ mod tests {
 
         let set = apply_edit(
             &l,
-            ConfigLayer::Global,
+            &layer_file(ConfigLayer::Global),
             &Edit::Set(target.clone(), perms(&["issue:read", "issue:write"])),
         );
         assert_eq!(
@@ -958,7 +979,11 @@ mod tests {
             perms(&["issue:read", "issue:write"])
         );
 
-        let removed = apply_edit(&l, ConfigLayer::Global, &Edit::Remove(key("MYAPP")));
+        let removed = apply_edit(
+            &l,
+            &layer_file(ConfigLayer::Global),
+            &Edit::Remove(key("MYAPP")),
+        );
         let breakdown = removed.breakdown(&target);
         assert_eq!(breakdown.effective, perms(&["issue:read"]));
         assert_eq!(
@@ -969,7 +994,7 @@ mod tests {
         // 存在しなかったローカル層を新規に作る
         let local = apply_edit(
             &l,
-            ConfigLayer::Local,
+            &layer_file(ConfigLayer::Local),
             &Edit::Set(target, perms(&["issue:read"])),
         );
         assert!(local.local_config().is_some());

@@ -742,7 +742,7 @@ mod tests {
     #[tokio::test]
     async fn add_comment_rejects_silent_attachment_failure() {
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("shot.png");
         std::fs::write(&file_path, b"png").unwrap();
@@ -800,7 +800,7 @@ mod tests {
     #[tokio::test]
     async fn add_comment_returns_registered_attachments_from_change_log() {
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("設計書.png");
         std::fs::write(&file_path, b"png").unwrap();
@@ -854,7 +854,7 @@ mod tests {
     #[tokio::test]
     async fn edit_comment_body_only_patches_content() {
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let patch = server.mock(|when, then| {
             when.method(PATCH)
@@ -883,7 +883,7 @@ mod tests {
     async fn edit_comment_notify_only_does_not_patch() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let patch = server.mock(|when, then| {
             when.method(PATCH)
@@ -920,7 +920,7 @@ mod tests {
     async fn edit_comment_notify_without_body_skips_already_notified_and_myself() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         server.mock(|when, then| {
             when.method(GET)
@@ -947,7 +947,7 @@ mod tests {
     async fn edit_comment_with_body_and_notify_patches_then_notifies() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let patch = server.mock(|when, then| {
             when.method(PATCH)
@@ -983,7 +983,7 @@ mod tests {
     async fn edit_comment_with_body_skips_users_mentioned_by_patch() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         server.mock(|when, then| {
             when.method(PATCH)
@@ -1021,7 +1021,7 @@ mod tests {
             then.status(200)
                 .json_body(json!({"id": 2, "userId": "yamada", "name": "山田太郎"}));
         });
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         server.mock(|when, then| {
             when.method(GET)
@@ -1046,7 +1046,7 @@ mod tests {
     #[tokio::test]
     async fn edit_comment_without_body_and_notify_is_invalid() {
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let err = service
             .edit_comment(edit_input(None, &[]))
@@ -1059,7 +1059,7 @@ mod tests {
     #[tokio::test]
     async fn edit_comment_forbidden_explains_own_comment_only() {
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         server.mock(|when, then| {
             when.method(PATCH)
@@ -1090,7 +1090,7 @@ mod tests {
     async fn edit_comment_notification_failure_after_patch_reports_body_updated() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         server.mock(|when, then| {
             when.method(PATCH)
@@ -1126,7 +1126,7 @@ mod tests {
     async fn edit_comment_notification_forbidden_after_patch_keeps_body_updated_message() {
         let server = MockServer::start();
         notify_user_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         server.mock(|when, then| {
             when.method(PATCH)
@@ -1165,7 +1165,7 @@ mod tests {
                 "errors": [{"message": "boom", "code": 1, "errorInfo": "", "moreInfo": ""}]
             }));
         });
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let patch = server.mock(|when, then| {
             when.method(PATCH)

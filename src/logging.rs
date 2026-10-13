@@ -1,9 +1,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
-use directories::BaseDirs;
 use jiff::civil::Date;
 use jiff::{ToSpan, Zoned};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
@@ -11,15 +10,18 @@ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 use crate::error::BalomaError;
 use crate::secrets::mask_secrets;
 
+pub const ENV_LOG: &str = "BALOMA_LOG";
 const LOG_RETENTION_DAYS: i64 = 14;
 const LOG_FILE_PREFIX: &str = "baloma-";
 const LOG_FILE_SUFFIX: &str = ".log";
 
-pub fn init(verbose: bool) {
-    let file_layer = match open_today_log() {
+/// `filter` は `ENV_LOG` の値。なければ `info`。
+pub fn init(verbose: bool, log_dir: Option<&Path>, filter: Option<&str>) {
+    let file_layer = match open_today_log(log_dir) {
         Ok(file) => {
-            let env_filter =
-                EnvFilter::try_from_env("BALOMA_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+            let env_filter = filter
+                .and_then(|filter| EnvFilter::try_new(filter).ok())
+                .unwrap_or_else(|| EnvFilter::new("info"));
             Some(
                 fmt::layer()
                     .json()
@@ -80,20 +82,11 @@ pub fn log_error(err: &BalomaError) {
     );
 }
 
-fn open_today_log() -> io::Result<File> {
-    let dir = log_dir().ok_or_else(|| io::Error::other("保存先を決定できません"))?;
-    create_log_dir(&dir)?;
-    prune_old_logs(&dir);
+fn open_today_log(dir: Option<&Path>) -> io::Result<File> {
+    let dir = dir.ok_or_else(|| io::Error::other("保存先を決定できません"))?;
+    create_log_dir(dir)?;
+    prune_old_logs(dir);
     open_log_file(&dir.join(log_file_name_for_date(local_today())))
-}
-
-pub(crate) fn log_dir() -> Option<PathBuf> {
-    let base = BaseDirs::new()?;
-    let parent = match base.state_dir() {
-        Some(state) => state.to_path_buf(),
-        None => base.data_local_dir().to_path_buf(),
-    };
-    Some(parent.join("baloma").join("logs"))
 }
 
 fn create_log_dir(log_dir: &Path) -> io::Result<()> {

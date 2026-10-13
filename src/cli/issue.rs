@@ -1,10 +1,10 @@
 use clap::{Args, Subcommand};
 
-use super::CLI_HELP_TEMPLATE;
+use super::{CLI_HELP_TEMPLATE, open_service};
 
+use crate::environment::Environment;
 use crate::error::BalomaError;
-use crate::export::ExportInput;
-use crate::export::{default_export_dir, export_issues};
+use crate::export::{ExportInput, export_issues};
 use crate::mention::Unresolved;
 use crate::models::{
     comment_added_item, comment_edited_item, comment_item, issue_detail, issue_list_item,
@@ -15,8 +15,7 @@ use crate::output::{
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, ClearableIssueKey,
     CommentAddInput, CommentEditInput, CommentListInput, CustomFieldAssignment, IssueAttrs,
-    IssueCreateInput, IssueKey, IssueListInput, IssueUpdateInput, ProjectKey, Service,
-    default_count,
+    IssueCreateInput, IssueKey, IssueListInput, IssueUpdateInput, ProjectKey, default_count,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -559,26 +558,40 @@ pub(crate) fn command_path(command: &IssueCommand) -> String {
     }
 }
 
-pub async fn run(args: IssueArgs, format: OutputFormat) -> Result<i32, BalomaError> {
+pub async fn run(
+    args: IssueArgs,
+    env: &Environment,
+    format: OutputFormat,
+) -> Result<i32, BalomaError> {
     let output = Output::new(format);
     match args.command {
-        IssueCommand::List(list_args) => list(list_args, &output).await.map(|_| 0),
-        IssueCommand::View(view_args) => view(view_args, &output).await.map(|_| 0),
-        IssueCommand::Create(create_args) => issue_create(create_args, &output).await.map(|_| 0),
-        IssueCommand::Update(update_args) => issue_update(update_args, &output).await.map(|_| 0),
+        IssueCommand::List(list_args) => list(list_args, env, &output).await.map(|_| 0),
+        IssueCommand::View(view_args) => view(view_args, env, &output).await.map(|_| 0),
+        IssueCommand::Create(create_args) => {
+            issue_create(create_args, env, &output).await.map(|_| 0)
+        }
+        IssueCommand::Update(update_args) => {
+            issue_update(update_args, env, &output).await.map(|_| 0)
+        }
         IssueCommand::Comment(comment_args) => match comment_args.command {
-            CommentCommand::List(list_args) => comment_list(list_args, &output).await.map(|_| 0),
-            CommentCommand::Add(add_args) => comment_add(add_args, &output).await.map(|_| 0),
-            CommentCommand::Edit(edit_args) => comment_edit(edit_args, &output).await.map(|_| 0),
+            CommentCommand::List(list_args) => {
+                comment_list(list_args, env, &output).await.map(|_| 0)
+            }
+            CommentCommand::Add(add_args) => comment_add(add_args, env, &output).await.map(|_| 0),
+            CommentCommand::Edit(edit_args) => {
+                comment_edit(edit_args, env, &output).await.map(|_| 0)
+            }
         },
         IssueCommand::Attach(attach_args) => match attach_args.command {
-            AttachCommand::List(list_args) => attach_list(list_args, &output).await.map(|_| 0),
-            AttachCommand::Download(download_args) => {
-                attach_download(download_args, &output).await.map(|_| 0)
-            }
-            AttachCommand::Add(add_args) => attach_add(add_args, &output).await.map(|_| 0),
+            AttachCommand::List(list_args) => attach_list(list_args, env, &output).await.map(|_| 0),
+            AttachCommand::Download(download_args) => attach_download(download_args, env, &output)
+                .await
+                .map(|_| 0),
+            AttachCommand::Add(add_args) => attach_add(add_args, env, &output).await.map(|_| 0),
         },
-        IssueCommand::Export(export_args) => issue_export(export_args, &output).await.map(|_| 0),
+        IssueCommand::Export(export_args) => {
+            issue_export(export_args, env, &output).await.map(|_| 0)
+        }
     }
 }
 
@@ -622,8 +635,8 @@ fn parse_custom_fields(fields: &[String]) -> Result<Vec<CustomFieldAssignment>, 
     Ok(assignments)
 }
 
-async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
+async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let result = service
         .list_issues(IssueListInput {
             project: args.project,
@@ -665,8 +678,8 @@ async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
     Ok(())
 }
 
-async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
+async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let issue = service.get_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
@@ -681,8 +694,12 @@ async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
     Ok(())
 }
 
-async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
+async fn issue_create(
+    args: CreateArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let description = resolve_body_content(args.body, args.body_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
 
@@ -719,12 +736,16 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
     Ok(())
 }
 
-async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaError> {
+async fn issue_update(
+    args: UpdateArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     if !args.has_changes() {
         return Err(BalomaError::no_changes_specified());
     }
 
-    let service = Service::from_config(output.rate_limit_notice())?;
+    let service = open_service(env, output)?;
     let description = resolve_body_content(args.body, args.body_file).await?;
     let comment = resolve_body_content(args.comment, args.comment_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
@@ -770,8 +791,12 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
     Ok(())
 }
 
-async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
+async fn comment_list(
+    args: CommentListArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let result = service
         .list_comments(CommentListInput {
             issue_key: args.issue_key,
@@ -804,7 +829,11 @@ async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), Balo
     Ok(())
 }
 
-async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), BalomaError> {
+async fn comment_add(
+    args: CommentAddArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     let content = resolve_body_content(args.body, args.body_file).await?;
     let content = content.ok_or_else(|| {
         BalomaError::invalid_request(
@@ -813,7 +842,7 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
         )
     })?;
 
-    let service = Service::from_config(output.rate_limit_notice())?;
+    let service = open_service(env, output)?;
     let result = service
         .add_comment(CommentAddInput {
             issue_key: args.issue_key,
@@ -841,10 +870,14 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
     Ok(())
 }
 
-async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), BalomaError> {
+async fn comment_edit(
+    args: CommentEditArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     let content = resolve_body_content(args.body, args.body_file).await?;
 
-    let service = Service::from_config(output.rate_limit_notice())?;
+    let service = open_service(env, output)?;
     let result = service
         .edit_comment(CommentEditInput {
             issue_key: args.issue_key.clone(),
@@ -894,8 +927,12 @@ fn report_unresolved_mentions(output: &Output, unresolved: &[Unresolved], fix_co
     ));
 }
 
-async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
+async fn attach_list(
+    args: AttachListArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let result = service
         .list_attachments(AttachmentListInput {
             issue_key: args.issue_key,
@@ -916,8 +953,12 @@ async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), Baloma
     Ok(())
 }
 
-async fn attach_add(args: AttachAddArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
+async fn attach_add(
+    args: AttachAddArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let result = service
         .add_attachments(AttachAddInput {
             issue_key: args.issue_key,
@@ -936,9 +977,13 @@ async fn attach_add(args: AttachAddArgs, output: &Output) -> Result<(), BalomaEr
     Ok(())
 }
 
-async fn issue_export(args: ExportArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
-    let output_dir = args.output.unwrap_or_else(default_export_dir);
+async fn issue_export(
+    args: ExportArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
+    let output_dir = args.output.unwrap_or_else(|| env.paths.export_dir());
 
     let result = export_issues(
         &service,
@@ -973,8 +1018,12 @@ async fn issue_export(args: ExportArgs, output: &Output) -> Result<(), BalomaErr
     Ok(())
 }
 
-async fn attach_download(args: AttachDownloadArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
+async fn attach_download(
+    args: AttachDownloadArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let result = service
         .download_attachments(AttachmentDownloadInput {
             issue_key: args.issue_key,

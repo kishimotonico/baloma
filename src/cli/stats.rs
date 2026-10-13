@@ -2,8 +2,8 @@ use clap::Args;
 use jiff::{Span, ToSpan};
 
 use super::CLI_HELP_TEMPLATE;
+use crate::environment::Environment;
 use crate::error::BalomaError;
-use crate::logging;
 use crate::output::{Output, OutputFormat};
 use crate::stats;
 
@@ -20,10 +20,14 @@ pub struct StatsArgs {
     pub since: Option<String>,
 }
 
-pub async fn run(args: StatsArgs, format: OutputFormat) -> Result<i32, BalomaError> {
+pub async fn run(
+    args: StatsArgs,
+    env: &Environment,
+    format: OutputFormat,
+) -> Result<i32, BalomaError> {
     let since = parse_since(args.since.as_deref())?;
-    let result = match logging::log_dir() {
-        Some(dir) => stats::aggregate(&dir, since),
+    let result = match &env.paths.log_dir {
+        Some(dir) => stats::aggregate(dir, since),
         None => stats::StatsResult::empty(),
     };
 

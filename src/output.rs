@@ -777,15 +777,21 @@ mod tests {
         global: &[(&str, &[&str])],
         local: Option<&[(&str, &[&str])]>,
     ) -> crate::permission::PermissionLayers {
-        use crate::permission::{PermissionConfig, PermissionLayers};
-        let parse = |entries: &[(&str, &[&str])]| {
+        use crate::permission::{Layer, PermissionConfig, PermissionLayers};
+        let layer = |entries: &[(&str, &[&str])]| {
             let raw = entries
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
                 .collect();
-            PermissionConfig::parse(&raw).unwrap()
+            Layer {
+                path: "config.toml".into(),
+                permissions: Some(PermissionConfig::parse(&raw).unwrap()),
+            }
         };
-        PermissionLayers::new(None, Some(parse(global)), None, local.map(parse))
+        PermissionLayers {
+            global: Some(layer(global)),
+            local: local.map(layer),
+        }
     }
 
     fn plain_table(
