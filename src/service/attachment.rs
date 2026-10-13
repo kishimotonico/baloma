@@ -604,7 +604,7 @@ mod tests {
     #[tokio::test]
     async fn add_attachments_rejects_silent_attachment_failure() {
         let server = MockServer::start();
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("shot.png");
         std::fs::write(&file_path, b"png").unwrap();
@@ -650,7 +650,7 @@ mod tests {
     #[tokio::test]
     async fn add_attachments_reports_only_unregistered_files_on_partial_failure() {
         let server = MockServer::start();
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.png");
         let b = dir.path().join("b.png");
@@ -702,7 +702,7 @@ mod tests {
         // 添付一覧の取得から更新までの間に別の利用者が添付しても、
         // 自分が送ったファイルだけを名前とサイズで見分ける
         let server = MockServer::start();
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("shot.png");
         std::fs::write(&file_path, b"png").unwrap();
@@ -754,7 +754,7 @@ mod tests {
         // 自分の添付が黙って無視され、代わりに別の利用者の添付が増えた場合。
         // 件数だけを見ていると成功と誤判定するケース
         let server = MockServer::start();
-        let (service, _home, _guard) = service_with_isolated_cache(&server).await;
+        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("shot.png");
         std::fs::write(&file_path, b"png").unwrap();

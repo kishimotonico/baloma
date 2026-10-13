@@ -23,12 +23,14 @@ pub(super) fn service_for(server: &MockServer) -> Service {
 
 /// resolver のキャッシュパスは使用時に環境変数から解決されるため、
 /// テスト終了までロックを保持して環境変数の差し替えが他のテストと重ならないようにする。
+/// 変数は宣言の逆順に破棄されるので、Service(Drop でキャッシュを保存する)を最後に置き、
+/// 一時ディレクトリより先に破棄されるようにする
 pub(super) async fn service_with_isolated_cache(
     server: &MockServer,
 ) -> (
-    Service,
-    tempfile::TempDir,
     tokio::sync::MutexGuard<'static, ()>,
+    tempfile::TempDir,
+    Service,
 ) {
     let guard = ENV_MUTEX.lock().await;
     let home = tempfile::tempdir().unwrap();
@@ -38,7 +40,7 @@ pub(super) async fn service_with_isolated_cache(
         std::env::set_var("XDG_CACHE_HOME", home.path().join("cache"));
     }
     let service = service_for(server);
-    (service, home, guard)
+    (guard, home, service)
 }
 
 pub(super) fn issue_json(key: &str, id: u64) -> serde_json::Value {
