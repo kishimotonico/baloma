@@ -14,7 +14,7 @@ pub struct StatsArgs {
     pub since: Option<String>,
 }
 
-pub fn run(args: StatsArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+pub(super) fn run(args: StatsArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let since = parse_since(args.since.as_deref())?;
     let result = match &env.paths.log_dir {
         Some(dir) => stats::aggregate(dir, since),

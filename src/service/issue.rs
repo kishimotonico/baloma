@@ -16,7 +16,7 @@ use crate::resolver::{CustomFieldDef, CustomFieldType, ResolverKind, custom_fiel
 const DEFAULT_PRIORITY: &str = "中";
 
 #[derive(Debug, Clone)]
-pub struct IssueListInput {
+pub(crate) struct IssueListInput {
     pub project: Option<ProjectKey>,
     pub status: StatusFilter,
     pub assignees: Vec<String>,
@@ -26,7 +26,7 @@ pub struct IssueListInput {
 
 /// 状態での絞り込み
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StatusFilter {
+pub(crate) enum StatusFilter {
     /// 完了扱い(設定 `done_statuses`)の状態を除く
     NotDone,
     /// 絞り込まない
@@ -36,13 +36,13 @@ pub enum StatusFilter {
 }
 
 #[derive(Debug, Clone)]
-pub struct IssueListResult {
+pub(crate) struct IssueListResult {
     pub issues: Vec<Issue>,
     pub has_more: bool,
 }
 
 #[derive(Debug, Clone)]
-pub struct IssueCreateInput {
+pub(crate) struct IssueCreateInput {
     pub project: Option<ProjectKey>,
     pub issue_type: String,
     pub summary: String,
@@ -51,7 +51,7 @@ pub struct IssueCreateInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct IssueUpdateInput {
+pub(crate) struct IssueUpdateInput {
     pub issue_key: IssueKey,
     pub summary: Option<String>,
     pub issue_type: Option<String>,
@@ -64,7 +64,7 @@ pub struct IssueUpdateInput {
 
 /// 課題の作成と更新で共通の属性。`None` と空の項目は指定なし
 #[derive(Debug, Clone, Default)]
-pub struct IssueFields {
+pub(crate) struct IssueFields {
     pub description: Option<String>,
     pub assignee: Option<String>,
     pub parent: Option<Clearable<IssueKey>>,
@@ -132,21 +132,21 @@ impl IssueUpdateInput {
 ///
 /// `values` は属性の型に応じて単一または複数の値を持つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CustomFieldAssignment {
+pub(crate) struct CustomFieldAssignment {
     pub name: String,
     pub values: Vec<String>,
 }
 
 /// 課題の作成の結果。`unresolved_mentions` は変換できずに送った `@`
 #[derive(Debug, Clone)]
-pub struct IssueWriteResult {
+pub(crate) struct IssueWriteResult {
     pub issue: Issue,
     pub unresolved_mentions: Vec<Unresolved>,
 }
 
 /// 課題の更新の結果。直し方が違うため、変換できなかった `@` を説明とコメントで分ける
 #[derive(Debug, Clone)]
-pub struct IssueUpdateResult {
+pub(crate) struct IssueUpdateResult {
     pub issue: Issue,
     pub unresolved_mentions: Vec<Unresolved>,
     pub comment_unresolved_mentions: Vec<Unresolved>,
@@ -162,7 +162,10 @@ enum ListAttr {
 
 impl Service {
     #[tracing::instrument(skip_all)]
-    pub async fn list_issues(&self, input: IssueListInput) -> Result<IssueListResult, BalomaError> {
+    pub(crate) async fn list_issues(
+        &self,
+        input: IssueListInput,
+    ) -> Result<IssueListResult, BalomaError> {
         let project_key = self.resolve_project_key(input.project)?;
         self.permissions()
             .check_project(&project_key, &[ISSUE_READ])?;
@@ -270,7 +273,7 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
-    pub async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
+    pub(crate) async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
         self.permissions()
             .check_project(issue_key.project_key(), &[ISSUE_READ])?;
         self.fetch_issue(issue_key).await
@@ -285,7 +288,7 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn create_issue(
+    pub(crate) async fn create_issue(
         &self,
         input: IssueCreateInput,
     ) -> Result<IssueWriteResult, BalomaError> {
@@ -339,7 +342,7 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
-    pub async fn update_issue(
+    pub(crate) async fn update_issue(
         &self,
         input: IssueUpdateInput,
     ) -> Result<IssueUpdateResult, BalomaError> {

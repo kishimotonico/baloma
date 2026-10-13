@@ -7,7 +7,7 @@ use crate::input::{Clearable, Date, Hours};
 
 /// 課題の作成・更新で送る値。名前は ID に解決済みで、`None` と空の項目は送らない
 #[derive(Debug, Clone, Default)]
-pub struct IssueWrite {
+pub(crate) struct IssueWrite {
     pub project_id: Option<u64>,
     pub summary: Option<String>,
     pub description: Option<String>,
@@ -32,7 +32,7 @@ pub struct IssueWrite {
 
 /// カスタム属性に送る値。値は API の表記(リスト項目は項目 ID)で、空文字はクリア
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CustomFieldValues {
+pub(crate) struct CustomFieldValues {
     pub id: u64,
     pub values: Vec<String>,
 }

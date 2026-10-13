@@ -7,14 +7,14 @@ use crate::models::TextFormattingRule;
 const FRAGMENT_MAX_CHARS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MentionKind {
+pub(crate) enum MentionKind {
     User,
     Team,
 }
 
 /// メンションの宛先。`names` のいずれかで一致し、`<@U{id}>` / `<@T{id}>` に変換される
 #[derive(Debug, Clone)]
-pub struct MentionTarget {
+pub(crate) struct MentionTarget {
     pub kind: MentionKind,
     pub id: u64,
     /// 曖昧のときに候補として見せる名前(ログイン ID、チーム名など)
@@ -24,7 +24,7 @@ pub struct MentionTarget {
 
 /// 変換できなかった `@`。`fragment` は `@` から始まる本文の断片
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unresolved {
+pub(crate) enum Unresolved {
     NotFound {
         fragment: String,
     },
@@ -35,17 +35,21 @@ pub enum Unresolved {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Converted {
+pub(crate) struct Converted {
     pub text: String,
     pub unresolved: Vec<Unresolved>,
 }
 
 /// 変換の対象になりうる `@` が本文にあるか。候補の取得が要るかの判定に使う
-pub fn has_mention_candidates(text: &str, format: TextFormattingRule) -> bool {
+pub(crate) fn has_mention_candidates(text: &str, format: TextFormattingRule) -> bool {
     !mention_positions(text, format).is_empty()
 }
 
-pub fn convert(text: &str, format: TextFormattingRule, targets: &[MentionTarget]) -> Converted {
+pub(crate) fn convert(
+    text: &str,
+    format: TextFormattingRule,
+    targets: &[MentionTarget],
+) -> Converted {
     let keys = build_keys(targets);
     let mut converted = String::with_capacity(text.len());
     let mut unresolved: Vec<Unresolved> = Vec::new();

@@ -432,7 +432,11 @@ pub struct ExportArgs {
     pub full: bool,
 }
 
-pub async fn run(args: IssueArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+pub(super) async fn run(
+    args: IssueArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     match args.command {
         IssueCommand::List(args) => list(args, env, output).await,
         IssueCommand::View(args) => view(args, env, output).await,

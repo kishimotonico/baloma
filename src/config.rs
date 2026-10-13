@@ -13,11 +13,11 @@ use crate::permission::{Layer, Permission, PermissionConfig, PermissionLayers, P
 use crate::secrets::ApiKey;
 
 const ENV_SPACE_URL: &str = "BALOMA_SPACE_URL";
-pub const ENV_API_KEY: &str = "BALOMA_API_KEY";
+pub(crate) const ENV_API_KEY: &str = "BALOMA_API_KEY";
 const ENV_DEFAULT_PROJECT: &str = "BALOMA_DEFAULT_PROJECT";
 const LOCAL_CONFIG_FILE: &str = ".baloma.toml";
 
-pub fn default_done_statuses() -> Vec<String> {
+pub(crate) fn default_done_statuses() -> Vec<String> {
     vec!["完了".to_string()]
 }
 
@@ -36,7 +36,7 @@ fn non_empty(value: &str) -> Option<String> {
 /// `[permissions]` は検証前の形で、検証は `load` が行う。
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GlobalFile {
+pub(crate) struct GlobalFile {
     pub space_url: Option<String>,
     pub api_key: Option<ApiKey>,
     pub default_project: Option<String>,
@@ -102,7 +102,7 @@ pub struct LoadedConfig {
 }
 
 /// スペース URL か API キーが、設定ファイルにも環境変数にもないときのエラー
-pub fn credentials_missing() -> BalomaError {
+pub(crate) fn credentials_missing() -> BalomaError {
     BalomaError::new(
         ErrorKind::ConfigMissing,
         "スペース URL または API キーが未設定です",
@@ -164,7 +164,7 @@ impl LoadedConfig {
 }
 
 /// 環境変数の API キー。空や空白だけなら設定ファイルの値を打ち消さないので `None`。
-pub fn env_api_key(env: &EnvVars) -> Option<ApiKey> {
+pub(crate) fn env_api_key(env: &EnvVars) -> Option<ApiKey> {
     env.get(ENV_API_KEY).and_then(non_empty).map(ApiKey::new)
 }
 
@@ -189,7 +189,7 @@ fn layer(path: &Path, raw: Option<&BTreeMap<String, Vec<String>>>) -> Result<Lay
 
 /// グローバル設定ファイル・環境変数・ローカル設定を読み込む。中身のない(空白だけの)
 /// ファイルはないものとして扱う。
-pub fn load(paths: &AppPaths, env: &EnvVars) -> Result<LoadedConfig, BalomaError> {
+pub(crate) fn load(paths: &AppPaths, env: &EnvVars) -> Result<LoadedConfig, BalomaError> {
     let mut loaded = LoadedConfig::default();
     if let Some(path) = &paths.config_file
         && let Some(file) = read_global(path)?
@@ -206,7 +206,7 @@ pub fn load(paths: &AppPaths, env: &EnvVars) -> Result<LoadedConfig, BalomaError
 }
 
 /// グローバル設定ファイルのパス。書き込む操作のように、パスがないと進められないときに使う。
-pub fn global_config_file(paths: &AppPaths) -> Result<&Path, BalomaError> {
+pub(crate) fn global_config_file(paths: &AppPaths) -> Result<&Path, BalomaError> {
     paths
         .config_file
         .as_deref()
@@ -214,7 +214,7 @@ pub fn global_config_file(paths: &AppPaths) -> Result<&Path, BalomaError> {
 }
 
 /// グローバル設定ファイルを読む。ファイルがない(中身がない)ときは `None`。
-pub fn read_global(path: &Path) -> Result<Option<GlobalFile>, BalomaError> {
+pub(crate) fn read_global(path: &Path) -> Result<Option<GlobalFile>, BalomaError> {
     read_optional_config(path, "設定ファイル")?
         .map(|content| parse_global(&content))
         .transpose()
@@ -243,7 +243,11 @@ fn parse_global(content: &str) -> Result<GlobalFile, BalomaError> {
 /// `auth login` の保存。グローバル設定の `space_url` と `api_key` だけを更新し、
 /// ほかの設定(コメント・`[permissions]` など)はファイルの記述をそのまま残す。
 /// ファイルがなければ新規作成する。
-pub fn save_login(space_url: &str, api_key: &ApiKey, path: &Path) -> Result<(), BalomaError> {
+pub(crate) fn save_login(
+    space_url: &str,
+    api_key: &ApiKey,
+    path: &Path,
+) -> Result<(), BalomaError> {
     let mut doc = read_document(path)?.unwrap_or_default();
     doc["space_url"] = value(space_url);
     doc["api_key"] = value(api_key.expose());
@@ -252,7 +256,7 @@ pub fn save_login(space_url: &str, api_key: &ApiKey, path: &Path) -> Result<(), 
 
 /// `auth logout` の保存。グローバル設定の `api_key` キーだけを削除する
 /// (`space_url` を含むほかの設定は残す)。
-pub fn remove_api_key(path: &Path) -> Result<bool, BalomaError> {
+pub(crate) fn remove_api_key(path: &Path) -> Result<bool, BalomaError> {
     let Some(mut doc) = read_document(path)? else {
         return Ok(false);
     };
@@ -298,7 +302,7 @@ fn write_error(path: &Path, error: std::io::Error) -> BalomaError {
 
 /// `[permissions]` を書き換える層。ファイルの作り方(パーミッション)が異なる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigLayer {
+pub(crate) enum ConfigLayer {
     Global,
     Local,
 }
@@ -314,7 +318,7 @@ impl ConfigLayer {
 
 /// `path` の `[permissions]` の `target` のキーを `permissions` で置き換える(なければ追加、
 /// ファイルがなければ新規作成)。ほかのキーやコメントは残す。配列は権限の定義順で書く。
-pub fn set_permissions_entry(
+pub(crate) fn set_permissions_entry(
     layer: ConfigLayer,
     path: &Path,
     target: &PermissionTarget,
@@ -341,7 +345,7 @@ pub fn set_permissions_entry(
 
 /// `path` の `[permissions]` から `target` のキーを削除する。ファイル・テーブル・キーの
 /// いずれかがなければ何もしない(ファイルに触れない)。
-pub fn remove_permissions_entry(
+pub(crate) fn remove_permissions_entry(
     layer: ConfigLayer,
     path: &Path,
     target: &PermissionTarget,
@@ -457,7 +461,7 @@ fn git_root(start: &Path, has_git: &impl Fn(&Path) -> bool) -> Option<PathBuf> {
 
 /// ローカル設定が見つからないときに新しく作る `.baloma.toml` の場所。
 /// git 管理下なら git のルート直下、git 管理外なら `None`。
-pub fn new_local_config_path(start: &Path) -> Option<PathBuf> {
+pub(crate) fn new_local_config_path(start: &Path) -> Option<PathBuf> {
     new_local_config_path_with(start, git_ancestor_marker)
 }
 
@@ -468,7 +472,7 @@ fn new_local_config_path_with(start: &Path, has_git: impl Fn(&Path) -> bool) -> 
 /// スペース URL を `<scheme>://<host>[:<port>]` の形に正規化する。
 /// 文字列操作で組み立てると空白入りや資格情報付き・クエリ付きの URL がすり抜けるため、
 /// `Url` にパースさせてから余計な要素が無いことを確かめる。
-pub fn normalize_space_url(input: &str) -> Result<String, BalomaError> {
+pub(crate) fn normalize_space_url(input: &str) -> Result<String, BalomaError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(BalomaError::config_invalid("スペース URL が空です"));

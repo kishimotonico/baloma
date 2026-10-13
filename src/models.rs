@@ -34,7 +34,7 @@ impl User {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Project {
+pub(crate) struct Project {
     pub id: u64,
     pub project_key: String,
     pub name: String,
@@ -44,13 +44,13 @@ pub struct Project {
 /// プロジェクトの文章の書式設定。resolver のキャッシュにも保存する
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum TextFormattingRule {
+pub(crate) enum TextFormattingRule {
     Markdown,
     Backlog,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Team {
+pub(crate) struct Team {
     pub id: u64,
     pub name: String,
 }
@@ -105,7 +105,7 @@ pub struct Attachment {
 /// 添付アップロード API が返す一時 ID。課題に紐付く前のもので、
 /// 課題添付一覧の `Attachment.id` とは別物(紐付け後に消費される)。
 #[derive(Debug, Clone, Deserialize)]
-pub struct UploadedAttachment {
+pub(crate) struct UploadedAttachment {
     pub id: u64,
     pub name: String,
     pub size: u64,
@@ -113,7 +113,7 @@ pub struct UploadedAttachment {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CustomFieldDefinition {
+pub(crate) struct CustomFieldDefinition {
     pub id: u64,
     pub type_id: u64,
     pub name: String,
@@ -122,7 +122,7 @@ pub struct CustomFieldDefinition {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct CustomFieldItem {
+pub(crate) struct CustomFieldItem {
     pub id: u64,
     pub name: String,
 }

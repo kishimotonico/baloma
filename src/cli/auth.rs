@@ -23,7 +23,11 @@ pub enum AuthCommand {
     Status,
 }
 
-pub async fn run(args: AuthArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+pub(super) async fn run(
+    args: AuthArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     match args.command {
         AuthCommand::Login => login(env, output).await,
         AuthCommand::Logout => logout(env, output),

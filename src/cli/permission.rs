@@ -47,7 +47,7 @@ fn parse_target(value: &str) -> Result<PermissionTarget, String> {
         .map_err(|e| format!("{e}(default かプロジェクトキーを指定してください)"))
 }
 
-pub async fn run(
+pub(super) async fn run(
     args: PermissionArgs,
     env: &Environment,
     output: &Output,

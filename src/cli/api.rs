@@ -50,7 +50,11 @@ pub struct ApiArgs {
     pub params: Vec<String>,
 }
 
-pub async fn run(args: ApiArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+pub(super) async fn run(
+    args: ApiArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     let service = open_service(env, output)?;
     let params = parse_api_params(&args.params)?;
     let response = service

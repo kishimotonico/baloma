@@ -15,7 +15,7 @@ use crate::output::issue_url;
 use crate::service::Service;
 
 #[derive(Debug, Clone)]
-pub struct ExportInput {
+pub(crate) struct ExportInput {
     pub issue_keys: Vec<IssueKey>,
     pub output_dir: PathBuf,
     pub no_attachments: bool,
@@ -30,11 +30,11 @@ pub struct ExportedIssue {
 }
 
 #[derive(Debug, Clone)]
-pub struct ExportResult {
+pub(crate) struct ExportResult {
     pub exports: Vec<ExportedIssue>,
 }
 
-pub async fn export_issues(
+pub(crate) async fn export_issues(
     service: &Service,
     input: ExportInput,
 ) -> Result<ExportResult, BalomaError> {
@@ -310,7 +310,7 @@ struct IssueFrontMatter<'a> {
 }
 
 /// 取得済みデータから issue.md の全文を組み立てる。
-pub fn render_issue_md(
+pub(crate) fn render_issue_md(
     issue: &Issue,
     comments: &[Comment],
     space_url: &str,
@@ -381,7 +381,7 @@ fn build_front_matter(
     Ok(format!("---\n{yaml}---"))
 }
 
-pub fn format_due_date(api_datetime: &str) -> String {
+pub(crate) fn format_due_date(api_datetime: &str) -> String {
     api_datetime
         .split('T')
         .next()
@@ -389,7 +389,10 @@ pub fn format_due_date(api_datetime: &str) -> String {
         .to_string()
 }
 
-pub fn format_comment_created(api_datetime: &str, tz: TimeZone) -> Result<String, BalomaError> {
+pub(crate) fn format_comment_created(
+    api_datetime: &str,
+    tz: TimeZone,
+) -> Result<String, BalomaError> {
     let timestamp = Timestamp::from_str(api_datetime).map_err(|e| {
         BalomaError::internal_error(format!("日時の解析に失敗しました: {api_datetime} ({e})"))
     })?;
@@ -404,7 +407,7 @@ fn included_comments(comments: &[Comment], full: bool) -> Vec<&Comment> {
         .collect()
 }
 
-pub fn should_include_comment(comment: &Comment, full: bool) -> bool {
+pub(crate) fn should_include_comment(comment: &Comment, full: bool) -> bool {
     if full {
         return true;
     }
@@ -414,7 +417,7 @@ pub fn should_include_comment(comment: &Comment, full: bool) -> bool {
         .is_some_and(|content| !content.is_empty())
 }
 
-pub fn comment_body(comment: &Comment, full: bool) -> String {
+pub(crate) fn comment_body(comment: &Comment, full: bool) -> String {
     if let Some(content) = &comment.content
         && !content.is_empty()
     {
@@ -428,7 +431,7 @@ pub fn comment_body(comment: &Comment, full: bool) -> String {
     }
 }
 
-pub fn format_change_log(entries: &[ChangeLogEntry]) -> String {
+pub(crate) fn format_change_log(entries: &[ChangeLogEntry]) -> String {
     entries
         .iter()
         .map(|entry| {
@@ -443,7 +446,7 @@ pub fn format_change_log(entries: &[ChangeLogEntry]) -> String {
         .join("\n")
 }
 
-pub fn format_change_value(value: Option<&serde_json::Value>) -> String {
+pub(crate) fn format_change_value(value: Option<&serde_json::Value>) -> String {
     match value {
         None | Some(serde_json::Value::Null) => "-".to_string(),
         Some(serde_json::Value::String(s)) => s.clone(),
@@ -451,7 +454,7 @@ pub fn format_change_value(value: Option<&serde_json::Value>) -> String {
     }
 }
 
-pub fn comment_attachment_paths(
+pub(crate) fn comment_attachment_paths(
     comment: &Comment,
     id_to_rel_path: &HashMap<u64, String>,
 ) -> Vec<String> {

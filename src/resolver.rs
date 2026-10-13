@@ -23,7 +23,7 @@ const CACHE_FORMAT_VERSION: u32 = 7;
 
 /// 名前で指定する値(状態・種別・優先度など)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Named {
+pub(crate) struct Named {
     pub id: u64,
     pub name: String,
 }
@@ -52,7 +52,7 @@ named_from!(
 /// プロジェクトのメンバー
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Member {
+pub(crate) struct Member {
     pub id: u64,
     /// ログイン ID。Nulab アカウント統合済みスペースでは null になりうる
     pub user_id: Option<String>,
@@ -75,7 +75,7 @@ impl From<models::User> for Member {
 impl Member {
     /// 候補一覧やエラーメッセージでの表示用。ログイン ID → uniqueId の順で使い、
     /// どちらもなければ数値 ID を出す
-    pub fn display_id(&self) -> String {
+    pub(crate) fn display_id(&self) -> String {
         self.user_id
             .clone()
             .or_else(|| self.unique_id.clone())
@@ -83,7 +83,7 @@ impl Member {
     }
 
     /// 指定に使える名前(表示名・ログイン ID・uniqueId)
-    pub fn names(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         [
             Some(&self.name),
             self.user_id.as_ref(),
@@ -97,7 +97,7 @@ impl Member {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CustomFieldDef {
+pub(crate) struct CustomFieldDef {
     pub id: u64,
     pub type_id: u64,
     pub name: String,
@@ -105,14 +105,14 @@ pub struct CustomFieldDef {
 }
 
 impl CustomFieldDef {
-    pub fn field_type(&self) -> CustomFieldType {
+    pub(crate) fn field_type(&self) -> CustomFieldType {
         CustomFieldType::from(self.type_id)
     }
 }
 
 /// カスタム属性の型(Backlog の `typeId`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CustomFieldType {
+pub(crate) enum CustomFieldType {
     Text,
     TextArea,
     Numeric,
@@ -142,7 +142,7 @@ impl From<u64> for CustomFieldType {
 }
 
 impl CustomFieldType {
-    pub fn allows_multiple(self) -> bool {
+    pub(crate) fn allows_multiple(self) -> bool {
         matches!(self, Self::MultipleList | Self::Checkbox)
     }
 }
@@ -191,7 +191,7 @@ impl Lookup for Member {
 
 /// メンション変換の宛先に使うメンバーとチーム
 #[derive(Debug, Clone)]
-pub struct ProjectMembers {
+pub(crate) struct ProjectMembers {
     pub users: Vec<Member>,
     pub teams: Vec<Named>,
     /// どちらかをキャッシュから返したか
@@ -302,7 +302,7 @@ impl ResolverCache {
 }
 
 /// 名前を ID に解決する。取り直したキャッシュは Drop 時(コマンドの終わり)に1回だけ保存する
-pub struct Resolver {
+pub(crate) struct Resolver {
     client: BacklogClient,
     cache: Mutex<ResolverCache>,
 }
@@ -315,7 +315,12 @@ impl Drop for Resolver {
 
 impl Resolver {
     /// キャッシュはスペースごとに `cache_dir` 配下のファイルへ保存する
-    pub fn new(client: BacklogClient, cache_dir: &Path, space_url: &str, api_key: &ApiKey) -> Self {
+    pub(crate) fn new(
+        client: BacklogClient,
+        cache_dir: &Path,
+        space_url: &str,
+        api_key: &ApiKey,
+    ) -> Self {
         let path = cache_dir.join(cache_file_name(space_url));
         Self {
             client,
@@ -411,19 +416,22 @@ impl Resolver {
     }
 
     #[tracing::instrument(skip_all, fields(project = %project))]
-    pub async fn resolve_project_id(&self, project: &ProjectKey) -> Result<u64, BalomaError> {
+    pub(crate) async fn resolve_project_id(
+        &self,
+        project: &ProjectKey,
+    ) -> Result<u64, BalomaError> {
         Ok(self.project(project).await?.id)
     }
 
     #[tracing::instrument(skip_all, fields(project = %project))]
-    pub async fn resolve_text_formatting_rule(
+    pub(crate) async fn resolve_text_formatting_rule(
         &self,
         project: &ProjectKey,
     ) -> Result<TextFormattingRule, BalomaError> {
         Ok(self.project(project).await?.text_formatting_rule)
     }
 
-    pub async fn resolve_status_id(
+    pub(crate) async fn resolve_status_id(
         &self,
         project: &ProjectKey,
         name: &str,
@@ -440,7 +448,7 @@ impl Resolver {
     }
 
     /// `excluded_names` 以外の状態の ID。一覧に無い名前は無視する
-    pub async fn status_ids_excluding(
+    pub(crate) async fn status_ids_excluding(
         &self,
         project: &ProjectKey,
         excluded_names: &[String],
@@ -466,7 +474,7 @@ impl Resolver {
         Ok(ids)
     }
 
-    pub async fn resolve_issue_type_id(
+    pub(crate) async fn resolve_issue_type_id(
         &self,
         project: &ProjectKey,
         name: &str,
@@ -482,7 +490,7 @@ impl Resolver {
         Ok(found[0].id)
     }
 
-    pub async fn resolve_category_id(
+    pub(crate) async fn resolve_category_id(
         &self,
         project: &ProjectKey,
         name: &str,
@@ -499,7 +507,7 @@ impl Resolver {
     }
 
     /// `kind` はエラーメッセージで報告する用途(`Milestone` または `Version`)
-    pub async fn resolve_version_id(
+    pub(crate) async fn resolve_version_id(
         &self,
         project: &ProjectKey,
         name: &str,
@@ -516,7 +524,7 @@ impl Resolver {
         Ok(found[0].id)
     }
 
-    pub async fn resolve_priority_id(&self, name: &str) -> Result<u64, BalomaError> {
+    pub(crate) async fn resolve_priority_id(&self, name: &str) -> Result<u64, BalomaError> {
         let found = self
             .find(
                 ResolverKind::Priority,
@@ -528,7 +536,7 @@ impl Resolver {
         Ok(found[0].id)
     }
 
-    pub async fn resolve_resolution_id(&self, name: &str) -> Result<u64, BalomaError> {
+    pub(crate) async fn resolve_resolution_id(&self, name: &str) -> Result<u64, BalomaError> {
         let found = self
             .find(
                 ResolverKind::Resolution,
@@ -540,7 +548,7 @@ impl Resolver {
         Ok(found[0].id)
     }
 
-    pub async fn resolve_custom_field(
+    pub(crate) async fn resolve_custom_field(
         &self,
         project: &ProjectKey,
         name: &str,
@@ -558,7 +566,7 @@ impl Resolver {
 
     /// 表示名・ログイン ID・uniqueId のいずれかで一致するユーザー。`@me` は自分。
     /// `kind` はエラーメッセージで報告する用途(担当者、通知先など)
-    pub async fn resolve_user_id(
+    pub(crate) async fn resolve_user_id(
         &self,
         project: &ProjectKey,
         name: &str,
@@ -587,7 +595,7 @@ impl Resolver {
 
     /// メンション変換の宛先(ユーザーとチーム)。`refresh` なら API から取り直す
     #[tracing::instrument(skip_all, fields(project = %project, refresh))]
-    pub async fn project_members(
+    pub(crate) async fn project_members(
         &self,
         project: &ProjectKey,
         refresh: bool,
@@ -621,7 +629,7 @@ impl Resolver {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn resolve_myself_id(&self) -> Result<u64, BalomaError> {
+    pub(crate) async fn resolve_myself_id(&self) -> Result<u64, BalomaError> {
         let (id, cached) = self
             .load(
                 false,
@@ -649,7 +657,10 @@ where
 
 /// リスト属性の項目名を項目 ID に解決する。項目は属性の定義に含まれているので、
 /// `resolve_custom_field` で引いた定義があれば API もキャッシュも触らずに決まる。
-pub fn custom_field_item_id(field: &CustomFieldDef, item_name: &str) -> Result<u64, BalomaError> {
+pub(crate) fn custom_field_item_id(
+    field: &CustomFieldDef,
+    item_name: &str,
+) -> Result<u64, BalomaError> {
     if let Some(item) = field.items.iter().find(|i| i.name == item_name) {
         return Ok(item.id);
     }
@@ -729,7 +740,7 @@ const MAX_HINT_CANDIDATES: usize = 20;
 /// 名前解決の対象。ヒントの組み立てを文字列比較に頼ると、
 /// 表記を書き間違えたときにヒントが黙って消えるため型で区別する。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResolverKind {
+pub(crate) enum ResolverKind {
     Project,
     Status,
     Assignee,
@@ -745,7 +756,7 @@ pub enum ResolverKind {
 }
 
 impl ResolverKind {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Project => "プロジェクト",
             Self::Status => "状態",

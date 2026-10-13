@@ -16,17 +16,17 @@ use crate::resolver::format_candidates;
 const MAX_ATTACHMENT_SIZE: u64 = 52_428_800;
 
 #[derive(Debug, Clone)]
-pub struct AttachmentListInput {
+pub(crate) struct AttachmentListInput {
     pub issue_key: IssueKey,
 }
 
 #[derive(Debug, Clone)]
-pub struct AttachmentListResult {
+pub(crate) struct AttachmentListResult {
     pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone)]
-pub struct AttachmentDownloadInput {
+pub(crate) struct AttachmentDownloadInput {
     pub issue_key: IssueKey,
     pub selection: AttachmentSelection,
     pub output_dir: PathBuf,
@@ -34,7 +34,7 @@ pub struct AttachmentDownloadInput {
 
 /// ダウンロードする添付の選び方
 #[derive(Debug, Clone)]
-pub enum AttachmentSelection {
+pub(crate) enum AttachmentSelection {
     All,
     /// ID と名前(完全一致)で選ぶ。両方に当たった添付は1回だけ
     Pick {
@@ -52,12 +52,12 @@ pub struct DownloadedAttachment {
 }
 
 #[derive(Debug, Clone)]
-pub struct AttachmentDownloadResult {
+pub(crate) struct AttachmentDownloadResult {
     pub files: Vec<DownloadedAttachment>,
 }
 
 #[derive(Debug, Clone)]
-pub struct AttachAddInput {
+pub(crate) struct AttachAddInput {
     pub issue_key: IssueKey,
     pub file_paths: Vec<PathBuf>,
 }
@@ -69,7 +69,7 @@ pub struct AttachedFile {
 }
 
 #[derive(Debug, Clone)]
-pub struct AttachAddResult {
+pub(crate) struct AttachAddResult {
     pub files: Vec<AttachedFile>,
 }
 
@@ -84,7 +84,7 @@ pub(super) enum AttachmentNaming {
 
 impl Service {
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
-    pub async fn list_attachments(
+    pub(crate) async fn list_attachments(
         &self,
         input: AttachmentListInput,
     ) -> Result<AttachmentListResult, BalomaError> {
@@ -129,7 +129,7 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
-    pub async fn download_attachments(
+    pub(crate) async fn download_attachments(
         &self,
         input: AttachmentDownloadInput,
     ) -> Result<AttachmentDownloadResult, BalomaError> {
@@ -157,7 +157,7 @@ impl Service {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
-    pub async fn add_attachments(
+    pub(crate) async fn add_attachments(
         &self,
         input: AttachAddInput,
     ) -> Result<AttachAddResult, BalomaError> {
@@ -387,7 +387,8 @@ pub(super) fn registered_attachments(
 }
 
 /// コメント投稿後の添付漏れのヒントに付ける注記(CLI のヒントも使う)
-pub const AFTER_COMMENT_NOTE: &str = "(コメントには後から添付できないため、課題への添付になります)";
+pub(crate) const AFTER_COMMENT_NOTE: &str =
+    "(コメントには後から添付できないため、課題への添付になります)";
 
 /// 添付の登録確認に失敗した時点で、成功済みの操作
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

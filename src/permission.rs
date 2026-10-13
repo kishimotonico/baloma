@@ -152,14 +152,14 @@ fn all_resource_action_pairs() -> impl Iterator<Item = Permission> {
 
 /// グローバル設定に既定権限がないときの組み込みの既定権限。
 /// 課題・コメント・添付の読み書きと `api:read` を許し、`api:write` だけを許さない。
-pub fn builtin_default_permissions() -> BTreeSet<Permission> {
+pub(crate) fn builtin_default_permissions() -> BTreeSet<Permission> {
     all_resource_action_pairs()
         .filter(|permission| permission != &Permission::new(Resource::Api, Action::Write))
         .collect()
 }
 
 /// すべての権限。表の行や選択肢の列挙に使う。
-pub fn all_permissions() -> BTreeSet<Permission> {
+pub(crate) fn all_permissions() -> BTreeSet<Permission> {
     all_resource_action_pairs().collect()
 }
 

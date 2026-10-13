@@ -16,21 +16,21 @@ use crate::client::{BacklogClient, RateLimitNotice};
 use crate::config::{self, LoadedConfig, ResolvedConfig};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::input::InputParseError;
-pub use crate::input::{Clearable, Date, Hours};
-pub use crate::issue_key::IssueKey;
+pub(crate) use crate::input::{Clearable, Date, Hours};
+pub(crate) use crate::issue_key::IssueKey;
 use crate::models::User;
 use crate::permission::{Action, Permission, PermissionLayers, Resource};
-pub use crate::project_key::ProjectKey;
+pub(crate) use crate::project_key::ProjectKey;
 use crate::resolver::Resolver;
 use crate::secrets::ApiKey;
 
-pub use api::{ApiRequestInput, ApiResponse};
-pub use attachment::{
+pub(crate) use api::{ApiRequestInput, ApiResponse};
+pub(crate) use attachment::{
     AFTER_COMMENT_NOTE, AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
     AttachmentSelection, DownloadedAttachment,
 };
-pub use comment::{CommentAddInput, CommentEditInput, CommentListInput};
-pub use issue::{
+pub(crate) use comment::{CommentAddInput, CommentEditInput, CommentListInput};
+pub(crate) use issue::{
     CustomFieldAssignment, IssueCreateInput, IssueFields, IssueListInput, IssueUpdateInput,
     StatusFilter,
 };
@@ -95,7 +95,7 @@ impl fmt::Display for Count {
 
 /// 一覧の取得範囲
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Limit {
+pub(crate) enum Limit {
     /// ページングを繰り返して全件
     All,
     /// 先頭から指定件数。続きの有無も調べる
@@ -126,7 +126,7 @@ fn with_issue_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
     }
 }
 
-pub struct Service {
+pub(crate) struct Service {
     client: BacklogClient,
     resolver: Resolver,
     resolved: ResolvedConfig,
@@ -134,7 +134,7 @@ pub struct Service {
 
 impl Service {
     /// `cache_dir` は resolver キャッシュの置き場所。
-    pub fn from_loaded(
+    pub(crate) fn from_loaded(
         loaded: &LoadedConfig,
         cache_dir: &Path,
         notice: RateLimitNotice,
@@ -143,7 +143,7 @@ impl Service {
     }
 
     /// 設定ファイルを経ずに認証情報だけで作る(`auth login` の確認用)。
-    pub fn with_credentials(
+    pub(crate) fn with_credentials(
         space_url: String,
         api_key: ApiKey,
         cache_dir: &Path,
@@ -179,21 +179,21 @@ impl Service {
         })
     }
 
-    pub async fn current_user(&self) -> Result<User, BalomaError> {
+    pub(crate) async fn current_user(&self) -> Result<User, BalomaError> {
         self.client.get_myself().await
     }
 
     /// 参加しているプロジェクトの一覧。権限の対象にならない(`permission edit` の選択肢用)。
-    pub async fn list_projects(&self) -> Result<Vec<crate::models::Project>, BalomaError> {
+    pub(crate) async fn list_projects(&self) -> Result<Vec<crate::models::Project>, BalomaError> {
         self.client.get_projects().await
     }
 
-    pub fn space_url(&self) -> &str {
+    pub(crate) fn space_url(&self) -> &str {
         &self.resolved.space_url
     }
 
     /// 実効権限の検査に使う。
-    pub fn permissions(&self) -> &PermissionLayers {
+    pub(crate) fn permissions(&self) -> &PermissionLayers {
         &self.resolved.permissions
     }
 
@@ -202,7 +202,7 @@ impl Service {
     /// `--project` は CLI の value_parser で不正値を弾くため API を呼ばずに失敗するが、
     /// `default_project` は設定ファイル・環境変数由来なのでここで検証しないと、
     /// 数値のプロジェクト ID などで `[permissions]` の個別設定を迂回できてしまう。
-    pub fn resolve_project_key(
+    pub(crate) fn resolve_project_key(
         &self,
         project: Option<ProjectKey>,
     ) -> Result<ProjectKey, BalomaError> {
