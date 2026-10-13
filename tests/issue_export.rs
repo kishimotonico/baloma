@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use httpmock::prelude::*;
 use serde_json::json;
 

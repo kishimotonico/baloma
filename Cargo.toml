@@ -49,3 +49,16 @@ debug = "line-tables-only"
 lto = true
 codegen-units = 1
 strip = true
+
+[lints.rust]
+unreachable_pub = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+await_holding_lock = "warn"
+unused_async = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
