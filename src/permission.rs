@@ -339,58 +339,40 @@ pub struct PermissionBreakdown {
 /// - api の実効権限は、それぞれの `default` から求めた積集合の `api:*` 部分。個別設定は影響しない
 #[derive(Debug, Clone, Default)]
 pub struct PermissionLayers {
-    global_path: Option<PathBuf>,
-    global: Option<PermissionConfig>,
-    local_path: Option<PathBuf>,
-    local: Option<PermissionConfig>,
+    /// 読み込んだグローバル設定。ファイルがなければ `None`
+    pub global: Option<Layer>,
+    /// 読み込んだローカル設定。`.baloma.toml` が見つからなければ `None`
+    pub local: Option<Layer>,
+}
+
+/// 設定ファイル1つ分の `[permissions]`。
+#[derive(Debug, Clone)]
+pub struct Layer {
+    pub path: PathBuf,
+    /// `[permissions]` がなければ `None`
+    pub permissions: Option<PermissionConfig>,
 }
 
 impl PermissionLayers {
-    pub fn new(
-        global_path: Option<PathBuf>,
-        global: Option<PermissionConfig>,
-        local_path: Option<PathBuf>,
-        local: Option<PermissionConfig>,
-    ) -> Self {
-        Self {
-            global_path,
-            global,
-            local_path,
-            local,
-        }
-    }
-
-    /// 読み込んだグローバル設定ファイルのパス。
     pub fn global_config_path(&self) -> Option<&Path> {
-        self.global_path.as_deref()
+        self.global.as_ref().map(|layer| layer.path.as_path())
     }
 
-    /// 読み込んだローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
     pub fn local_config_path(&self) -> Option<&Path> {
-        self.local_path.as_deref()
+        self.local.as_ref().map(|layer| layer.path.as_path())
     }
 
     pub fn global_config(&self) -> Option<&PermissionConfig> {
-        self.global.as_ref()
+        self.global.as_ref()?.permissions.as_ref()
     }
 
     pub fn local_config(&self) -> Option<&PermissionConfig> {
-        self.local.as_ref()
-    }
-
-    pub fn with_global_config(mut self, config: PermissionConfig) -> Self {
-        self.global = Some(config);
-        self
-    }
-
-    pub fn with_local_config(mut self, config: PermissionConfig) -> Self {
-        self.local = Some(config);
-        self
+        self.local.as_ref()?.permissions.as_ref()
     }
 
     /// グローバル層での `target` の権限。個別設定 → `default` → 組み込みの初期値の順に解決する。
     fn global_layer(&self, target: &PermissionTarget) -> LayerPermissions {
-        let config = self.global.as_ref();
+        let config = self.global_config();
         if let Some(permissions) = config.and_then(|c| target.individual(c)) {
             return LayerPermissions::new(permissions.clone(), LayerSource::Project);
         }
@@ -403,7 +385,7 @@ impl PermissionLayers {
     /// ローカル層での `target` の権限。個別設定 → `default` の順に解決し、
     /// どちらもなければ制限なし(`None`)。
     fn local_layer(&self, target: &PermissionTarget) -> Option<LayerPermissions> {
-        let config = self.local.as_ref()?;
+        let config = self.local_config()?;
         if let Some(permissions) = target.individual(config) {
             return Some(LayerPermissions::new(
                 permissions.clone(),
@@ -476,14 +458,11 @@ impl PermissionLayers {
 
     /// グローバル・ローカルのいずれかで個別設定が書かれているプロジェクトキーの一覧。
     pub fn configured_project_keys(&self) -> BTreeSet<ProjectKey> {
-        let mut keys = BTreeSet::new();
-        if let Some(config) = &self.global {
-            keys.extend(config.project_keys().cloned());
-        }
-        if let Some(config) = &self.local {
-            keys.extend(config.project_keys().cloned());
-        }
-        keys
+        [self.global_config(), self.local_config()]
+            .into_iter()
+            .flatten()
+            .flat_map(|config| config.project_keys().cloned())
+            .collect()
     }
 
     /// プロジェクト `project_key` に対して `required` の権限をすべて満たすか確かめる。
@@ -667,7 +646,7 @@ mod tests {
             ("INFRA", &["issue:read"]),
         ]))
         .unwrap();
-        let layers = PermissionLayers::new(None, Some(global), None, None);
+        let layers = configs(Some(global), None);
 
         assert_eq!(
             layers.effective_project_permissions(&pk("INFRA")),
@@ -687,7 +666,7 @@ mod tests {
     #[test]
     fn local_without_default_is_unrestricted() {
         let local = PermissionConfig::parse(&map(&[("MYAPP", &["issue:read"])])).unwrap();
-        let layers = PermissionLayers::new(None, None, None, Some(local));
+        let layers = configs(None, Some(local));
 
         // MYAPP is restricted by its individual local setting
         assert_eq!(
@@ -709,7 +688,7 @@ mod tests {
             &["issue:read", "issue:write", "comment:read", "comment:write"],
         )]))
         .unwrap();
-        let layers = PermissionLayers::new(None, Some(global), None, Some(local));
+        let layers = configs(Some(global), Some(local));
 
         assert_eq!(
             layers.effective_project_permissions(&pk("INFRA")),
@@ -721,7 +700,7 @@ mod tests {
     fn effective_api_permissions_ignore_individual_settings() {
         let global =
             PermissionConfig::parse(&map(&[("default", &["api:read", "api:write"])])).unwrap();
-        let layers = PermissionLayers::new(None, Some(global), None, None);
+        let layers = configs(Some(global), None);
 
         // local layer has no config, so it is unrestricted; global default allows both
         assert_eq!(
@@ -733,7 +712,7 @@ mod tests {
     #[test]
     fn check_project_returns_permission_denied_when_missing() {
         let global = PermissionConfig::parse(&map(&[("MYAPP", &["issue:read"])])).unwrap();
-        let layers = PermissionLayers::new(None, Some(global), None, None);
+        let layers = configs(Some(global), None);
 
         let error = layers
             .check_project(&pk("MYAPP"), &[perm("issue:read"), perm("issue:write")])
@@ -769,12 +748,16 @@ mod tests {
         let local_path = PathBuf::from("/repo/.baloma.toml");
         let global = PermissionConfig::parse(&map(&[("MYAPP", &["issue:read"])])).unwrap();
         let local = PermissionConfig::parse(&map(&[("INFRA", &["issue:read"])])).unwrap();
-        let layers = PermissionLayers::new(
-            Some(global_path.clone()),
-            Some(global),
-            Some(local_path.clone()),
-            Some(local),
-        );
+        let layers = PermissionLayers {
+            global: Some(Layer {
+                path: global_path.clone(),
+                permissions: Some(global),
+            }),
+            local: Some(Layer {
+                path: local_path.clone(),
+                permissions: Some(local),
+            }),
+        };
 
         assert_eq!(layers.global_config_path(), Some(global_path.as_path()));
         assert_eq!(layers.local_config_path(), Some(local_path.as_path()));
@@ -792,12 +775,26 @@ mod tests {
         assert!(layers.configured_project_keys().is_empty());
     }
 
+    fn configs(
+        global: Option<PermissionConfig>,
+        local: Option<PermissionConfig>,
+    ) -> PermissionLayers {
+        let layer = |permissions| Layer {
+            path: PathBuf::from("config.toml"),
+            permissions: Some(permissions),
+        };
+        PermissionLayers {
+            global: global.map(layer),
+            local: local.map(layer),
+        }
+    }
+
     fn layers(
         global: Option<&[(&str, &[&str])]>,
         local: Option<&[(&str, &[&str])]>,
     ) -> PermissionLayers {
         let parse = |entries: &[(&str, &[&str])]| PermissionConfig::parse(&map(entries)).unwrap();
-        PermissionLayers::new(None, global.map(parse), None, local.map(parse))
+        configs(global.map(parse), local.map(parse))
     }
 
     fn set(items: &[&str]) -> BTreeSet<Permission> {

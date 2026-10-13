@@ -9,7 +9,7 @@ use url::Url;
 use crate::atomic_write;
 use crate::environment::{AppPaths, EnvVars};
 use crate::error::BalomaError;
-use crate::permission::{Permission, PermissionConfig, PermissionLayers, PermissionTarget};
+use crate::permission::{Layer, Permission, PermissionConfig, PermissionLayers, PermissionTarget};
 use crate::secrets::ApiKey;
 
 const ENV_SPACE_URL: &str = "BALOMA_SPACE_URL";
@@ -32,25 +32,52 @@ fn non_empty(value: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// グローバル設定ファイルの記述。値は空白を除き、スペース URL は正規化してある。
+/// `[permissions]` は検証前の形で、検証は `load` が行う。
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+pub struct GlobalFile {
     pub space_url: Option<String>,
     pub api_key: Option<ApiKey>,
     pub default_project: Option<String>,
-    #[serde(default)]
-    pub done_statuses: Option<Vec<String>>,
-    /// `[permissions]` の生のテーブル(キー→権限文字列の配列)。読み込み時の検証入力として
-    /// 使うだけで、書き戻しには使わない(書き戻しは `save_login` / `remove_api_key_from_file`
-    /// が toml_edit でファイルを直接編集する)。検証済みの形は `LoadedConfig` が持つ。
-    #[serde(default)]
-    pub permissions: Option<BTreeMap<String, Vec<String>>>,
+    done_statuses: Option<Vec<String>>,
+    permissions: Option<BTreeMap<String, Vec<String>>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalFile {
+    done_statuses: Option<Vec<String>>,
+    permissions: Option<BTreeMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigSource {
     Env,
     File,
+}
+
+/// 値と、それがどこから来たか。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sourced<T> {
+    pub value: T,
+    pub source: ConfigSource,
+}
+
+impl<T> Sourced<T> {
+    fn file(value: T) -> Self {
+        Self {
+            value,
+            source: ConfigSource::File,
+        }
+    }
+
+    fn env(value: T) -> Self {
+        Self {
+            value,
+            source: ConfigSource::Env,
+        }
+    }
 }
 
 /// 認証情報とデフォルト解決後の設定。実行時に必要な値を非 Option で保持する。
@@ -63,79 +90,101 @@ pub struct ResolvedConfig {
     pub permissions: PermissionLayers,
 }
 
+/// グローバル設定 → 環境変数 → ローカル設定の順に重ねた設定。
 #[derive(Debug, Clone, Default)]
 pub struct LoadedConfig {
-    pub config: Config,
-    pub space_url_source: Option<ConfigSource>,
-    pub api_key_source: Option<ConfigSource>,
-    pub default_project_source: Option<ConfigSource>,
-    /// `.baloma.toml` 由来の done_statuses 上書き。設定ファイル側の `config.done_statuses` とは別。
-    local_done_statuses: Option<Vec<String>>,
-    /// グローバル設定ファイルのパス。ファイルが実際に存在する(読める内容がある)ときだけ持つ。
-    global_config_path: Option<PathBuf>,
-    /// グローバル設定の `[permissions]` を検証した形。`[permissions]` がなければ `None`。
-    global_permissions: Option<PermissionConfig>,
-    /// 探索で見つかったローカル設定ファイルのパス。見つからなければ `None`。
-    local_config_path: Option<PathBuf>,
-    /// ローカル設定の `[permissions]` を検証した形。`[permissions]` がなければ `None`。
-    local_permissions: Option<PermissionConfig>,
+    pub space_url: Option<Sourced<String>>,
+    pub api_key: Option<Sourced<ApiKey>>,
+    pub default_project: Option<Sourced<String>>,
+    /// 後の層の記述が丸ごと置き換える。どこにもなければ組み込みの既定
+    pub done_statuses: Option<Vec<String>>,
+    pub permissions: PermissionLayers,
 }
 
 impl LoadedConfig {
-    /// ファイル・ローカル設定・デフォルトを反映した done_statuses。
-    pub fn resolved_done_statuses(&self) -> Vec<String> {
-        self.local_done_statuses
-            .clone()
-            .or_else(|| self.config.done_statuses.clone())
-            .unwrap_or_else(default_done_statuses)
-    }
-
     pub fn resolve(&self) -> Result<ResolvedConfig, BalomaError> {
-        let space_url = self
-            .config
-            .space_url
-            .clone()
-            .ok_or_else(BalomaError::config_missing)?;
-        let api_key = self
-            .config
-            .api_key
-            .clone()
-            .ok_or_else(BalomaError::config_missing)?;
         Ok(ResolvedConfig {
-            space_url,
-            api_key,
-            default_project: self.config.default_project.clone(),
-            done_statuses: self.resolved_done_statuses(),
-            permissions: self.permission_layers(),
+            space_url: value_of(&self.space_url).ok_or_else(BalomaError::config_missing)?,
+            api_key: value_of(&self.api_key).ok_or_else(BalomaError::config_missing)?,
+            default_project: value_of(&self.default_project),
+            done_statuses: self
+                .done_statuses
+                .clone()
+                .unwrap_or_else(default_done_statuses),
+            permissions: self.permissions.clone(),
         })
     }
 
-    /// 認証情報がなくても組み立てられる、権限の層ごとの設定。
-    pub fn permission_layers(&self) -> PermissionLayers {
-        PermissionLayers::new(
-            self.global_config_path.clone(),
-            self.global_permissions.clone(),
-            self.local_config_path.clone(),
-            self.local_permissions.clone(),
-        )
+    fn apply_global(&mut self, file: GlobalFile, path: &Path) -> Result<(), BalomaError> {
+        self.space_url = file.space_url.map(Sourced::file);
+        self.api_key = file.api_key.map(Sourced::file);
+        self.default_project = file.default_project.map(Sourced::file);
+        self.done_statuses = file.done_statuses;
+        self.permissions.global = Some(layer(path, file.permissions.as_ref())?);
+        Ok(())
+    }
+
+    fn apply_env(&mut self, env: &EnvVars) -> Result<(), BalomaError> {
+        if let Some(url) = env.get(ENV_SPACE_URL).and_then(non_empty) {
+            self.space_url = Some(Sourced::env(normalize_space_url(&url)?));
+        }
+        if let Some(api_key) = env.get(ENV_API_KEY).and_then(non_empty) {
+            self.api_key = Some(Sourced::env(ApiKey::new(api_key)));
+        }
+        if let Some(project) = env.get(ENV_DEFAULT_PROJECT).and_then(non_empty) {
+            self.default_project = Some(Sourced::env(project));
+        }
+        Ok(())
+    }
+
+    fn apply_local(&mut self, content: &str, path: &Path) -> Result<(), BalomaError> {
+        let file: LocalFile = toml::from_str(content).map_err(|e| {
+            BalomaError::config_invalid(format!(
+                "{LOCAL_CONFIG_FILE} の形式が不正です ({}): {e}",
+                path.display()
+            ))
+        })?;
+        if file.done_statuses.is_some() {
+            self.done_statuses = file.done_statuses;
+        }
+        self.permissions.local = Some(layer(path, file.permissions.as_ref())?);
+        Ok(())
     }
 }
 
+fn value_of<T: Clone>(field: &Option<Sourced<T>>) -> Option<T> {
+    field.as_ref().map(|sourced| sourced.value.clone())
+}
+
+/// `[permissions]` の設定エラーには、どのファイルの誤りかを示すためにパスを付ける。
+fn layer(path: &Path, raw: Option<&BTreeMap<String, Vec<String>>>) -> Result<Layer, BalomaError> {
+    let permissions = raw
+        .map(PermissionConfig::parse)
+        .transpose()
+        .map_err(|mut error| {
+            error.message = format!("{} ({})", error.message, path.display());
+            error
+        })?;
+    Ok(Layer {
+        path: path.to_path_buf(),
+        permissions,
+    })
+}
+
+/// グローバル設定ファイル・環境変数・ローカル設定を読み込む。中身のない(空白だけの)
+/// ファイルはないものとして扱う。
 pub fn load(paths: &AppPaths, env: &EnvVars) -> Result<LoadedConfig, BalomaError> {
-    let global_path = paths.config_file.as_deref();
-    let file_content = global_path
-        .map(|path| read_optional_config(path, "設定ファイル"))
-        .transpose()?
-        .flatten();
-    let mut loaded = merge_config(file_content.as_deref(), env, global_path)?;
-    loaded.global_config_path = if file_content.is_some() {
-        global_path.map(Path::to_path_buf)
-    } else {
-        None
-    };
-    if let Some((path, content)) = local_config_file(paths)? {
-        apply_local_config(&mut loaded, &content, &path)?;
-        loaded.local_config_path = Some(path);
+    let mut loaded = LoadedConfig::default();
+    if let Some(path) = &paths.config_file
+        && let Some(file) = read_global(path)?
+    {
+        loaded.apply_global(file, path)?;
+    }
+    loaded.apply_env(env)?;
+    if let Some(path) = local_config_path(paths)?
+        && let Some(content) = read_optional_config(&path, LOCAL_CONFIG_FILE)?
+    {
+        loaded.apply_local(&content, &path)?;
     }
     Ok(loaded)
 }
@@ -148,18 +197,38 @@ pub fn global_config_file(paths: &AppPaths) -> Result<&Path, BalomaError> {
         .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))
 }
 
-pub fn load_file_only(path: &Path) -> Result<Config, BalomaError> {
-    let Some(content) = read_optional_config(path, "設定ファイル")? else {
-        return Ok(Config::default());
-    };
-    parse_file_config(&content)
+/// グローバル設定ファイルを読む。ファイルがない(中身がない)ときは `None`。
+pub fn read_global(path: &Path) -> Result<Option<GlobalFile>, BalomaError> {
+    read_optional_config(path, "設定ファイル")?
+        .map(|content| parse_global(&content))
+        .transpose()
+}
+
+fn parse_global(content: &str) -> Result<GlobalFile, BalomaError> {
+    let raw: GlobalFile = toml::from_str(content)
+        .map_err(|e| BalomaError::config_invalid(format!("設定ファイルの形式が不正です: {e}")))?;
+    Ok(GlobalFile {
+        space_url: raw
+            .space_url
+            .as_deref()
+            .and_then(non_empty)
+            .map(|url| normalize_space_url(&url))
+            .transpose()?,
+        api_key: raw
+            .api_key
+            .as_ref()
+            .and_then(|key| non_empty(key.expose()))
+            .map(ApiKey::new),
+        default_project: raw.default_project.as_deref().and_then(non_empty),
+        ..raw
+    })
 }
 
 /// `auth login` の保存。グローバル設定の `space_url` と `api_key` だけを更新し、
 /// ほかの設定(コメント・`[permissions]` など)はファイルの記述をそのまま残す。
 /// ファイルがなければ新規作成する。
 pub fn save_login(space_url: &str, api_key: &ApiKey, path: &Path) -> Result<(), BalomaError> {
-    let mut doc = read_document(path)?;
+    let mut doc = read_document(path)?.unwrap_or_default();
     doc["space_url"] = value(space_url);
     doc["api_key"] = value(api_key.expose());
     write_document(&doc, path)
@@ -168,32 +237,25 @@ pub fn save_login(space_url: &str, api_key: &ApiKey, path: &Path) -> Result<(), 
 /// `auth logout` の保存。グローバル設定の `api_key` キーだけを削除する
 /// (`space_url` を含むほかの設定は残す)。
 pub fn remove_api_key(path: &Path) -> Result<bool, BalomaError> {
-    let Some(content) = read_optional_config(path, "設定ファイル")? else {
+    let Some(mut doc) = read_document(path)? else {
         return Ok(false);
     };
-    let mut doc = parse_document(&content)?;
-
-    if doc.get("api_key").is_none() {
+    if doc.as_table_mut().remove("api_key").is_none() {
         return Ok(false);
     }
-
-    doc.as_table_mut().remove("api_key");
     write_document(&doc, path)?;
     Ok(true)
 }
 
-/// 既存ファイルを `DocumentMut` として読み込む。ファイルがなければ空のドキュメントを返す。
-fn read_document(path: &Path) -> Result<DocumentMut, BalomaError> {
-    match read_optional_config(path, "設定ファイル")? {
-        Some(content) => parse_document(&content),
-        None => Ok(DocumentMut::new()),
-    }
-}
-
-fn parse_document(content: &str) -> Result<DocumentMut, BalomaError> {
-    content
-        .parse::<DocumentMut>()
-        .map_err(|e| BalomaError::config_invalid(format!("設定ファイルの形式が不正です: {e}")))
+/// 既存ファイルを `DocumentMut` として読み込む。ファイルがなければ `None`。
+fn read_document(path: &Path) -> Result<Option<DocumentMut>, BalomaError> {
+    read_optional_config(path, "設定ファイル")?
+        .map(|content| {
+            content.parse::<DocumentMut>().map_err(|e| {
+                BalomaError::config_invalid(format!("設定ファイルの形式が不正です: {e}"))
+            })
+        })
+        .transpose()
 }
 
 /// グローバル設定の `doc` を `path` へ書き込む。親ディレクトリは 0700、ファイルは 0600 にする。
@@ -242,7 +304,7 @@ pub fn set_permissions_entry(
     target: &PermissionTarget,
     permissions: &BTreeSet<Permission>,
 ) -> Result<(), BalomaError> {
-    let mut doc = read_document(path)?;
+    let mut doc = read_document(path)?.unwrap_or_default();
     let table = permissions_table_mut(&mut doc, true)?
         .expect("create が true のときは [permissions] を必ず返す");
 
@@ -268,10 +330,9 @@ pub fn remove_permissions_entry(
     path: &Path,
     target: &PermissionTarget,
 ) -> Result<(), BalomaError> {
-    let Some(content) = read_optional_config(path, "設定ファイル")? else {
+    let Some(mut doc) = read_document(path)? else {
         return Ok(());
     };
-    let mut doc = parse_document(&content)?;
     let Some(table) = permissions_table_mut(&mut doc, false)? else {
         return Ok(());
     };
@@ -297,77 +358,6 @@ fn permissions_table_mut(
     }
 }
 
-/// `file_path` はグローバル設定ファイルのパス。分かっている場合はエラーの message に付ける
-/// (`[permissions]` の設定エラーがどのファイルの誤りかを示すため)。
-pub fn merge_config(
-    file_content: Option<&str>,
-    env: &EnvVars,
-    file_path: Option<&Path>,
-) -> Result<LoadedConfig, BalomaError> {
-    let file_config = match file_content {
-        Some(content) if !content.trim().is_empty() => Some(parse_file_config(content)?),
-        _ => None,
-    };
-
-    let mut loaded = LoadedConfig::default();
-
-    if let Some(file) = &file_config {
-        if let Some(url) = &file.space_url {
-            loaded.config.space_url = Some(normalize_space_url(url)?);
-            loaded.space_url_source = Some(ConfigSource::File);
-        }
-        if file.api_key.is_some() {
-            loaded.config.api_key = file.api_key.clone();
-            loaded.api_key_source = Some(ConfigSource::File);
-        }
-        if file.default_project.is_some() {
-            loaded.config.default_project = file.default_project.clone();
-            loaded.default_project_source = Some(ConfigSource::File);
-        }
-        loaded.config.done_statuses = file.done_statuses.clone();
-        loaded.config.permissions = file.permissions.clone();
-        if let Some(raw) = &file.permissions {
-            loaded.global_permissions =
-                Some(PermissionConfig::parse(raw).map_err(|e| attach_config_path(e, file_path))?);
-        }
-    }
-
-    if let Some(url) = env.get(ENV_SPACE_URL).and_then(non_empty) {
-        loaded.config.space_url = Some(normalize_space_url(&url)?);
-        loaded.space_url_source = Some(ConfigSource::Env);
-    }
-    if let Some(api_key) = env.get(ENV_API_KEY).and_then(non_empty) {
-        loaded.config.api_key = Some(ApiKey::new(api_key));
-        loaded.api_key_source = Some(ConfigSource::Env);
-    }
-    if let Some(project) = env.get(ENV_DEFAULT_PROJECT).and_then(non_empty) {
-        loaded.config.default_project = Some(project);
-        loaded.default_project_source = Some(ConfigSource::Env);
-    }
-
-    Ok(loaded)
-}
-
-fn parse_file_config(content: &str) -> Result<Config, BalomaError> {
-    let raw: Config = toml::from_str(content)
-        .map_err(|e| BalomaError::config_invalid(format!("設定ファイルの形式が不正です: {e}")))?;
-
-    let mut config = Config::default();
-    if let Some(url) = raw.space_url.as_deref().and_then(non_empty) {
-        config.space_url = Some(normalize_space_url(&url)?);
-    }
-    config.api_key = raw
-        .api_key
-        .as_ref()
-        .and_then(|key| non_empty(key.expose()))
-        .map(ApiKey::new);
-    config.default_project = raw.default_project.as_deref().and_then(non_empty);
-    config.done_statuses = raw.done_statuses;
-    config.permissions = raw.permissions;
-
-    Ok(config)
-}
-
 fn read_optional_config(path: &Path, label: &str) -> Result<Option<String>, BalomaError> {
     match fs::read_to_string(path) {
         Ok(content) if content.trim().is_empty() => Ok(None),
@@ -380,19 +370,14 @@ fn read_optional_config(path: &Path, label: &str) -> Result<Option<String>, Balo
     }
 }
 
-/// カレントディレクトリから探索を始め、見つかった `.baloma.toml` とその内容を返す。
-/// 空のファイル(トリムして空文字)は「見つからなかった」のと同じ扱いにする。
-fn local_config_file(paths: &AppPaths) -> Result<Option<(PathBuf, String)>, BalomaError> {
+/// カレントディレクトリから探索して見つかった `.baloma.toml` のパス。
+fn local_config_path(paths: &AppPaths) -> Result<Option<PathBuf>, BalomaError> {
     let start = paths.cwd.as_deref().ok_or_else(|| {
         BalomaError::config_invalid(format!(
             "{LOCAL_CONFIG_FILE} の場所を解決できません: カレントディレクトリを取得できません"
         ))
     })?;
-    let Some(path) = find_local_config_path(start, paths.home.as_deref()) else {
-        return Ok(None);
-    };
-    let content = read_optional_config(&path, LOCAL_CONFIG_FILE)?;
-    Ok(content.map(|content| (path, content)))
+    Ok(find_local_config_path(start, paths.home.as_deref()))
 }
 
 /// `start` から親へ辿り、最初に見つかった `.baloma.toml` のパスを返す。
@@ -464,60 +449,6 @@ fn new_local_config_path_with(start: &Path, has_git: impl Fn(&Path) -> bool) -> 
     git_root(start, &has_git).map(|root| root.join(LOCAL_CONFIG_FILE))
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LocalConfigFile {
-    #[serde(default)]
-    done_statuses: Option<Vec<String>>,
-    #[serde(default)]
-    permissions: Option<BTreeMap<String, Vec<String>>>,
-}
-
-/// `path` はエラーメッセージにファイルパスを付けるためだけに使う(`.baloma.toml` の
-/// 探索が親ディレクトリまで及ぶようになったので、どのファイルの誤りかを示す)。
-fn apply_local_config(
-    loaded: &mut LoadedConfig,
-    content: &str,
-    path: &Path,
-) -> Result<(), BalomaError> {
-    let local: LocalConfigFile = toml::from_str(content).map_err(|e| {
-        BalomaError::config_invalid(format!(
-            "{LOCAL_CONFIG_FILE} の形式が不正です ({}): {e}",
-            path.display()
-        ))
-    })?;
-    if let Some(done_statuses) = local.done_statuses {
-        loaded.local_done_statuses = Some(done_statuses);
-    }
-    if let Some(raw) = &local.permissions {
-        loaded.local_permissions =
-            Some(PermissionConfig::parse(raw).map_err(|e| attach_config_path(e, Some(path)))?);
-    }
-    Ok(())
-}
-
-/// `PermissionConfig::parse` の失敗にファイルパスを付ける。`PermissionConfig` 自体は
-/// どのファイル由来かを知らないので、呼び出し側のここで包む。
-fn attach_config_path(mut error: BalomaError, path: Option<&Path>) -> BalomaError {
-    if let Some(path) = path {
-        error.message = format!("{} ({})", error.message, path.display());
-    }
-    error
-}
-
-#[cfg(test)]
-pub(crate) fn merge_config_with_local(
-    file_content: Option<&str>,
-    local_content: Option<&str>,
-    env: &EnvVars,
-) -> Result<LoadedConfig, BalomaError> {
-    let mut loaded = merge_config(file_content, env, None)?;
-    if let Some(content) = local_content.filter(|content| !content.trim().is_empty()) {
-        apply_local_config(&mut loaded, content, Path::new(LOCAL_CONFIG_FILE))?;
-    }
-    Ok(loaded)
-}
-
 /// スペース URL を `<scheme>://<host>[:<port>]` の形に正規化する。
 /// 文字列操作で組み立てると空白入りや資格情報付き・クエリ付きの URL がすり抜けるため、
 /// `Url` にパースさせてから余計な要素が無いことを確かめる。
@@ -580,6 +511,65 @@ mod tests {
 
     fn env(map: &[(&str, &str)]) -> EnvVars {
         map.iter().copied().collect()
+    }
+
+    /// グローバル設定と、git リポジトリ直下のローカル設定を一時ディレクトリに置く
+    struct Files(tempfile::TempDir);
+
+    impl Files {
+        fn new(global: Option<&str>, local: Option<&str>) -> Self {
+            let files = Self(tempfile::tempdir().unwrap());
+            fs::create_dir_all(files.repo().join(".git")).unwrap();
+            if let Some(content) = global {
+                fs::write(files.global_path(), content).unwrap();
+            }
+            if let Some(content) = local {
+                fs::write(files.local_path(), content).unwrap();
+            }
+            files
+        }
+
+        fn repo(&self) -> PathBuf {
+            self.0.path().join("repo")
+        }
+
+        fn global_path(&self) -> PathBuf {
+            self.0.path().join("config.toml")
+        }
+
+        fn local_path(&self) -> PathBuf {
+            self.repo().join(LOCAL_CONFIG_FILE)
+        }
+
+        fn load(&self, env: &EnvVars) -> Result<LoadedConfig, BalomaError> {
+            let paths = AppPaths {
+                config_file: Some(self.global_path()),
+                cache_dir: self.0.path().join("cache"),
+                log_dir: None,
+                home: None,
+                cwd: Some(self.repo()),
+            };
+            load(&paths, env)
+        }
+    }
+
+    fn load_with(
+        global: Option<&str>,
+        local: Option<&str>,
+        env: &EnvVars,
+    ) -> Result<LoadedConfig, BalomaError> {
+        Files::new(global, local).load(env)
+    }
+
+    fn source<T>(field: &Option<Sourced<T>>) -> Option<ConfigSource> {
+        field.as_ref().map(|sourced| sourced.source)
+    }
+
+    fn done_statuses(loaded: &LoadedConfig) -> Vec<String> {
+        loaded
+            .done_statuses
+            .clone()
+            .unwrap_or_else(default_done_statuses)
     }
 
     #[test]
@@ -646,19 +636,19 @@ default_project = "FILE"
             (ENV_DEFAULT_PROJECT, "ENV"),
         ]);
 
-        let loaded = merge_config(Some(file), &env, None).unwrap();
+        let loaded = load_with(Some(file), None, &env).unwrap();
         assert_eq!(
-            loaded.config.space_url.as_deref(),
+            value_of(&loaded.space_url).as_deref(),
             Some("https://env.backlog.com")
         );
         assert_eq!(
-            loaded.config.api_key.as_ref().map(ApiKey::expose),
+            value_of(&loaded.api_key).as_ref().map(ApiKey::expose),
             Some("env-key")
         );
-        assert_eq!(loaded.config.default_project.as_deref(), Some("ENV"));
-        assert_eq!(loaded.space_url_source, Some(ConfigSource::Env));
-        assert_eq!(loaded.api_key_source, Some(ConfigSource::Env));
-        assert_eq!(loaded.default_project_source, Some(ConfigSource::Env));
+        assert_eq!(value_of(&loaded.default_project).as_deref(), Some("ENV"));
+        assert_eq!(source(&loaded.space_url), Some(ConfigSource::Env));
+        assert_eq!(source(&loaded.api_key), Some(ConfigSource::Env));
+        assert_eq!(source(&loaded.default_project), Some(ConfigSource::Env));
     }
 
     #[test]
@@ -667,17 +657,17 @@ default_project = "FILE"
 space_url = "https://file.backlog.com"
 api_key = "file-key"
 "#;
-        let loaded = merge_config(Some(file), &env(&[]), None).unwrap();
+        let loaded = load_with(Some(file), None, &env(&[])).unwrap();
         assert_eq!(
-            loaded.config.space_url.as_deref(),
+            value_of(&loaded.space_url).as_deref(),
             Some("https://file.backlog.com")
         );
         assert_eq!(
-            loaded.config.api_key.as_ref().map(ApiKey::expose),
+            value_of(&loaded.api_key).as_ref().map(ApiKey::expose),
             Some("file-key")
         );
-        assert_eq!(loaded.space_url_source, Some(ConfigSource::File));
-        assert_eq!(loaded.api_key_source, Some(ConfigSource::File));
+        assert_eq!(source(&loaded.space_url), Some(ConfigSource::File));
+        assert_eq!(source(&loaded.api_key), Some(ConfigSource::File));
     }
 
     #[test]
@@ -687,14 +677,14 @@ space_url = "https://file.backlog.com"
 api_key = "file-key"
 "#;
         let env = env(&[(ENV_API_KEY, ""), (ENV_SPACE_URL, "   ")]);
-        let loaded = merge_config(Some(file), &env, None).unwrap();
+        let loaded = load_with(Some(file), None, &env).unwrap();
         assert_eq!(
-            loaded.config.api_key.as_ref().map(ApiKey::expose),
+            value_of(&loaded.api_key).as_ref().map(ApiKey::expose),
             Some("file-key")
         );
-        assert_eq!(loaded.api_key_source, Some(ConfigSource::File));
+        assert_eq!(source(&loaded.api_key), Some(ConfigSource::File));
         assert_eq!(
-            loaded.config.space_url.as_deref(),
+            value_of(&loaded.space_url).as_deref(),
             Some("https://file.backlog.com")
         );
     }
@@ -706,23 +696,23 @@ space_url = "https://file.backlog.com"
 api_key = "file-key"
 "#;
         let env = env(&[(ENV_API_KEY, "env-key")]);
-        let loaded = merge_config(Some(file), &env, None).unwrap();
+        let loaded = load_with(Some(file), None, &env).unwrap();
         assert_eq!(
-            loaded.config.space_url.as_deref(),
+            value_of(&loaded.space_url).as_deref(),
             Some("https://file.backlog.com")
         );
         assert_eq!(
-            loaded.config.api_key.as_ref().map(ApiKey::expose),
+            value_of(&loaded.api_key).as_ref().map(ApiKey::expose),
             Some("env-key")
         );
-        assert_eq!(loaded.space_url_source, Some(ConfigSource::File));
-        assert_eq!(loaded.api_key_source, Some(ConfigSource::Env));
+        assert_eq!(source(&loaded.space_url), Some(ConfigSource::File));
+        assert_eq!(source(&loaded.api_key), Some(ConfigSource::Env));
     }
 
     #[test]
     fn done_statuses_defaults_to_builtin() {
-        let loaded = merge_config(None, &env(&[]), None).unwrap();
-        assert_eq!(loaded.resolved_done_statuses(), default_done_statuses());
+        let loaded = load_with(None, None, &env(&[])).unwrap();
+        assert_eq!(done_statuses(&loaded), default_done_statuses());
     }
 
     #[test]
@@ -730,9 +720,9 @@ api_key = "file-key"
         let file = r#"
 done_statuses = ["処理済み", "完了"]
 "#;
-        let loaded = merge_config(Some(file), &env(&[]), None).unwrap();
+        let loaded = load_with(Some(file), None, &env(&[])).unwrap();
         assert_eq!(
-            loaded.resolved_done_statuses(),
+            done_statuses(&loaded),
             vec!["処理済み".to_string(), "完了".to_string()]
         );
     }
@@ -745,9 +735,9 @@ done_statuses = ["完了"]
         let local = r#"
 done_statuses = ["処理済み", "完了"]
 "#;
-        let loaded = merge_config_with_local(Some(file), Some(local), &env(&[])).unwrap();
+        let loaded = load_with(Some(file), Some(local), &env(&[])).unwrap();
         assert_eq!(
-            loaded.resolved_done_statuses(),
+            done_statuses(&loaded),
             vec!["処理済み".to_string(), "完了".to_string()]
         );
     }
@@ -758,14 +748,14 @@ done_statuses = ["処理済み", "完了"]
 done_statuses = ["完了"]
 "#;
         let local = "# done_statuses is intentionally omitted\n";
-        let loaded = merge_config_with_local(Some(file), Some(local), &env(&[])).unwrap();
-        assert_eq!(loaded.resolved_done_statuses(), vec!["完了".to_string()]);
+        let loaded = load_with(Some(file), Some(local), &env(&[])).unwrap();
+        assert_eq!(done_statuses(&loaded), vec!["完了".to_string()]);
     }
 
     #[test]
     fn done_statuses_empty_local_config_keeps_previous() {
-        let loaded = merge_config_with_local(None, Some("   "), &env(&[])).unwrap();
-        assert_eq!(loaded.resolved_done_statuses(), default_done_statuses());
+        let loaded = load_with(None, Some("   "), &env(&[])).unwrap();
+        assert_eq!(done_statuses(&loaded), default_done_statuses());
     }
 
     #[test]
@@ -775,14 +765,14 @@ space_url = "https://local.backlog.com"
 api_key = "local-key"
 done_statuses = ["処理済み"]
 "#;
-        let error = merge_config_with_local(None, Some(local), &env(&[])).unwrap_err();
+        let error = load_with(None, Some(local), &env(&[])).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("unknown field"));
     }
 
     #[test]
     fn global_config_rejects_unknown_fields() {
-        let error = merge_config(Some("unknown = true\n"), &env(&[]), None).unwrap_err();
+        let error = load_with(Some("unknown = true\n"), None, &env(&[])).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("unknown field"));
     }
@@ -794,11 +784,31 @@ done_statuses = ["処理済み"]
 default = ["issue:read", "comment:read"]
 MYAPP = ["issue:read", "issue:write"]
 "#;
-        let loaded = merge_config(Some(file), &env(&[]), None).unwrap();
-        assert!(loaded.global_permissions.is_some());
+        let loaded = load_with(Some(file), None, &env(&[])).unwrap();
+        let global = loaded.permissions.global_config().unwrap();
         assert_eq!(
-            loaded.config.permissions.as_ref().unwrap().get("MYAPP"),
-            Some(&vec!["issue:read".to_string(), "issue:write".to_string()])
+            global.project_permissions(&"MYAPP".parse().unwrap()),
+            Some(&permission_set(&["issue:read", "issue:write"]))
+        );
+    }
+
+    #[test]
+    fn loaded_layers_keep_the_paths_of_files_with_content() {
+        let files = Files::new(Some("done_statuses = []\n"), Some("   "));
+        let loaded = files.load(&env(&[])).unwrap();
+        assert_eq!(
+            loaded.permissions.global_config_path(),
+            Some(files.global_path().as_path())
+        );
+        assert!(loaded.permissions.global_config().is_none());
+        assert_eq!(loaded.permissions.local_config_path(), None);
+
+        let files = Files::new(None, Some("[permissions]\n"));
+        let loaded = files.load(&env(&[])).unwrap();
+        assert_eq!(loaded.permissions.global_config_path(), None);
+        assert_eq!(
+            loaded.permissions.local_config_path(),
+            Some(files.local_path().as_path())
         );
     }
 
@@ -808,7 +818,7 @@ MYAPP = ["issue:read", "issue:write"]
 [permissions]
 myapp = ["issue:read"]
 "#;
-        let error = merge_config(Some(file), &env(&[]), None).unwrap_err();
+        let error = load_with(Some(file), None, &env(&[])).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("myapp"));
     }
@@ -819,7 +829,7 @@ myapp = ["issue:read"]
 [permissions]
 MYAPP = ["api:read"]
 "#;
-        let error = merge_config_with_local(None, Some(local), &env(&[])).unwrap_err();
+        let error = load_with(None, Some(local), &env(&[])).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("MYAPP"));
     }
@@ -830,14 +840,14 @@ MYAPP = ["api:read"]
 [permissions]
 myapp = ["issue:read"]
 "#;
-        let path = Path::new("/home/user/.config/baloma/config.toml");
-        let error = merge_config(Some(file), &env(&[]), Some(path)).unwrap_err();
+        let files = Files::new(Some(file), None);
+        let error = files.load(&env(&[])).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("myapp"));
         assert!(
             error
                 .message
-                .contains("/home/user/.config/baloma/config.toml")
+                .contains(&files.global_path().display().to_string())
         );
     }
 
@@ -847,23 +857,36 @@ myapp = ["issue:read"]
 [permissions]
 MYAPP = ["api:read"]
 "#;
-        let path = Path::new("/repo/.baloma.toml");
-        let mut loaded = merge_config(None, &env(&[]), None).unwrap();
-        let error = apply_local_config(&mut loaded, local, path).unwrap_err();
+        let files = Files::new(None, Some(local));
+        let error = files.load(&env(&[])).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("MYAPP"));
-        assert!(error.message.contains("/repo/.baloma.toml"));
+        assert!(
+            error
+                .message
+                .contains(&files.local_path().display().to_string())
+        );
     }
 
     #[test]
-    fn permissions_error_omits_path_when_unknown() {
-        let file = r#"
-[permissions]
-myapp = ["issue:read"]
-"#;
-        let error = merge_config(Some(file), &env(&[]), None).unwrap_err();
-        assert_eq!(error.code(), "config_invalid");
-        assert!(!error.message.contains(".toml"));
+    fn local_config_is_searched_up_to_git_root() {
+        let files = Files::new(None, Some("done_statuses = [\"処理済み\"]\n"));
+        let nested = files.repo().join("a").join("b");
+        fs::create_dir_all(&nested).unwrap();
+        let paths = AppPaths {
+            config_file: None,
+            cache_dir: PathBuf::new(),
+            log_dir: None,
+            home: None,
+            cwd: Some(nested),
+        };
+
+        let loaded = load(&paths, &env(&[])).unwrap();
+        assert_eq!(
+            loaded.permissions.local_config_path(),
+            Some(files.local_path().as_path())
+        );
+        assert_eq!(done_statuses(&loaded), vec!["処理済み".to_string()]);
     }
 
     #[test]
@@ -879,7 +902,7 @@ INFRA = ["issue:read", "issue:write"]
 [permissions]
 default = ["issue:read", "comment:read"]
 "#;
-        let loaded = merge_config_with_local(Some(file), Some(local), &env(&[])).unwrap();
+        let loaded = load_with(Some(file), Some(local), &env(&[])).unwrap();
         let resolved = loaded.resolve().unwrap();
         assert_eq!(
             resolved
@@ -947,7 +970,7 @@ default = ["issue:read", "comment:read"]
         assert!(content.contains(r#"api_key = "new-key""#));
         assert_unchanged_values_preserved(&content);
 
-        let parsed = parse_file_config(&content).unwrap();
+        let parsed = parse_global(&content).unwrap();
         assert_eq!(parsed.space_url.as_deref(), Some("https://new.backlog.com"));
         assert_eq!(parsed.api_key.as_ref().map(ApiKey::expose), Some("new-key"));
         assert_eq!(parsed.default_project.as_deref(), Some("MYAPP"));
@@ -964,7 +987,7 @@ default = ["issue:read", "comment:read"]
 
         save_login("https://new.backlog.com", &ApiKey::new("new-key"), &path).unwrap();
 
-        let parsed = parse_file_config(&fs::read_to_string(&path).unwrap()).unwrap();
+        let parsed = parse_global(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(parsed.space_url.as_deref(), Some("https://new.backlog.com"));
         assert_eq!(parsed.api_key.as_ref().map(ApiKey::expose), Some("new-key"));
     }
@@ -983,7 +1006,7 @@ default = ["issue:read", "comment:read"]
         assert!(content.contains(r#"space_url = "https://old.backlog.com""#));
         assert_unchanged_values_preserved(&content);
 
-        let parsed = parse_file_config(&content).unwrap();
+        let parsed = parse_global(&content).unwrap();
         assert_eq!(parsed.api_key, None);
         assert_eq!(parsed.space_url.as_deref(), Some("https://old.backlog.com"));
     }
@@ -1049,7 +1072,7 @@ default = ["issue:read", "comment:read"]
         assert!(content.contains("# 権限設定"));
         assert!(content.contains(r#"done_statuses = ["処理済み", "完了"] # 完了扱いの状態"#));
         assert!(content.find("default = [\"issue").unwrap() < content.find("MYAPP = [").unwrap());
-        parse_file_config(&content).unwrap();
+        parse_global(&content).unwrap();
     }
 
     #[test]
@@ -1096,7 +1119,7 @@ default = ["issue:read", "comment:read"]
         )
         .unwrap();
 
-        let parsed = parse_file_config(&fs::read_to_string(&path).unwrap()).unwrap();
+        let parsed = parse_global(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             parsed.permissions,
             Some(BTreeMap::from([(
@@ -1124,26 +1147,31 @@ default = ["issue:read", "comment:read"]
 
     #[test]
     fn removing_last_individual_entry_leaves_loadable_empty_table() {
-        let directory = isolated_tempdir();
-        let path = directory.path().join(".baloma.toml");
-        fs::write(&path, "[permissions]\nMYAPP = [\"issue:read\"]\n").unwrap();
+        let global = "[permissions]\ndefault = [\"issue:read\"]\n";
+        let files = Files::new(
+            Some(global),
+            Some("[permissions]\nMYAPP = [\"issue:read\"]\n"),
+        );
 
-        remove_permissions_entry(ConfigLayer::Local, &path, &project("MYAPP")).unwrap();
+        remove_permissions_entry(ConfigLayer::Local, &files.local_path(), &project("MYAPP"))
+            .unwrap();
 
-        let content = fs::read_to_string(&path).unwrap();
+        let content = fs::read_to_string(files.local_path()).unwrap();
         assert!(content.contains("[permissions]"));
-        let raw = parse_file_config(&content).unwrap().permissions.unwrap();
-        assert!(raw.is_empty());
-
-        let global = PermissionConfig::parse(&BTreeMap::from([(
-            "default".to_string(),
-            vec!["issue:read".to_string()],
-        )]))
-        .unwrap();
-        let local = PermissionConfig::parse(&raw).unwrap();
-        let layers = PermissionLayers::new(None, Some(global.clone()), None, Some(local));
-        let global_only = PermissionLayers::new(None, Some(global), None, None);
+        let layers = files.load(&env(&[])).unwrap().permissions;
+        let global_only = Files::new(Some(global), None)
+            .load(&env(&[]))
+            .unwrap()
+            .permissions;
         let key: crate::project_key::ProjectKey = "MYAPP".parse().unwrap();
+        assert!(
+            layers
+                .local_config()
+                .unwrap()
+                .project_keys()
+                .next()
+                .is_none()
+        );
         assert_eq!(
             layers.effective_project_permissions(&key),
             global_only.effective_project_permissions(&key)

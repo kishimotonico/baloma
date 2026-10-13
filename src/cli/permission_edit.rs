@@ -40,7 +40,7 @@ pub(super) async fn run(
     }
 
     let loaded = config::load(&env.paths, &env.vars)?;
-    let layers = loaded.permission_layers();
+    let layers = &loaded.permissions;
     let ui = Ui::new();
     let cwd = env
         .paths
@@ -53,28 +53,28 @@ pub(super) async fn run(
     };
 
     let global_path = config::global_config_file(&env.paths)?;
-    let file = choose_layer(&args, &layers, global_path, &ui, &paths, output)?;
+    let file = choose_layer(&args, layers, global_path, &ui, &paths, output)?;
     let selected = match args.target {
         Some(target) => Selected::Target(target),
-        None => choose_target(&loaded, env, &layers, file.layer, &ui, output).await?,
+        None => choose_target(&loaded, env, layers, file.layer, &ui, output).await?,
     };
 
     let edit = match selected {
         Selected::Remove(key) => Edit::Remove(key),
         Selected::Target(target) => {
-            let permissions = choose_permissions(&layers, file.layer, &target, &ui)?;
+            let permissions = choose_permissions(layers, file.layer, &target, &ui)?;
             Edit::Set(target, permissions)
         }
     };
     let target = edit.target();
 
-    let existing = existing_entry(&layers, file.layer, &target);
+    let existing = existing_entry(layers, file.layer, &target);
     let Some(changes) = change_lines(existing, &edit, ui.styler) else {
         output.note_styled_lines(&[String::new(), "変更はありません".to_string()]);
         return Ok(0);
     };
 
-    let after = apply_edit(&layers, file.layer, &edit);
+    let after = apply_edit(layers, &file, &edit);
     let shown_path = paths.show(&file.path);
     let mut lines = vec![String::new(), ui.styler.bold("変更内容")];
     lines.extend(changes);

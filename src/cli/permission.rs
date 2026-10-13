@@ -83,7 +83,7 @@ pub async fn run(
 }
 
 fn show(env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let layers = config::load(&env.paths, &env.vars)?.permission_layers();
+    let layers = config::load(&env.paths, &env.vars)?.permissions;
 
     match output.format() {
         OutputFormat::Text => output.write_styled_lines(&show_text_lines(&layers)),
