@@ -26,7 +26,7 @@ use crate::secrets::ApiKey;
 
 pub use api::{ApiRequestInput, ApiResponse};
 pub use attachment::{
-    AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
+    AFTER_COMMENT_NOTE, AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
     AttachmentSelection, DownloadedAttachment,
 };
 pub use comment::{CommentAddInput, CommentEditInput, CommentListInput};
