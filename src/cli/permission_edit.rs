@@ -49,7 +49,7 @@ pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaEr
     let file = choose_layer(&args, &layers, &ui, &paths, output)?;
     let selected = match args.target {
         Some(target) => Selected::Target(target),
-        None => choose_target(&loaded, &layers, file.layer, &ui).await?,
+        None => choose_target(&loaded, &layers, file.layer, &ui, output).await?,
     };
 
     let edit = match selected {
@@ -204,8 +204,13 @@ fn choose_layer(
     }
 }
 
-async fn fetch_projects(loaded: &config::LoadedConfig) -> Result<Vec<Project>, BalomaError> {
-    Service::from_loaded(loaded)?.list_projects().await
+async fn fetch_projects(
+    loaded: &config::LoadedConfig,
+    output: &Output,
+) -> Result<Vec<Project>, BalomaError> {
+    Service::from_loaded(loaded, output.rate_limit_notice())?
+        .list_projects()
+        .await
 }
 
 enum Selected {
@@ -220,8 +225,9 @@ async fn choose_target(
     layers: &PermissionLayers,
     layer: ConfigLayer,
     ui: &Ui,
+    output: &Output,
 ) -> Result<Selected, BalomaError> {
-    let projects = fetch_projects(loaded).await;
+    let projects = fetch_projects(loaded, output).await;
     let keys = layer_project_keys(layers, layer);
     let names = projects
         .as_ref()
