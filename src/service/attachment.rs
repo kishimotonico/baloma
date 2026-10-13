@@ -44,7 +44,7 @@ pub(crate) enum AttachmentSelection {
 }
 
 #[derive(Debug, Clone)]
-pub struct DownloadedAttachment {
+pub(crate) struct DownloadedAttachment {
     pub id: u64,
     pub name: String,
     pub path: PathBuf,
@@ -63,7 +63,7 @@ pub(crate) struct AttachAddInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct AttachedFile {
+pub(crate) struct AttachedFile {
     pub id: u64,
     pub name: String,
 }

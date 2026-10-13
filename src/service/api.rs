@@ -10,7 +10,7 @@ pub(crate) struct ApiRequestInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct ApiResponse {
+pub(crate) struct ApiResponse {
     pub is_json: bool,
     pub body: Vec<u8>,
 }

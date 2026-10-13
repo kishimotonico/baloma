@@ -8,13 +8,13 @@ use crate::secrets::ApiKey;
 use crate::service::Service;
 
 #[derive(Args)]
-pub struct AuthArgs {
+pub(crate) struct AuthArgs {
     #[command(subcommand)]
     pub command: AuthCommand,
 }
 
 #[derive(Subcommand)]
-pub enum AuthCommand {
+pub(crate) enum AuthCommand {
     /// 対話的にスペース URL と API キーを設定する
     Login,
     /// 保存された API キーを削除する

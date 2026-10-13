@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct User {
+pub(crate) struct User {
     pub id: u64,
     /// ログイン ID。Nulab アカウント統合済みスペースでは null になりうる
     #[serde(default)]
@@ -17,14 +17,14 @@ pub struct User {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NulabAccount {
+pub(crate) struct NulabAccount {
     pub unique_id: String,
 }
 
 impl User {
     /// 表示用の ID。ログイン ID → nulabAccount.uniqueId の順で使い、
     /// どちらもなければ数値 ID を出す
-    pub fn display_id(&self) -> String {
+    pub(crate) fn display_id(&self) -> String {
         self.user_id
             .clone()
             .or_else(|| self.nulab_account.as_ref().map(|a| a.unique_id.clone()))
@@ -57,44 +57,43 @@ pub(crate) struct Team {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Status {
-    pub id: u64,
-    pub project_id: u64,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct IssueType {
+pub(crate) struct Status {
     pub id: u64,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Priority {
+pub(crate) struct IssueType {
     pub id: u64,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Resolution {
+pub(crate) struct Priority {
     pub id: u64,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Category {
+pub(crate) struct Resolution {
     pub id: u64,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Version {
+pub(crate) struct Category {
     pub id: u64,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Attachment {
+pub(crate) struct Version {
+    pub id: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Attachment {
     pub id: u64,
     pub name: String,
     pub size: u64,
@@ -129,17 +128,15 @@ pub(crate) struct CustomFieldItem {
 
 /// 課題のカスタム属性の値。形は属性の種類で変わる(リスト系は `{id, name}` かその配列)
 #[derive(Debug, Clone, Deserialize)]
-pub struct CustomField {
-    pub id: u64,
+pub(crate) struct CustomField {
     pub name: String,
     pub value: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Issue {
+pub(crate) struct Issue {
     pub id: u64,
-    pub project_id: u64,
     pub issue_key: String,
     pub summary: String,
     #[serde(default)]
@@ -178,14 +175,14 @@ pub struct Issue {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct AttachmentInfo {
+pub(crate) struct AttachmentInfo {
     pub id: u64,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChangeLogEntry {
+pub(crate) struct ChangeLogEntry {
     pub field: String,
     #[serde(default)]
     pub new_value: Option<serde_json::Value>,
@@ -197,7 +194,7 @@ pub struct ChangeLogEntry {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Comment {
+pub(crate) struct Comment {
     pub id: u64,
     #[serde(default)]
     pub content: Option<String>,
@@ -212,7 +209,7 @@ pub struct Comment {
 
 impl Comment {
     /// このコメントで添付されたファイル。changeLog の `attachment` の記録から取る
-    pub fn attachments(&self) -> impl Iterator<Item = &AttachmentInfo> {
+    pub(crate) fn attachments(&self) -> impl Iterator<Item = &AttachmentInfo> {
         self.change_log
             .iter()
             .flatten()
@@ -222,12 +219,12 @@ impl Comment {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct CommentNotification {
+pub(crate) struct CommentNotification {
     pub user: NotifiedUser,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct NotifiedUser {
+pub(crate) struct NotifiedUser {
     pub id: u64,
 }
 

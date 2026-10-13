@@ -7,13 +7,13 @@ use std::str::FromStr;
 /// 入力値の書式エラー。clap の value_parser が `FromStr::Err` から推論できるよう
 /// `std::error::Error` を実装する
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InputParseError {
+pub(crate) struct InputParseError {
     message: String,
     hint: &'static str,
 }
 
 impl InputParseError {
-    pub fn new(message: String, hint: &'static str) -> Self {
+    pub(crate) fn new(message: String, hint: &'static str) -> Self {
         Self { message, hint }
     }
 }
@@ -28,7 +28,7 @@ impl std::error::Error for InputParseError {}
 
 /// 値の設定か、空文字によるクリアの指定
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Clearable<T> {
+pub(crate) enum Clearable<T> {
     Clear,
     Set(T),
 }
@@ -47,7 +47,7 @@ impl<T: FromStr> FromStr for Clearable<T> {
 
 /// `yyyy-MM-dd` 形式の日付。入力の表記のまま送る
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Date(String);
+pub(crate) struct Date(String);
 
 impl FromStr for Date {
     type Err = InputParseError;
@@ -74,7 +74,7 @@ impl fmt::Display for Date {
 
 /// 時間数(小数可、有限の数値)。入力の表記のまま送る
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hours(String);
+pub(crate) struct Hours(String);
 
 impl FromStr for Hours {
     type Err = InputParseError;

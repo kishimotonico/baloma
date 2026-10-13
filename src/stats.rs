@@ -13,14 +13,14 @@ use crate::logging::{
 const STATUS_ERROR: &str = "error";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatsResult {
+pub(crate) struct StatsResult {
     pub total_requests: u64,
     pub by_command: BTreeMap<String, u64>,
     pub by_status: BTreeMap<String, u64>,
 }
 
 impl StatsResult {
-    pub fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             total_requests: 0,
             by_command: BTreeMap::new(),
@@ -29,7 +29,7 @@ impl StatsResult {
     }
 }
 
-pub fn aggregate(log_dir: &Path, since: Span) -> StatsResult {
+pub(crate) fn aggregate(log_dir: &Path, since: Span) -> StatsResult {
     let now = Zoned::now();
     let since_zoned = now.clone() - since;
     let since_ts = since_zoned.timestamp();

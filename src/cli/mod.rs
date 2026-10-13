@@ -35,7 +35,7 @@ const HELP_TEMPLATE: &str = "\
 pub struct Cli {
     /// 機械可読な JSON 形式で出力する(エージェントからの利用では常に指定を推奨)
     #[arg(long, global = true)]
-    pub json: bool,
+    pub(crate) json: bool,
 
     /// 詳細な診断ログを stderr に出力する
     #[arg(long, global = true)]
@@ -43,18 +43,18 @@ pub struct Cli {
 
     /// ヘルプを表示する
     #[arg(short = 'h', long, global = true, action = clap::ArgAction::Help)]
-    pub help: Option<bool>,
+    pub(crate) help: Option<bool>,
 
     /// バージョンを表示する
     #[arg(short = 'V', long, action = clap::ArgAction::Version)]
-    pub version: Option<bool>,
+    pub(crate) version: Option<bool>,
 
     #[command(subcommand)]
-    pub command: Command,
+    pub(crate) command: Command,
 }
 
 #[derive(Subcommand)]
-pub enum Command {
+pub(crate) enum Command {
     /// 認証の設定と確認
     Auth(auth::AuthArgs),
     /// 権限の確認と編集
@@ -75,7 +75,7 @@ impl Cli {
 
 /// 日本語の見出しとヘルプの書式を、サブコマンドを含むすべてのコマンドに付けた定義。
 /// clap は書式や見出しを子へ伝播しないため、組み立て後にツリーをたどって付ける。
-pub fn command() -> clap::Command {
+pub(crate) fn command() -> clap::Command {
     use clap::CommandFactory;
 
     localize(Cli::command())

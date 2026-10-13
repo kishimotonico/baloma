@@ -10,7 +10,7 @@ use crate::service::ApiRequestInput;
 
 #[derive(Debug, Clone, ValueEnum)]
 #[value(rename_all = "UPPERCASE")]
-pub enum HttpMethod {
+pub(crate) enum HttpMethod {
     Get,
     Post,
     Patch,
@@ -31,7 +31,7 @@ impl HttpMethod {
 }
 
 #[derive(Args)]
-pub struct ApiArgs {
+pub(crate) struct ApiArgs {
     /// API のパス(/api/v2/ からの相対パス。例: /users、/projects/PROJ/categories)
     pub path: String,
 

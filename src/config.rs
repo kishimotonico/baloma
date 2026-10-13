@@ -52,14 +52,14 @@ struct LocalFile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigSource {
+pub(crate) enum ConfigSource {
     Env,
     File,
 }
 
 /// 値と、それがどこから来たか。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sourced<T> {
+pub(crate) struct Sourced<T> {
     pub value: T,
     pub source: ConfigSource,
 }
@@ -82,7 +82,7 @@ impl<T> Sourced<T> {
 
 /// 認証情報とデフォルト解決後の設定。実行時に必要な値を非 Option で保持する。
 #[derive(Debug, Clone)]
-pub struct ResolvedConfig {
+pub(crate) struct ResolvedConfig {
     pub space_url: String,
     pub api_key: ApiKey,
     pub default_project: Option<String>,
@@ -92,7 +92,7 @@ pub struct ResolvedConfig {
 
 /// グローバル設定 → 環境変数 → ローカル設定の順に重ねた設定。
 #[derive(Debug, Clone, Default)]
-pub struct LoadedConfig {
+pub(crate) struct LoadedConfig {
     pub space_url: Option<Sourced<String>>,
     pub api_key: Option<Sourced<ApiKey>>,
     pub default_project: Option<Sourced<String>>,
@@ -113,7 +113,7 @@ pub(crate) fn credentials_missing() -> BalomaError {
 }
 
 impl LoadedConfig {
-    pub fn resolve(&self) -> Result<ResolvedConfig, BalomaError> {
+    pub(crate) fn resolve(&self) -> Result<ResolvedConfig, BalomaError> {
         Ok(ResolvedConfig {
             space_url: value_of(&self.space_url).ok_or_else(credentials_missing)?,
             api_key: value_of(&self.api_key).ok_or_else(credentials_missing)?,

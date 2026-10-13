@@ -13,18 +13,19 @@ const ISSUE_KEY_FORMAT_HINT: &str = "PROJ-123 のような形式で指定して�
 /// 大文字に正規化して保持する(小文字入力も受け付ける)。数値 ID での指定は
 /// 仕様上受け付けない。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct IssueKey {
+pub(crate) struct IssueKey {
     project_key: ProjectKey,
     number: u64,
 }
 
 impl IssueKey {
     /// この課題が属するプロジェクトのキー(大文字に正規化済み)。
-    pub fn project_key(&self) -> &ProjectKey {
+    pub(crate) fn project_key(&self) -> &ProjectKey {
         &self.project_key
     }
 
-    pub fn number(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn number(&self) -> u64 {
         self.number
     }
 }

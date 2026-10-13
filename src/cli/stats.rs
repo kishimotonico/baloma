@@ -8,7 +8,7 @@ use crate::stats;
 
 #[derive(Args)]
 #[command(about = "API リクエストログを集計する")]
-pub struct StatsArgs {
+pub(crate) struct StatsArgs {
     /// 集計する期間(既定: 24h)
     #[arg(long, value_name = "期間")]
     pub since: Option<String>,

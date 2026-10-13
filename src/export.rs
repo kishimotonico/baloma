@@ -23,7 +23,7 @@ pub(crate) struct ExportInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct ExportedIssue {
+pub(crate) struct ExportedIssue {
     pub key: String,
     pub dir: PathBuf,
     pub files: Vec<String>,
@@ -508,7 +508,6 @@ mod tests {
     fn sample_issue() -> Issue {
         Issue {
             id: 1,
-            project_id: 1,
             issue_key: "PROJ-123".to_string(),
             summary: "件名: \"引用\"と改行\n含む".to_string(),
             description: "本文".to_string(),
@@ -518,7 +517,6 @@ mod tests {
             },
             status: Status {
                 id: 1,
-                project_id: 1,
                 name: "処理中".to_string(),
             },
             priority: Priority {

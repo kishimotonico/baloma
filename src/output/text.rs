@@ -16,7 +16,7 @@ use crate::stats::StatsResult;
 
 /// タブ・改行を含む件名を1行表示用に正規化する。
 /// 1行1課題の構造を壊す文字だけを置き換え、それ以外は原文のまま残す。
-pub fn sanitize_single_line(text: &str) -> String {
+pub(crate) fn sanitize_single_line(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\t' | '\n' | '\r' => ' ',
@@ -26,7 +26,7 @@ pub fn sanitize_single_line(text: &str) -> String {
 }
 
 /// 一覧のテキスト表示。1行1課題のタブ区切り。
-pub fn issue_list_lines(issues: &[Issue]) -> Vec<String> {
+pub(crate) fn issue_list_lines(issues: &[Issue]) -> Vec<String> {
     issues
         .iter()
         .map(|issue| {
@@ -47,7 +47,7 @@ pub fn issue_list_lines(issues: &[Issue]) -> Vec<String> {
 }
 
 /// 詳細のテキスト表示。値が無い属性は行ごと省く。
-pub fn issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
+pub(crate) fn issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
     let mut lines = vec![
         format!("key: {}", issue.issue_key),
         format!("summary: {}", issue.summary),
@@ -80,7 +80,7 @@ pub fn issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
 }
 
 /// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。
-pub fn comment_list_lines(comments: &[Comment]) -> Vec<String> {
+pub(crate) fn comment_list_lines(comments: &[Comment]) -> Vec<String> {
     let mut lines = Vec::new();
     for (index, comment) in comments.iter().enumerate() {
         lines.push(format!(
@@ -102,7 +102,7 @@ pub fn comment_list_lines(comments: &[Comment]) -> Vec<String> {
 }
 
 /// 添付ファイル一覧のテキスト表示。1行1件のタブ区切り。
-pub fn attachment_list_lines(attachments: &[Attachment]) -> Vec<String> {
+pub(crate) fn attachment_list_lines(attachments: &[Attachment]) -> Vec<String> {
     attachments
         .iter()
         .map(|attachment| {
@@ -119,25 +119,25 @@ pub fn attachment_list_lines(attachments: &[Attachment]) -> Vec<String> {
 }
 
 /// 課題への添付追加のテキスト表示。1行1件のタブ区切り。
-pub fn attached_file_lines(files: &[AttachedFile]) -> Vec<String> {
+pub(crate) fn attached_file_lines(files: &[AttachedFile]) -> Vec<String> {
     files
         .iter()
         .map(|file| format!("{}\t{}", file.id, sanitize_single_line(&file.name)))
         .collect()
 }
 
-pub fn downloaded_file_lines(files: &[DownloadedAttachment]) -> Vec<String> {
+pub(crate) fn downloaded_file_lines(files: &[DownloadedAttachment]) -> Vec<String> {
     files.iter().map(|f| f.path.display().to_string()).collect()
 }
 
-pub fn export_lines(exports: &[ExportedIssue]) -> Vec<String> {
+pub(crate) fn export_lines(exports: &[ExportedIssue]) -> Vec<String> {
     exports
         .iter()
         .map(|exported| exported.dir.display().to_string())
         .collect()
 }
 
-pub fn auth_status_lines(loaded: &LoadedConfig, user: &User) -> Vec<String> {
+pub(crate) fn auth_status_lines(loaded: &LoadedConfig, user: &User) -> Vec<String> {
     let mut lines = Vec::new();
 
     if let Some(url) = &loaded.space_url {
@@ -161,7 +161,7 @@ pub fn auth_status_lines(loaded: &LoadedConfig, user: &User) -> Vec<String> {
 }
 
 /// stats コマンドのテキスト表示。
-pub fn stats_lines(stats: &StatsResult) -> Vec<String> {
+pub(crate) fn stats_lines(stats: &StatsResult) -> Vec<String> {
     if stats.total_requests == 0 {
         return vec!["集計対象のリクエストログがありません".to_string()];
     }
@@ -187,7 +187,7 @@ pub fn stats_lines(stats: &StatsResult) -> Vec<String> {
 }
 
 /// `permission show` の表示。読み込んだ設定ファイルと、対象ごとの権限の表
-pub fn permission_show_lines(layers: &PermissionLayers) -> Vec<String> {
+pub(crate) fn permission_show_lines(layers: &PermissionLayers) -> Vec<String> {
     let path_label = |path: Option<&std::path::Path>| {
         path.map_or("なし".to_string(), |path| path.display().to_string())
     };
@@ -250,7 +250,7 @@ impl Mark {
 /// 権限の表(列見出し・権限ごとの行・必要なら注記)を行に組み立てる。
 /// 有効の列だけ色を付けた ANSI 付きの文字列を返すので、端末への出力は anstream 経由で行う。
 /// 列幅は表示幅(全角は 2)で揃え、見出しの下に記号を中央寄せで置く。
-pub fn permission_table_lines(
+pub(crate) fn permission_table_lines(
     target: &PermissionTarget,
     breakdown: &PermissionBreakdown,
 ) -> Vec<String> {
@@ -343,7 +343,6 @@ mod tests {
     fn sample_issue() -> Issue {
         Issue {
             id: 1,
-            project_id: 1,
             issue_key: "PROJ-123".to_string(),
             summary: "ログイン画面のエラー".to_string(),
             description: "本文".to_string(),
@@ -353,7 +352,6 @@ mod tests {
             },
             status: Status {
                 id: 1,
-                project_id: 1,
                 name: "未対応".to_string(),
             },
             priority: Priority {

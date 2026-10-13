@@ -27,13 +27,13 @@ macro_rules! long_about_with_name_resolver_note {
 }
 
 #[derive(Args)]
-pub struct IssueArgs {
+pub(crate) struct IssueArgs {
     #[command(subcommand)]
     pub command: IssueCommand,
 }
 
 #[derive(Subcommand)]
-pub enum IssueCommand {
+pub(crate) enum IssueCommand {
     /// 課題の一覧・検索(単一プロジェクト内)。既定では完了扱いの課題を除く
     #[command(long_about = long_about_with_name_resolver_note!(
         "課題の一覧・検索(単一プロジェクト内)。既定では完了扱いの課題を除く"
@@ -56,7 +56,7 @@ pub enum IssueCommand {
 }
 
 #[derive(Args)]
-pub struct ListArgs {
+pub(crate) struct ListArgs {
     /// プロジェクトキー(省略時は設定の default_project)
     #[arg(long)]
     pub project: Option<ProjectKey>,
@@ -87,13 +87,13 @@ pub struct ListArgs {
 }
 
 #[derive(Args)]
-pub struct ViewArgs {
+pub(crate) struct ViewArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
 }
 
 #[derive(Args)]
-pub struct CreateArgs {
+pub(crate) struct CreateArgs {
     /// プロジェクトキー(省略時は設定の default_project)
     #[arg(long)]
     pub project: Option<ProjectKey>,
@@ -119,7 +119,7 @@ pub struct CreateArgs {
 }
 
 #[derive(Args)]
-pub struct UpdateArgs {
+pub(crate) struct UpdateArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
 
@@ -161,7 +161,7 @@ pub struct UpdateArgs {
 
 /// create と update で共通の属性オプション
 #[derive(Args)]
-pub struct IssueFieldArgs {
+pub(crate) struct IssueFieldArgs {
     /// 本文
     #[arg(long, conflicts_with = "body_file")]
     pub body: Option<String>,
@@ -265,13 +265,13 @@ fn limit(count: Count, all: bool) -> Limit {
 }
 
 #[derive(Args)]
-pub struct CommentArgs {
+pub(crate) struct CommentArgs {
     #[command(subcommand)]
     pub command: CommentCommand,
 }
 
 #[derive(Subcommand)]
-pub enum CommentCommand {
+pub(crate) enum CommentCommand {
     /// コメント一覧
     List(CommentListArgs),
     /// コメント追加
@@ -284,7 +284,7 @@ pub enum CommentCommand {
 }
 
 #[derive(Args)]
-pub struct CommentAddArgs {
+pub(crate) struct CommentAddArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
 
@@ -316,7 +316,7 @@ pub struct CommentAddArgs {
         .multiple(true)
         .args(["body", "body_file", "notify"])
 ))]
-pub struct CommentEditArgs {
+pub(crate) struct CommentEditArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
 
@@ -341,7 +341,7 @@ pub struct CommentEditArgs {
 }
 
 #[derive(Args)]
-pub struct CommentListArgs {
+pub(crate) struct CommentListArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
 
@@ -355,13 +355,13 @@ pub struct CommentListArgs {
 }
 
 #[derive(Args)]
-pub struct AttachArgs {
+pub(crate) struct AttachArgs {
     #[command(subcommand)]
     pub command: AttachCommand,
 }
 
 #[derive(Subcommand)]
-pub enum AttachCommand {
+pub(crate) enum AttachCommand {
     /// 添付ファイル一覧
     List(AttachListArgs),
     /// 添付ファイルのダウンロード
@@ -371,7 +371,7 @@ pub enum AttachCommand {
 }
 
 #[derive(Args)]
-pub struct AttachAddArgs {
+pub(crate) struct AttachAddArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
 
@@ -381,7 +381,7 @@ pub struct AttachAddArgs {
 }
 
 #[derive(Args)]
-pub struct AttachListArgs {
+pub(crate) struct AttachListArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
 }
@@ -392,7 +392,7 @@ pub struct AttachListArgs {
     // グループが満たされてしまうため、対象の引数だけで明示的に定義する
     group = clap::ArgGroup::new("selector").required(true).multiple(true)
 )]
-pub struct AttachDownloadArgs {
+pub(crate) struct AttachDownloadArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
 
@@ -414,7 +414,7 @@ pub struct AttachDownloadArgs {
 }
 
 #[derive(Args)]
-pub struct ExportArgs {
+pub(crate) struct ExportArgs {
     /// 課題キー(例: PROJ-123、複数指定可)
     #[arg(required = true)]
     pub issue_keys: Vec<IssueKey>,

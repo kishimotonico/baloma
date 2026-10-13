@@ -1,8 +1,8 @@
 //! CLI の表示層。結果は stdout、診断情報は stderr に出す。
 //! テキストの行は text、`--json` の `data` の型は json で組み立てる。
 
-pub mod json;
-pub mod text;
+pub(crate) mod json;
+pub(crate) mod text;
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ pub enum OutputFormat {
 }
 
 impl OutputFormat {
-    pub fn from_json_flag(json: bool) -> Self {
+    pub(crate) fn from_json_flag(json: bool) -> Self {
         if json { Self::Json } else { Self::Text }
     }
 }
@@ -27,7 +27,7 @@ impl OutputFormat {
 /// `--json` の `meta`。一覧系は件数を、ページングするものは続きの有無も入れる
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct Meta {
+pub(crate) struct Meta {
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,18 +35,18 @@ pub struct Meta {
 }
 
 impl Meta {
-    pub fn none() -> Self {
+    pub(crate) fn none() -> Self {
         Self::default()
     }
 
-    pub fn count(count: usize) -> Self {
+    pub(crate) fn count(count: usize) -> Self {
         Self {
             count: Some(count),
             has_more: None,
         }
     }
 
-    pub fn page(count: usize, has_more: bool) -> Self {
+    pub(crate) fn page(count: usize, has_more: bool) -> Self {
         Self {
             count: Some(count),
             has_more: Some(has_more),
@@ -128,7 +128,7 @@ impl Output {
 
     /// コマンドの結果を出す。`--json` なら `data` と `meta` のエンベロープで、
     /// テキストなら `text` の行を出す。使わない側は組み立てない。
-    pub fn write<T: Serialize>(
+    pub(crate) fn write<T: Serialize>(
         &self,
         meta: Meta,
         data: impl FnOnce() -> T,
@@ -138,7 +138,7 @@ impl Output {
     }
 
     /// `write` と同じだが、テキストの行に含まれる ANSI の装飾を端末にだけ出す。
-    pub fn write_styled<T: Serialize>(
+    pub(crate) fn write_styled<T: Serialize>(
         &self,
         meta: Meta,
         data: impl FnOnce() -> T,
@@ -199,19 +199,19 @@ impl Output {
         }
     }
 
-    pub fn note(&self, message: impl AsRef<str>) {
+    pub(crate) fn note(&self, message: impl AsRef<str>) {
         eprintln!("{}", message.as_ref());
     }
 
     /// テキスト出力のときだけ stderr に出す注記。`--json` では meta で伝える内容に使う
-    pub fn text_note(&self, message: impl AsRef<str>) {
+    pub(crate) fn text_note(&self, message: impl AsRef<str>) {
         if self.format == OutputFormat::Text {
             self.note(message);
         }
     }
 
     /// client がレート制限で待機するときに、待機秒数を note として知らせる。
-    pub fn rate_limit_notice(&self) -> RateLimitNotice {
+    pub(crate) fn rate_limit_notice(&self) -> RateLimitNotice {
         let output = self.clone();
         Arc::new(move |wait_secs| {
             output.note(format!(
@@ -221,7 +221,7 @@ impl Output {
     }
 
     /// ANSI の装飾付きの行を stderr へ書き出す。装飾の除去は anstream に任せる。
-    pub fn note_styled_lines(&self, lines: &[impl AsRef<str>]) {
+    pub(crate) fn note_styled_lines(&self, lines: &[impl AsRef<str>]) {
         use std::io::Write;
 
         let mut stderr = anstream::stderr().lock();
@@ -231,7 +231,7 @@ impl Output {
     }
 
     /// api コマンドのレスポンス出力。JSON なら整形して、それ以外は生バイトのまま stdout へ。
-    pub fn write_api_response(&self, response: &ApiResponse) -> Result<(), BalomaError> {
+    pub(crate) fn write_api_response(&self, response: &ApiResponse) -> Result<(), BalomaError> {
         use std::io::IsTerminal;
 
         if response.body.is_empty() {
@@ -261,11 +261,11 @@ impl Output {
     }
 }
 
-pub fn issue_url(space_url: &str, issue_key: &str) -> String {
+pub(crate) fn issue_url(space_url: &str, issue_key: &str) -> String {
     format!("{}/view/{}", space_url.trim_end_matches('/'), issue_key)
 }
 
-pub fn comment_url(space_url: &str, issue_key: &str, comment_id: u64) -> String {
+pub(crate) fn comment_url(space_url: &str, issue_key: &str, comment_id: u64) -> String {
     format!("{}#comment-{comment_id}", issue_url(space_url, issue_key))
 }
 

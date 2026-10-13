@@ -25,16 +25,16 @@ impl Environment {
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     /// グローバル設定ファイル。ホームディレクトリが分からなければ `None`
-    pub config_file: Option<PathBuf>,
+    pub(crate) config_file: Option<PathBuf>,
     /// resolver キャッシュとエクスポートの既定先の親。分からなければ空(カレントディレクトリ基準)
-    pub cache_dir: PathBuf,
+    pub(crate) cache_dir: PathBuf,
     pub log_dir: Option<PathBuf>,
-    pub home: Option<PathBuf>,
-    pub cwd: Option<PathBuf>,
+    pub(crate) home: Option<PathBuf>,
+    pub(crate) cwd: Option<PathBuf>,
 }
 
 impl AppPaths {
-    pub fn from_system() -> Self {
+    pub(crate) fn from_system() -> Self {
         let project = ProjectDirs::from("", "", APP_NAME);
         let base = BaseDirs::new();
         Self {
@@ -57,7 +57,7 @@ impl AppPaths {
     }
 
     /// `issue export` の既定の出力先
-    pub fn export_dir(&self) -> PathBuf {
+    pub(crate) fn export_dir(&self) -> PathBuf {
         self.cache_dir.join("export")
     }
 }

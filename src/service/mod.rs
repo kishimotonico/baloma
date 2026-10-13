@@ -63,12 +63,12 @@ where
 
 /// 一覧で1回に取得する件数(1〜100。API の上限が 100)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Count(u32);
+pub(crate) struct Count(u32);
 
 impl Count {
-    pub const DEFAULT: Self = Self(20);
+    pub(crate) const DEFAULT: Self = Self(20);
 
-    pub fn get(self) -> u32 {
+    pub(crate) fn get(self) -> u32 {
         self.0
     }
 }
