@@ -12,7 +12,7 @@ use inquire::{Confirm, MultiSelect, Select};
 use super::permission::EditArgs;
 use crate::config::{self, ConfigLayer};
 use crate::environment::Environment;
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ErrorKind};
 use crate::models::Project;
 use crate::output::{Output, format_permission_table_lines};
 use crate::permission::{Permission, PermissionLayers, PermissionTarget};
@@ -30,13 +30,22 @@ const HELP_FILTER: &str = "文字で絞り込み  ↑↓ 移動  Enter 選択  E
 const HELP_MULTI: &str = "↑↓ 移動  Space 切替  Enter 確定  Esc 中止";
 const PAGE_SIZE: usize = 10;
 
+/// エージェントに設定ファイルの書き換えを誘わないよう、hint に設定ファイルのパスや書き換え方は出さない。
+fn terminal_required() -> BalomaError {
+    BalomaError::new(
+        ErrorKind::TerminalRequired,
+        "permission edit は端末から人間のユーザーが実行するコマンドです",
+        Some("権限を変えたい場合は利用者に依頼してください".to_string()),
+    )
+}
+
 pub(super) async fn run(
     args: EditArgs,
     env: &Environment,
     output: &Output,
 ) -> Result<i32, BalomaError> {
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
-        return Err(BalomaError::terminal_required());
+        return Err(terminal_required());
     }
 
     let loaded = config::load(&env.paths, &env.vars)?;

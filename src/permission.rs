@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ErrorKind};
 use crate::project_key::ProjectKey;
 
 /// 権限の対象リソース。並び順(issue → comment → attachment → api)は
@@ -480,10 +480,10 @@ impl PermissionLayers {
         if missing.is_empty() {
             Ok(())
         } else {
-            Err(BalomaError::permission_denied_project(
-                project_key.as_str(),
-                &missing,
-            ))
+            Err(permission_denied(format!(
+                "{project_key} では {} が許可されていません",
+                format_permission_list(&missing)
+            )))
         }
     }
 
@@ -493,9 +493,28 @@ impl PermissionLayers {
         if effective.contains(&required) {
             Ok(())
         } else {
-            Err(BalomaError::permission_denied_api(&[required]))
+            Err(permission_denied(format!(
+                "{required} が許可されていません"
+            )))
         }
     }
+}
+
+/// エージェントに設定ファイルの書き換えを誘わないよう、hint に設定ファイルのパスは出さない(config.md 参照)。
+fn permission_denied(message: String) -> BalomaError {
+    BalomaError::new(
+        ErrorKind::PermissionDenied,
+        message,
+        Some("必要なら利用者に許可を依頼してください".to_string()),
+    )
+}
+
+fn format_permission_list(permissions: &[Permission]) -> String {
+    permissions
+        .iter()
+        .map(Permission::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]

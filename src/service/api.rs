@@ -1,5 +1,5 @@
 use super::{API_READ, API_WRITE, Service};
-use crate::client::Param;
+use crate::client::{API_PATH_HINT, Param};
 use crate::error::BalomaError;
 
 #[derive(Debug, Clone)]
@@ -56,7 +56,7 @@ fn validate_api_path(path: &str) -> Result<(), BalomaError> {
     if trimmed.is_empty() || trimmed == "/" {
         return Err(BalomaError::invalid_request(
             "API のパスが空です",
-            Some("例: baloma api /users".to_string()),
+            Some(API_PATH_HINT.to_string()),
         ));
     }
     Ok(())
@@ -70,7 +70,7 @@ mod tests {
     fn validate_api_path_rejects_empty() {
         let err = validate_api_path("").unwrap_err();
         assert_eq!(err.message, "API のパスが空です");
-        assert_eq!(err.hint.as_deref(), Some("例: baloma api /users"));
+        assert_eq!(err.hint.as_deref(), Some(API_PATH_HINT));
 
         let err = validate_api_path("/").unwrap_err();
         assert_eq!(err.message, "API のパスが空です");

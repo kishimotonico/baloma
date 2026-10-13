@@ -9,8 +9,9 @@ use crate::client::{
     BacklogClient, HeldResponse, Param, filename_from_content_disposition,
     sanitize_download_filename,
 };
-use crate::error::{AttachmentOperation, BalomaError};
+use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::models::{Attachment, UploadedAttachment};
+use crate::resolver::format_candidates;
 
 const MAX_ATTACHMENT_SIZE: u64 = 52_428_800;
 
@@ -210,7 +211,7 @@ fn select_attachments(
         let attachment = all
             .iter()
             .find(|a| a.id == *id)
-            .ok_or_else(|| BalomaError::attachment_not_found_by_id(*id))?;
+            .ok_or_else(|| not_found_by_id(*id))?;
         if seen_ids.insert(attachment.id) {
             selected.push(attachment.clone());
         }
@@ -221,7 +222,7 @@ fn select_attachments(
         match matches.len() {
             0 => {
                 let candidates: Vec<String> = all.iter().map(|a| a.name.clone()).collect();
-                return Err(BalomaError::attachment_not_found_by_name(name, &candidates));
+                return Err(not_found_by_name(name, &candidates));
             }
             1 => {
                 let attachment = matches[0];
@@ -231,7 +232,7 @@ fn select_attachments(
             }
             _ => {
                 let ids: Vec<u64> = matches.iter().map(|a| a.id).collect();
-                return Err(BalomaError::attachment_ambiguous_by_name(name, &ids));
+                return Err(ambiguous_by_name(name, &ids));
             }
         }
     }
@@ -333,7 +334,7 @@ async fn save_response(
     // 失敗時は NamedTempFile が Drop されるため一時ファイルも残らない。
     temp_file.persist_noclobber(path).map_err(|e| {
         if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-            BalomaError::file_already_exists(path)
+            file_already_exists(path)
         } else {
             BalomaError::internal_error(format!(
                 "添付ファイルを配置できません: {} ({e})",
@@ -368,10 +369,92 @@ pub(super) fn registered_attachments(
     if missing.is_empty() {
         Ok(matched)
     } else {
-        Err(BalomaError::attachment_not_registered(
-            done, issue_key, &missing,
-        ))
+        Err(not_registered(done, issue_key, &missing))
     }
+}
+
+/// 添付の登録確認に失敗した時点で、成功済みの操作
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttachmentOperation {
+    IssueCreated,
+    IssueUpdated,
+    CommentAdded,
+    AttachAdded,
+}
+
+/// 添付の登録が確認できなかったとき、成功済みの操作と未登録のファイルを伝える
+pub(super) fn not_registered(
+    done: AttachmentOperation,
+    issue_key: impl std::fmt::Display,
+    missing: &[String],
+) -> BalomaError {
+    let count = missing.len();
+    let names = missing.join(", ");
+    let message = match done {
+        AttachmentOperation::IssueCreated => format!(
+            "課題 {issue_key} は作成しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
+        ),
+        AttachmentOperation::IssueUpdated => format!(
+            "課題 {issue_key} は更新しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
+        ),
+        AttachmentOperation::CommentAdded => format!(
+            "課題 {issue_key} へのコメントは投稿しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
+        ),
+        AttachmentOperation::AttachAdded => {
+            format!("添付ファイル {count} 件が課題 {issue_key} に登録されませんでした: {names}")
+        }
+    };
+    let after_comment = done == AttachmentOperation::CommentAdded;
+    let mut hint = format!(
+        "元の操作は再実行せず、未登録のファイルだけを課題 {issue_key} に添付し直してください"
+    );
+    if after_comment {
+        hint.push_str("(コメントには後から添付できないため、課題への添付になります)");
+    }
+    BalomaError::invalid_request(message, Some(hint)).with_reason(Reason::AttachmentNotRegistered {
+        issue_key: issue_key.to_string(),
+        after_comment,
+    })
+}
+
+fn not_found_by_name(name: &str, candidates: &[String]) -> BalomaError {
+    let hint = (!candidates.is_empty())
+        .then(|| format!("この課題の添付ファイル: {}", format_candidates(candidates)));
+    BalomaError::new(
+        ErrorKind::NotFound,
+        format!("添付ファイルが見つかりません: {name}"),
+        hint,
+    )
+}
+
+fn ambiguous_by_name(name: &str, ids: &[u64]) -> BalomaError {
+    let list = ids
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    BalomaError::new(
+        ErrorKind::NotFound,
+        format!("添付ファイルが複数一致しました: {name}"),
+        (!ids.is_empty()).then(|| format!("該当する ID: {list}")),
+    )
+}
+
+fn not_found_by_id(id: u64) -> BalomaError {
+    BalomaError::new(
+        ErrorKind::NotFound,
+        format!("添付ファイルが見つかりません (ID: {id})"),
+        Some("課題の添付ファイルの一覧で ID を確認してください".to_string()),
+    )
+    .with_reason(Reason::AttachmentIdNotFound)
+}
+
+fn file_already_exists(path: &Path) -> BalomaError {
+    BalomaError::invalid_request(
+        format!("ファイルが既に存在します: {}", path.display()),
+        Some("別の保存先を指定するか、既存のファイルを移動・削除してください".to_string()),
+    )
+    .with_reason(Reason::FileAlreadyExists)
 }
 
 /// 送ったファイルを、課題に増えた添付と名前・サイズで1対1に対応付ける。
@@ -419,13 +502,22 @@ pub(super) async fn validate_attachment_files(paths: &[PathBuf]) -> Result<(), B
 async fn validate_attachment_file(path: &Path) -> Result<(), BalomaError> {
     let metadata = tokio::fs::metadata(path)
         .await
-        .map_err(|e| BalomaError::body_file_read_error(path, &e))?;
+        .map_err(|e| BalomaError::file_read_error(path, &e))?;
     let size = metadata.len();
     if size == 0 {
-        return Err(BalomaError::file_empty(path));
+        return Err(BalomaError::invalid_request(
+            format!("空のファイルは添付できません: {}", path.display()),
+            None,
+        ));
     }
     if size > MAX_ATTACHMENT_SIZE {
-        return Err(BalomaError::file_too_large(path, size));
+        return Err(BalomaError::invalid_request(
+            format!(
+                "ファイルサイズが上限(50MiB)を超えています: {} ({size} バイト)",
+                path.display()
+            ),
+            Some("ファイルを分割するか圧縮してから再実行してください".to_string()),
+        ));
     }
     Ok(())
 }
@@ -440,7 +532,7 @@ async fn read_file_to_upload(path: &Path) -> Result<(String, Vec<u8>), BalomaErr
         .to_string();
     let bytes = tokio::fs::read(path)
         .await
-        .map_err(|e| BalomaError::body_file_read_error(path, &e))?;
+        .map_err(|e| BalomaError::file_read_error(path, &e))?;
     Ok((file_name, bytes))
 }
 
@@ -644,7 +736,7 @@ mod tests {
             err.message
                 .contains("1 件が課題 PROJ-123 に登録されませんでした: shot.png")
         );
-        assert_attach_add_hint(&err, "PROJ-123");
+        assert_attach_retry_hint(&err, "PROJ-123");
     }
 
     #[tokio::test]
@@ -797,7 +889,7 @@ mod tests {
             err.message
                 .contains("1 件が課題 PROJ-123 に登録されませんでした: shot.png")
         );
-        assert_attach_add_hint(&err, "PROJ-123");
+        assert_attach_retry_hint(&err, "PROJ-123");
     }
 
     #[tokio::test]

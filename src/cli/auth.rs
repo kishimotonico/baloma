@@ -150,7 +150,7 @@ fn prompt_space_url(existing: Option<&str>) -> Result<String, BalomaError> {
         existing
             .map(config::normalize_space_url)
             .transpose()?
-            .ok_or_else(BalomaError::config_missing)
+            .ok_or_else(config::credentials_missing)
     } else {
         config::normalize_space_url(trimmed)
     }
@@ -167,7 +167,7 @@ fn prompt_api_key(existing: Option<&ApiKey>) -> Result<ApiKey, BalomaError> {
         .map_err(|e| BalomaError::internal_error(format!("API キーの入力に失敗: {e}")))?;
 
     if input.is_empty() {
-        existing.cloned().ok_or_else(BalomaError::config_missing)
+        existing.cloned().ok_or_else(config::credentials_missing)
     } else {
         Ok(ApiKey::new(input))
     }

@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::atomic_write;
 use crate::client::BacklogClient;
-use crate::error::{BalomaError, ErrorKind, ResolverKind};
+use crate::error::{BalomaError, ErrorKind};
 use crate::models::{self, TextFormattingRule};
 use crate::project_key::ProjectKey;
 use crate::secrets::ApiKey;
@@ -340,7 +340,7 @@ impl Resolver {
         if matches.is_empty() {
             let candidates: Vec<String> =
                 items.iter().map(|item| item.name().to_string()).collect();
-            return Err(BalomaError::resolver_not_found(kind, query, &candidates));
+            return Err(not_found(kind, query, &candidates));
         }
         tracing::debug!(source, matches = matches.len(), "resolved");
         Ok(matches)
@@ -353,11 +353,7 @@ impl Resolver {
                 .get_project(project.as_str())
                 .await
                 .map_err(|err| match err.kind {
-                    ErrorKind::NotFound => BalomaError::resolver_not_found(
-                        ResolverKind::Project,
-                        project.as_str(),
-                        &[],
-                    ),
+                    ErrorKind::NotFound => not_found(ResolverKind::Project, project.as_str(), &[]),
                     _ => err,
                 })?;
             Ok(ProjectInfo {
@@ -541,7 +537,7 @@ impl Resolver {
             [user] => Ok(user.id),
             _ => {
                 let login_ids: Vec<String> = found.iter().map(Member::display_id).collect();
-                Err(BalomaError::resolver_ambiguous(kind, name, &login_ids))
+                Err(ambiguous(kind, name, &login_ids))
             }
         }
     }
@@ -616,7 +612,7 @@ pub fn custom_field_item_id(field: &CustomFieldDef, item_name: &str) -> Result<u
     }
 
     let candidates: Vec<String> = field.items.iter().map(|i| i.name.clone()).collect();
-    Err(BalomaError::resolver_not_found(
+    Err(not_found(
         ResolverKind::CustomFieldItem,
         item_name,
         &candidates,
@@ -685,12 +681,166 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+const MAX_HINT_CANDIDATES: usize = 20;
+
+/// 名前解決の対象。ヒントの組み立てを文字列比較に頼ると、
+/// 表記を書き間違えたときにヒントが黙って消えるため型で区別する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolverKind {
+    Project,
+    Status,
+    Assignee,
+    NotifyTarget,
+    IssueType,
+    Priority,
+    Resolution,
+    CustomField,
+    CustomFieldItem,
+    Category,
+    Milestone,
+    Version,
+}
+
+impl ResolverKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Project => "プロジェクト",
+            Self::Status => "状態",
+            Self::Assignee => "担当者",
+            Self::NotifyTarget => "通知先",
+            Self::IssueType => "種別",
+            Self::Priority => "優先度",
+            Self::Resolution => "完了理由",
+            Self::CustomField => "カスタム属性",
+            Self::CustomFieldItem => "カスタム属性の項目",
+            Self::Category => "カテゴリー",
+            Self::Milestone => "マイルストーン",
+            Self::Version => "発生バージョン",
+        }
+    }
+
+    fn not_found_hint(self, candidates: &[String]) -> Option<String> {
+        if self == Self::Project {
+            return Some(
+                "プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください"
+                    .to_string(),
+            );
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        let list = format_candidates(candidates);
+        Some(match self {
+            Self::Priority | Self::Resolution => format!("{}: {list}", self.label()),
+            Self::CustomFieldItem => format!("この属性で指定できる値: {list}"),
+            _ => format!("このプロジェクトの{}: {list}", self.label()),
+        })
+    }
+
+    fn ambiguous_hint(self, candidates: &[String]) -> Option<String> {
+        if candidates.is_empty() {
+            return None;
+        }
+        let list = format_candidates(candidates);
+        Some(match self {
+            Self::Assignee | Self::NotifyTarget => {
+                format!("ログイン ID で指定すると一意に決まります: {list}")
+            }
+            _ => format!("候補: {list}"),
+        })
+    }
+}
+
+/// 名前が見つからないときのエラー。有効な候補をヒントに並べる
+fn not_found(kind: ResolverKind, name: &str, candidates: &[String]) -> BalomaError {
+    BalomaError::new(
+        ErrorKind::NotFound,
+        format!("{}が見つかりません: {name}", kind.label()),
+        kind.not_found_hint(candidates),
+    )
+}
+
+fn ambiguous(kind: ResolverKind, name: &str, candidates: &[String]) -> BalomaError {
+    BalomaError::new(
+        ErrorKind::NotFound,
+        format!("{}が複数一致しました: {name}", kind.label()),
+        kind.ambiguous_hint(candidates),
+    )
+}
+
+/// ヒントに並べる候補。多すぎるときは先頭だけにして残りの件数を添える
+pub(crate) fn format_candidates(candidates: &[String]) -> String {
+    let shown = &candidates[..candidates.len().min(MAX_HINT_CANDIDATES)];
+    let mut text = shown.join(", ");
+    let rest = candidates.len() - shown.len();
+    if rest > 0 {
+        text.push_str(&format!("、ほか {rest} 件"));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use httpmock::prelude::*;
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn not_found_puts_candidates_in_hint() {
+        let err = not_found(
+            ResolverKind::Status,
+            "対応中",
+            &["未対応".to_string(), "処理中".to_string()],
+        );
+        assert_eq!(err.message, "状態が見つかりません: 対応中");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("このプロジェクトの状態: 未対応, 処理中")
+        );
+    }
+
+    #[test]
+    fn project_not_found_has_fixed_hint_without_candidates() {
+        let err = not_found(ResolverKind::Project, "PROJ", &[]);
+        assert_eq!(err.message, "プロジェクトが見つかりません: PROJ");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください")
+        );
+    }
+
+    #[test]
+    fn not_found_omits_hint_without_candidates() {
+        let err = not_found(ResolverKind::Status, "対応中", &[]);
+        assert!(err.hint.is_none());
+    }
+
+    #[test]
+    fn hint_truncates_many_candidates() {
+        let candidates: Vec<String> = (1..=25).map(|i| format!("候補{i}")).collect();
+        let hint = not_found(ResolverKind::Assignee, "不明", &candidates)
+            .hint
+            .expect("expected hint");
+        assert!(hint.contains("候補1"));
+        assert!(hint.contains("候補20"));
+        assert!(!hint.contains("候補21"));
+        assert!(hint.contains("ほか 5 件"));
+    }
+
+    #[test]
+    fn ambiguous_notify_target_hint_uses_login_ids() {
+        let err = ambiguous(
+            ResolverKind::NotifyTarget,
+            "山田",
+            &["yamada".to_string(), "yamada2".to_string()],
+        );
+        assert_eq!(err.message, "通知先が複数一致しました: 山田");
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("ログイン ID で指定すると一意に決まります: yamada, yamada2")
+        );
+    }
 
     fn pk(key: &str) -> ProjectKey {
         key.parse().unwrap()

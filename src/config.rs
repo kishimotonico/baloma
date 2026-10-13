@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::atomic_write;
 use crate::environment::{AppPaths, EnvVars};
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ErrorKind};
 use crate::permission::{Layer, Permission, PermissionConfig, PermissionLayers, PermissionTarget};
 use crate::secrets::ApiKey;
 
@@ -101,11 +101,22 @@ pub struct LoadedConfig {
     pub permissions: PermissionLayers,
 }
 
+/// スペース URL か API キーが、設定ファイルにも環境変数にもないときのエラー
+pub fn credentials_missing() -> BalomaError {
+    BalomaError::new(
+        ErrorKind::ConfigMissing,
+        "スペース URL または API キーが未設定です",
+        Some(format!(
+            "認証情報を保存するか、環境変数 {ENV_SPACE_URL} と {ENV_API_KEY} を設定してください"
+        )),
+    )
+}
+
 impl LoadedConfig {
     pub fn resolve(&self) -> Result<ResolvedConfig, BalomaError> {
         Ok(ResolvedConfig {
-            space_url: value_of(&self.space_url).ok_or_else(BalomaError::config_missing)?,
-            api_key: value_of(&self.api_key).ok_or_else(BalomaError::config_missing)?,
+            space_url: value_of(&self.space_url).ok_or_else(credentials_missing)?,
+            api_key: value_of(&self.api_key).ok_or_else(credentials_missing)?,
             default_project: value_of(&self.default_project),
             done_statuses: self
                 .done_statuses

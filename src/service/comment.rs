@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 
 use super::attachment::{AttachedFile, attachment_id_params, validate_attachment_files};
+use super::attachment::{AttachmentOperation, not_registered};
 use super::{
     ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, MAX_COUNT, PAGE_SIZE, Service,
     clamp_count, with_issue_context,
 };
 use crate::client::Param;
-use crate::error::{AttachmentOperation, BalomaError, ErrorKind};
+use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
 use crate::models::Comment;
 
@@ -33,13 +34,14 @@ fn after_body_updated(err: BalomaError) -> BalomaError {
     } else {
         "本文は更新しましたが、お知らせの追加に失敗しました"
     };
-    let retry = "--notify だけを指定して comment edit を再実行してください";
+    let retry = "本文は変えずに、通知先の追加だけをやり直してください";
     let hint = if err.kind == ErrorKind::Forbidden {
         format!("お知らせを追加する権限がありません。{retry}")
     } else {
         retry.to_string()
     };
     err.with_message_and_hint(message, Some(hint))
+        .with_reason(Reason::CommentNotifyFailed)
 }
 
 #[derive(Debug, Clone)]
@@ -240,7 +242,7 @@ impl Service {
             .map(|file| file.name.clone())
             .collect();
         if !missing.is_empty() {
-            return Err(BalomaError::attachment_not_registered(
+            return Err(not_registered(
                 AttachmentOperation::CommentAdded,
                 &issue_key,
                 &missing,
@@ -270,9 +272,10 @@ impl Service {
             .check_project(issue_key.project_key(), &[COMMENT_WRITE])?;
         if input.content.is_none() && input.notify.is_empty() {
             return Err(BalomaError::invalid_request(
-                "コメント本文または --notify が指定されていません",
-                Some("--body、--body-file、--notify のいずれかを指定してください".to_string()),
-            ));
+                "コメント本文も通知先も指定されていません",
+                Some("新しい本文か、追加する通知先を指定してください".to_string()),
+            )
+            .with_reason(Reason::NoCommentEdit));
         }
         let notify_ids = self
             .resolve_notify_ids(issue_key.project_key(), &input.notify)
@@ -788,7 +791,7 @@ mod tests {
                 .contains("課題 PROJ-123 へのコメントは投稿しましたが")
         );
         assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
-        assert_attach_add_hint(&err, "PROJ-123");
+        assert_attach_retry_hint(&err, "PROJ-123");
         assert!(
             err.hint
                 .as_deref()
@@ -1117,8 +1120,9 @@ mod tests {
         );
         assert_eq!(
             err.hint.as_deref(),
-            Some("--notify だけを指定して comment edit を再実行してください")
+            Some("本文は変えずに、通知先の追加だけをやり直してください")
         );
+        assert_eq!(err.reason(), Some(&Reason::CommentNotifyFailed));
         assert_eq!(err.errors.as_ref().unwrap()[0].message, "boom");
     }
 
@@ -1148,7 +1152,13 @@ mod tests {
 
         assert_eq!(err.kind, ErrorKind::Forbidden);
         assert!(err.message.starts_with("本文は更新しました"));
-        assert!(err.hint.as_deref().unwrap().contains("--notify だけを指定"));
+        assert!(
+            err.hint
+                .as_deref()
+                .unwrap()
+                .starts_with("お知らせを追加する権限がありません。")
+        );
+        assert_eq!(err.reason(), Some(&Reason::CommentNotifyFailed));
     }
 
     #[tokio::test]

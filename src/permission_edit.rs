@@ -9,7 +9,7 @@ use anstyle::{AnsiColor, Color, Style};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::ConfigLayer;
-use crate::error::BalomaError;
+use crate::error::{BalomaError, Reason};
 use crate::models::Project;
 use crate::permission::{
     Action, Layer, Permission, PermissionLayers, PermissionTarget, Resource, all_permissions,
@@ -136,11 +136,9 @@ pub(crate) fn select_layer(
         (_, true, _) | (None, false, false) => Ok(LayerChoice::Fixed(global)),
         (None, false, true) => Err(BalomaError::invalid_request(
             "git 管理外のため、ローカル設定を作れません",
-            Some(
-                "git リポジトリの中で実行するか、--global でグローバル設定を編集してください"
-                    .to_string(),
-            ),
-        )),
+            Some("git リポジトリの中で実行するか、グローバル設定を編集してください".to_string()),
+        )
+        .with_reason(Reason::LocalLayerUnavailable)),
         (Some(local), false, true) => Ok(LayerChoice::Fixed(local)),
         (Some(local), false, false) => Ok(LayerChoice::Ask { global, local }),
     }

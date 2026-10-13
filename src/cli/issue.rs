@@ -604,7 +604,7 @@ async fn resolve_body_content(
         (None, Some(path)) => {
             let content = tokio::fs::read_to_string(&path)
                 .await
-                .map_err(|e| BalomaError::body_file_read_error(&path, &e))?;
+                .map_err(|e| BalomaError::file_read_error(&path, &e))?;
             Ok(Some(content))
         }
         (None, None) => Ok(None),
@@ -618,9 +618,12 @@ fn parse_custom_fields(fields: &[String]) -> Result<Vec<CustomFieldAssignment>, 
     let mut assignments: Vec<CustomFieldAssignment> = Vec::new();
 
     for field in fields {
-        let (name, value) = field
-            .split_once('=')
-            .ok_or_else(BalomaError::field_format_error)?;
+        let (name, value) = field.split_once('=').ok_or_else(|| {
+            BalomaError::invalid_request(
+                "カスタム属性の書式が不正です",
+                Some(r#"--field "名前=値" の形式で指定してください"#.to_string()),
+            )
+        })?;
 
         if let Some(assignment) = assignments.iter_mut().find(|a| a.name == name) {
             assignment.values.push(value.to_string());
@@ -742,7 +745,7 @@ async fn issue_update(
     output: &Output,
 ) -> Result<(), BalomaError> {
     if !args.has_changes() {
-        return Err(BalomaError::no_changes_specified());
+        return Err(crate::service::no_changes_error());
     }
 
     let service = open_service(env, output)?;
