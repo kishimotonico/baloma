@@ -86,16 +86,12 @@ async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
 }
 
 async fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let loaded = config::load(&env.paths, &env.vars)?;
     let removed = match &env.paths.config_file {
         Some(path) => config::remove_api_key(path)?,
         None => false,
     };
 
-    if loaded
-        .api_key
-        .is_some_and(|key| key.source == ConfigSource::Env)
-    {
+    if config::env_api_key(&env.vars).is_some() {
         output.note(format!(
             "設定ファイルの API キーは削除しましたが、環境変数 {} が設定されています",
             config::ENV_API_KEY

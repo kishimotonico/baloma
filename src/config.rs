@@ -128,8 +128,8 @@ impl LoadedConfig {
         if let Some(url) = env.get(ENV_SPACE_URL).and_then(non_empty) {
             self.space_url = Some(Sourced::env(normalize_space_url(&url)?));
         }
-        if let Some(api_key) = env.get(ENV_API_KEY).and_then(non_empty) {
-            self.api_key = Some(Sourced::env(ApiKey::new(api_key)));
+        if let Some(api_key) = env_api_key(env) {
+            self.api_key = Some(Sourced::env(api_key));
         }
         if let Some(project) = env.get(ENV_DEFAULT_PROJECT).and_then(non_empty) {
             self.default_project = Some(Sourced::env(project));
@@ -150,6 +150,11 @@ impl LoadedConfig {
         self.permissions.local = Some(layer(path, file.permissions.as_ref())?);
         Ok(())
     }
+}
+
+/// 環境変数の API キー。空や空白だけなら設定ファイルの値を打ち消さないので `None`。
+pub fn env_api_key(env: &EnvVars) -> Option<ApiKey> {
+    env.get(ENV_API_KEY).and_then(non_empty).map(ApiKey::new)
 }
 
 fn value_of<T: Clone>(field: &Option<Sourced<T>>) -> Option<T> {
@@ -686,6 +691,18 @@ api_key = "file-key"
         assert_eq!(
             value_of(&loaded.space_url).as_deref(),
             Some("https://file.backlog.com")
+        );
+    }
+
+    #[test]
+    fn env_api_key_ignores_blank_values() {
+        assert!(env_api_key(&env(&[(ENV_API_KEY, "  ")])).is_none());
+        assert!(env_api_key(&env(&[])).is_none());
+        assert_eq!(
+            env_api_key(&env(&[(ENV_API_KEY, " key ")]))
+                .as_ref()
+                .map(ApiKey::expose),
+            Some("key")
         );
     }
 
