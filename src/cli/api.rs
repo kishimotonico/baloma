@@ -2,9 +2,10 @@ use clap::{Args, ValueEnum};
 
 use super::CLI_HELP_TEMPLATE;
 
+use crate::client::Param;
 use crate::error::BalomaError;
 use crate::output::{Output, OutputFormat};
-use crate::service::{ApiParameter, ApiRequestInput, Service};
+use crate::service::{ApiRequestInput, Service};
 
 #[derive(Debug, Clone, ValueEnum)]
 #[value(rename_all = "UPPERCASE")]
@@ -73,7 +74,7 @@ async fn api_request(args: ApiArgs, output: &Output) -> Result<(), BalomaError> 
     Ok(())
 }
 
-fn parse_api_params(params: &[String]) -> Result<Vec<ApiParameter>, BalomaError> {
+fn parse_api_params(params: &[String]) -> Result<Vec<Param>, BalomaError> {
     let mut result = Vec::with_capacity(params.len());
     for param in params {
         let (key, value) = param.split_once('=').ok_or_else(|| {
@@ -88,10 +89,7 @@ fn parse_api_params(params: &[String]) -> Result<Vec<ApiParameter>, BalomaError>
                 Some("-f \"名前=値\" の形式で指定してください".to_string()),
             ));
         }
-        result.push(ApiParameter {
-            name: key.to_string(),
-            value: value.to_string(),
-        });
+        result.push(Param::new(key, value));
     }
     Ok(result)
 }
@@ -164,7 +162,7 @@ mod tests {
             panic!("api サブコマンドであるべき");
         };
         let params = super::parse_api_params(&args.params).unwrap();
-        assert_eq!(params[0].name, "name");
+        assert_eq!(params[0].key, "name");
         assert_eq!(params[0].value, "");
     }
 }

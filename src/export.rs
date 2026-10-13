@@ -12,8 +12,7 @@ use serde::Serialize;
 use crate::error::BalomaError;
 use crate::issue_key::IssueKey;
 use crate::models::{ChangeLogEntry, Comment, Issue, issue_url};
-use crate::project_key::ProjectKey;
-use crate::service::{ATTACHMENT_READ, AttachmentNaming, COMMENT_READ, ISSUE_READ, Service};
+use crate::service::Service;
 
 #[derive(Debug, Clone)]
 pub struct ExportInput {
@@ -33,7 +32,6 @@ pub struct ExportedIssue {
 #[derive(Debug, Clone)]
 pub struct ExportResult {
     pub exports: Vec<ExportedIssue>,
-    pub count: usize,
 }
 
 /// 既定のエクスポート出力先 (`~/.cache/baloma/export/`)
@@ -51,20 +49,8 @@ pub async fn export_issues(
     // 「全件成功時のみ置換」の保証が崩れるため、先に取り除く
     let keys = dedupe_keys(&input.issue_keys);
 
-    // 対象プロジェクトすべての権限を、API 呼び出しや出力先の作成より前にまとめて検査する。
-    // 1つでも足りなければ何も取得しない。
-    let mut required = vec![ISSUE_READ, COMMENT_READ];
-    if !input.no_attachments {
-        required.push(ATTACHMENT_READ);
-    }
-    let mut project_keys: Vec<&ProjectKey> = keys.iter().map(|key| key.project_key()).collect();
-    project_keys.sort_unstable();
-    project_keys.dedup();
-    for project_key in project_keys {
-        service
-            .permissions()
-            .check_project(project_key, &required)?;
-    }
+    // 出力先を作るより前に検査する
+    service.check_export_permissions(&keys, !input.no_attachments)?;
 
     let output_dir = input.output_dir.clone();
     tokio::fs::create_dir_all(&output_dir).await.map_err(|e| {
@@ -127,7 +113,6 @@ pub async fn export_issues(
         return Err(preserve_recovery_backup(error, backup_dir));
     }
 
-    let count = export_results.len();
     let exports = export_results
         .into_iter()
         .map(|mut exported| {
@@ -139,7 +124,7 @@ pub async fn export_issues(
         })
         .collect();
 
-    Ok(ExportResult { exports, count })
+    Ok(ExportResult { exports })
 }
 
 fn preserve_recovery_backup(mut error: BalomaError, backup_dir: tempfile::TempDir) -> BalomaError {
@@ -239,11 +224,16 @@ async fn export_one_issue(
     no_attachments: bool,
     full: bool,
 ) -> Result<ExportedIssue, BalomaError> {
-    let issue = service.get_issue(issue_key).await?;
-    let comments = service.fetch_all_comments(issue_key).await?;
-
-    let issue_dir = temp_root.join(&issue.issue_key);
+    let key = issue_key.to_string();
+    let issue_dir = temp_root.join(&key);
     let attachments_dir = issue_dir.join("attachments");
+    let snapshot = service
+        .fetch_for_export(
+            issue_key,
+            (!no_attachments).then_some(attachments_dir.as_path()),
+        )
+        .await?;
+
     tokio::fs::create_dir_all(&issue_dir).await.map_err(|e| {
         BalomaError::internal_error(format!(
             "ディレクトリを作成できません: {} ({e})",
@@ -253,33 +243,16 @@ async fn export_one_issue(
 
     let mut id_to_rel_path: HashMap<u64, String> = HashMap::new();
     let mut files = vec!["issue.md".to_string()];
-
-    if !no_attachments {
-        let attachments = service.fetch_issue_attachments(issue_key).await?;
-
-        // 添付が無いときに空の attachments/ を残さない
-        if !attachments.is_empty() {
-            let downloaded = service
-                .download_issue_attachments(
-                    issue_key,
-                    &attachments_dir,
-                    &attachments,
-                    AttachmentNaming::PrefixedWithId,
-                )
-                .await?;
-
-            for file in downloaded {
-                let rel_path = format!("attachments/{}", file.name);
-                id_to_rel_path.insert(file.id, rel_path.clone());
-                files.push(rel_path);
-            }
-            files.sort();
-        }
+    for file in snapshot.attachments {
+        let rel_path = format!("attachments/{}", file.name);
+        id_to_rel_path.insert(file.id, rel_path.clone());
+        files.push(rel_path);
     }
+    files.sort();
 
     let issue_md = render_issue_md(
-        &issue,
-        &comments,
+        &snapshot.issue,
+        &snapshot.comments,
         space_url,
         &id_to_rel_path,
         no_attachments,
@@ -298,7 +271,7 @@ async fn export_one_issue(
         })?;
 
     Ok(ExportedIssue {
-        key: issue.issue_key,
+        key,
         dir: issue_dir,
         files,
     })

@@ -1,14 +1,13 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use futures::future::try_join_all;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::Mutex;
 
 use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, Service, with_issue_context};
 use crate::client::{
-    BacklogClient, Param, filename_from_content_disposition, sanitize_download_filename,
+    BacklogClient, HeldResponse, Param, filename_from_content_disposition,
+    sanitize_download_filename,
 };
 use crate::error::{AttachmentOperation, BalomaError};
 use crate::models::{Attachment, UploadedAttachment};
@@ -23,7 +22,6 @@ pub struct AttachmentListInput {
 #[derive(Debug, Clone)]
 pub struct AttachmentListResult {
     pub attachments: Vec<Attachment>,
-    pub count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -46,7 +44,6 @@ pub struct DownloadedAttachment {
 #[derive(Debug, Clone)]
 pub struct AttachmentDownloadResult {
     pub files: Vec<DownloadedAttachment>,
-    pub count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -68,7 +65,7 @@ pub struct AttachAddResult {
 
 /// 保存ファイル名の付け方。呼び出し側の用途で切り替える。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachmentNaming {
+pub(super) enum AttachmentNaming {
     /// 元のファイル名そのまま(attach download 用)
     Plain,
     /// `<添付ID>_<元の名前>`(export 用。同名衝突を防ぐ)
@@ -84,11 +81,10 @@ impl Service {
         self.permissions()
             .check_project(input.issue_key.project_key(), &[ATTACHMENT_READ])?;
         let attachments = self.fetch_issue_attachments(&input.issue_key).await?;
-        let count = attachments.len();
-        Ok(AttachmentListResult { attachments, count })
+        Ok(AttachmentListResult { attachments })
     }
 
-    pub(crate) async fn fetch_issue_attachments(
+    pub(super) async fn fetch_issue_attachments(
         &self,
         issue_key: &IssueKey,
     ) -> Result<Vec<Attachment>, BalomaError> {
@@ -98,7 +94,7 @@ impl Service {
             .map_err(|err| with_issue_context(err, issue_key))
     }
 
-    pub(crate) async fn download_issue_attachments(
+    pub(super) async fn download_issue_attachments(
         &self,
         issue_key: &IssueKey,
         output_dir: &Path,
@@ -116,27 +112,8 @@ impl Service {
             ))
         })?;
 
-        let claimed = Arc::new(Mutex::new(HashSet::<String>::new()));
-        let output_dir = output_dir.to_path_buf();
-        let client = self.client.clone();
-        let issue_key = issue_key.clone();
-
         try_join_all(attachments.iter().cloned().map(|attachment| {
-            let issue_key = issue_key.clone();
-            let output_dir = output_dir.clone();
-            let client = client.clone();
-            let claimed = claimed.clone();
-            async move {
-                download_attachment(
-                    &client,
-                    &issue_key,
-                    &output_dir,
-                    attachment,
-                    naming,
-                    claimed,
-                )
-                .await
-            }
+            download_attachment(&self.client, issue_key, output_dir, attachment, naming)
         }))
         .await
     }
@@ -157,13 +134,6 @@ impl Service {
             available = all_attachments.len(),
             "downloading attachments"
         );
-        if selected.is_empty() {
-            return Ok(AttachmentDownloadResult {
-                files: Vec::new(),
-                count: 0,
-            });
-        }
-
         let files = self
             .download_issue_attachments(
                 &issue_key,
@@ -173,8 +143,7 @@ impl Service {
             )
             .await?;
 
-        let count = files.len();
-        Ok(AttachmentDownloadResult { files, count })
+        Ok(AttachmentDownloadResult { files })
     }
 
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
@@ -226,7 +195,7 @@ impl Service {
     }
 }
 
-pub(crate) fn select_attachments(
+fn select_attachments(
     all: &[Attachment],
     input: &AttachmentDownloadInput,
 ) -> Result<Vec<Attachment>, BalomaError> {
@@ -276,50 +245,53 @@ async fn download_attachment(
     output_dir: &Path,
     attachment: Attachment,
     naming: AttachmentNaming,
-    claimed: Arc<Mutex<HashSet<String>>>,
 ) -> Result<DownloadedAttachment, BalomaError> {
     let response = client
         .download_issue_attachment(issue_key, attachment.id)
         .await?;
+    let filename = download_file_name(&response, &attachment, naming);
+    let path = output_dir.join(&filename);
+    let size = save_response(response, output_dir, &path).await?;
 
-    let content_disposition = response
+    Ok(DownloadedAttachment {
+        id: attachment.id,
+        name: filename,
+        path,
+        size,
+    })
+}
+
+/// 保存するファイル名を決める。Content-Disposition の名前を優先し、なければ添付の名前を使う
+fn download_file_name(
+    response: &HeldResponse,
+    attachment: &Attachment,
+    naming: AttachmentNaming,
+) -> String {
+    let raw_filename = response
         .headers()
         .get("content-disposition")
-        .and_then(|v| v.to_str().ok());
-
-    let raw_filename = content_disposition
+        .and_then(|v| v.to_str().ok())
         .and_then(filename_from_content_disposition)
         .unwrap_or_else(|| attachment.name.clone());
     let sanitized = sanitize_download_filename(&raw_filename, attachment.id);
-    let filename = match naming {
+    match naming {
         AttachmentNaming::Plain => sanitized,
         AttachmentNaming::PrefixedWithId => format!("{}_{}", attachment.id, sanitized),
-    };
-    let path = output_dir.join(&filename);
-
-    {
-        let mut names = claimed.lock().await;
-        // 並行ダウンロードで同じ名前になると、あとから書いたほうが前を静かに潰す
-        let taken_in_batch = !names.insert(filename.clone());
-        // attach download は保存先の既存ファイルも上書きしない
-        let overwrites_existing = naming == AttachmentNaming::Plain && path.exists();
-        if taken_in_batch || overwrites_existing {
-            return Err(match naming {
-                AttachmentNaming::Plain => BalomaError::file_already_exists(&path),
-                // export は <添付ID>_<名前> なので本来は起こらず、起きたら baloma 側の不整合
-                AttachmentNaming::PrefixedWithId => {
-                    BalomaError::internal_error(format!("添付ファイル名が重複しました: {filename}"))
-                }
-            });
-        }
     }
+}
 
+/// レスポンス本文を `path` に保存し、サイズを返す。既存のファイルは上書きしない
+async fn save_response(
+    mut response: HeldResponse,
+    dir: &Path,
+    path: &Path,
+) -> Result<u64, BalomaError> {
     // 最終パスと同じディレクトリに一時ファイルを作り、ダウンロード完了まで
     // 最終パスを作成しない。途中で接続が切れても、NamedTempFile の Drop で一時
     // ファイルが削除され、壊れたファイルが成功扱いで残ることを防ぐ。
     let temp_file = tempfile::Builder::new()
         .prefix(".baloma-download-")
-        .tempfile_in(output_dir)
+        .tempfile_in(dir)
         .map_err(|e| {
             BalomaError::internal_error(format!(
                 "一時ファイルを作成できません: {} ({e})",
@@ -334,7 +306,6 @@ async fn download_attachment(
     })?;
     let mut file = tokio::fs::File::from_std(std_file);
 
-    let mut response = response;
     let mut size = 0u64;
     while let Some(chunk) = response.chunk().await.map_err(|e| {
         BalomaError::network_error(format!("添付ファイルのダウンロードに失敗しました: {e}"))
@@ -358,12 +329,11 @@ async fn download_attachment(
     })?;
     drop(file);
 
-    // 最終パスが通信中に作られた場合も上書きせず、配置と既存ファイル確認を
-    // 原子的に行う。失敗時は NamedTempFile が Drop されるため一時ファイルも残らない。
-    temp_file.persist_noclobber(&path).map_err(|e| {
-        if naming == AttachmentNaming::Plain && e.error.kind() == std::io::ErrorKind::AlreadyExists
-        {
-            BalomaError::file_already_exists(&path)
+    // 既存ファイルの確認と配置を原子的に行う。同じバッチ内で同名になった場合もここで弾く。
+    // 失敗時は NamedTempFile が Drop されるため一時ファイルも残らない。
+    temp_file.persist_noclobber(path).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            BalomaError::file_already_exists(path)
         } else {
             BalomaError::internal_error(format!(
                 "添付ファイルを配置できません: {} ({e})",
@@ -372,12 +342,7 @@ async fn download_attachment(
         }
     })?;
 
-    Ok(DownloadedAttachment {
-        id: attachment.id,
-        name: filename,
-        path,
-        size,
-    })
+    Ok(size)
 }
 
 pub(super) fn attachment_id_params(uploaded: &[UploadedAttachment]) -> Vec<Param> {

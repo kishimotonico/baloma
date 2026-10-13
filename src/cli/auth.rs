@@ -48,12 +48,7 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     let api_key = prompt_api_key(file_config.api_key.as_ref())?;
 
     // 保存する前に、入力された認証情報が実際に通るかを確かめる
-    let service = Service::with_credentials(
-        space_url.clone(),
-        api_key.clone(),
-        file_config.default_project.clone(),
-        file_config.done_statuses.clone(),
-    )?;
+    let service = Service::with_credentials(space_url.clone(), api_key.clone())?;
     let user = service.current_user().await?;
 
     let path = config::save_login(&space_url, &api_key)?;

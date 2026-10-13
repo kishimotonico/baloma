@@ -6,14 +6,7 @@ use crate::error::BalomaError;
 pub struct ApiRequestInput {
     pub method: reqwest::Method,
     pub path: String,
-    pub params: Vec<ApiParameter>,
-}
-
-/// API リクエストのパラメータ。CLI の入力形式に依存しない構造化値。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApiParameter {
-    pub name: String,
-    pub value: String,
+    pub params: Vec<Param>,
 }
 
 #[derive(Debug, Clone)]
@@ -34,15 +27,10 @@ impl Service {
 
         let path = input.path.trim().to_string();
         validate_api_path(&path)?;
-        let params: Vec<Param> = input
-            .params
-            .into_iter()
-            .map(|param| Param::new(param.name, param.value))
-            .collect();
 
         let response = self
             .client
-            .request_raw(input.method, &path, &params)
+            .request_raw(input.method, &path, &input.params)
             .await?;
 
         let is_json = response

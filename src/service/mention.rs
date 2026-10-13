@@ -35,6 +35,7 @@ impl Service {
         Ok((converted.text, converted.unresolved))
     }
 
+    /// `--notify` の名前を解決し、重複を除いた `notifiedUserId[]` を返す。
     pub(super) async fn notified_user_params(
         &self,
         project_key: &str,

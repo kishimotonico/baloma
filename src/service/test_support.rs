@@ -13,13 +13,7 @@ pub(super) fn ik(s: &str) -> IssueKey {
 }
 
 pub(super) fn service_for(server: &MockServer) -> Service {
-    Service::with_credentials(
-        server.base_url(),
-        ApiKey::new("test-key"),
-        Some("PROJ".to_string()),
-        None,
-    )
-    .unwrap()
+    Service::with_credentials(server.base_url(), ApiKey::new("test-key")).unwrap()
 }
 
 /// resolver のキャッシュパスは使用時に環境変数から解決されるため、

@@ -28,7 +28,6 @@ pub struct IssueListInput {
 #[derive(Debug, Clone)]
 pub struct IssueListResult {
     pub issues: Vec<Issue>,
-    pub count: usize,
     pub has_more: bool,
 }
 
@@ -126,7 +125,6 @@ impl Service {
             if status_ids.is_empty() {
                 return Ok(IssueListResult {
                     issues: vec![],
-                    count: 0,
                     has_more: false,
                 });
             }
@@ -159,10 +157,8 @@ impl Service {
 
         if input.all {
             let issues = self.fetch_all_issues(&params).await?;
-            let total = issues.len();
             return Ok(IssueListResult {
                 issues,
-                count: total,
                 has_more: false,
             });
         }
@@ -184,14 +180,9 @@ impl Service {
             !self.client.get_issues(&probe_params).await?.is_empty()
         };
         let issues: Vec<Issue> = fetched.into_iter().take(count as usize).collect();
-        let displayed = issues.len();
-        tracing::debug!(count = displayed, has_more, "issues listed");
+        tracing::debug!(count = issues.len(), has_more, "issues listed");
 
-        Ok(IssueListResult {
-            issues,
-            count: displayed,
-            has_more,
-        })
+        Ok(IssueListResult { issues, has_more })
     }
 
     async fn fetch_all_issues(&self, base_params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
@@ -227,7 +218,7 @@ impl Service {
     }
 
     /// 権限を検査せずに課題を取得する。`--parent` の解決など、書き込みに伴う内部の読み取りに使う。
-    async fn fetch_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
+    pub(super) async fn fetch_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
         self.client
             .get_issue(issue_key)
             .await
@@ -462,7 +453,6 @@ impl Service {
         })
     }
 
-    /// `--notify` の名前を解決し、重複を除いた `notifiedUserId[]` を返す。
     async fn issue_attr_params(
         &self,
         project_key: &str,
@@ -810,7 +800,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 20);
         assert!(result.has_more);
         assert_eq!(result.issues.len(), 20);
         mock.assert();
@@ -851,7 +840,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 5);
         assert!(!result.has_more);
         assert_eq!(result.issues.len(), 5);
         mock.assert();
@@ -902,7 +890,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 100);
         assert!(result.has_more);
         assert_eq!(result.issues.len(), 100);
         mock.assert();
@@ -953,7 +940,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 100);
         assert!(!result.has_more);
         assert_eq!(result.issues.len(), 100);
         mock.assert();
@@ -1049,7 +1035,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 0);
         assert!(!result.has_more);
         assert!(result.issues.is_empty());
     }

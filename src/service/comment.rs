@@ -52,7 +52,6 @@ pub struct CommentListInput {
 #[derive(Debug, Clone)]
 pub struct CommentListResult {
     pub comments: Vec<Comment>,
-    pub count: usize,
     pub has_more: bool,
 }
 
@@ -83,7 +82,7 @@ pub struct CommentEditResult {
 #[derive(Debug, Clone)]
 pub struct CommentAddResult {
     pub comment: Comment,
-    pub issue_key: String,
+    pub issue_key: IssueKey,
     pub attachments: Vec<AttachedFile>,
     pub unresolved_mentions: Vec<Unresolved>,
 }
@@ -101,10 +100,8 @@ impl Service {
 
         if input.all {
             let comments = self.fetch_all_comments(&issue_key).await?;
-            let total = comments.len();
             return Ok(CommentListResult {
                 comments,
-                count: total,
                 has_more: false,
             });
         }
@@ -139,17 +136,12 @@ impl Service {
                 .any(|comment| comment.id > last_id)
         };
         let comments: Vec<Comment> = fetched.into_iter().take(count as usize).collect();
-        let displayed = comments.len();
 
-        Ok(CommentListResult {
-            comments,
-            count: displayed,
-            has_more,
-        })
+        Ok(CommentListResult { comments, has_more })
     }
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
-    pub async fn fetch_all_comments(
+    pub(super) async fn fetch_all_comments(
         &self,
         issue_key: &IssueKey,
     ) -> Result<Vec<Comment>, BalomaError> {
@@ -266,7 +258,7 @@ impl Service {
         );
         Ok(CommentAddResult {
             comment,
-            issue_key: issue_key.to_string(),
+            issue_key,
             attachments,
             unresolved_mentions,
         })
@@ -635,7 +627,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 20);
         assert!(result.has_more);
         assert_eq!(result.comments.len(), 20);
         mock.assert();
@@ -667,7 +658,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 5);
         assert!(!result.has_more);
         assert_eq!(result.comments.len(), 5);
         mock.assert();
@@ -707,7 +697,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 100);
         assert!(result.has_more);
         assert_eq!(result.comments.len(), 100);
         mock.assert();
@@ -748,7 +737,6 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(result.count, 100);
         assert!(!result.has_more);
         assert_eq!(result.comments.len(), 100);
         mock.assert();

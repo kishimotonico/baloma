@@ -1,6 +1,7 @@
 mod api;
 mod attachment;
 mod comment;
+mod export;
 mod issue;
 mod mention;
 #[cfg(test)]
@@ -16,9 +17,9 @@ pub use crate::project_key::ProjectKey;
 use crate::resolver::Resolver;
 use crate::secrets::ApiKey;
 
-pub use api::{ApiParameter, ApiRequestInput, ApiResponse};
+pub use api::{ApiRequestInput, ApiResponse};
 pub use attachment::{
-    AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput, AttachmentNaming,
+    AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
     DownloadedAttachment,
 };
 pub use comment::{CommentAddInput, CommentEditInput, CommentListInput};
@@ -34,13 +35,12 @@ const ISSUE_NOT_FOUND_HINT: &str =
     "課題キーを確認するか、baloma issue list で一覧を確認してください";
 
 /// 各操作が要求する権限(docs/config.md「権限制御」の権限表に対応)。
-pub(crate) const ISSUE_READ: Permission = Permission::new(Resource::Issue, Action::Read);
-pub(crate) const ISSUE_WRITE: Permission = Permission::new(Resource::Issue, Action::Write);
-pub(crate) const COMMENT_READ: Permission = Permission::new(Resource::Comment, Action::Read);
-pub(crate) const COMMENT_WRITE: Permission = Permission::new(Resource::Comment, Action::Write);
-pub(crate) const ATTACHMENT_READ: Permission = Permission::new(Resource::Attachment, Action::Read);
-pub(crate) const ATTACHMENT_WRITE: Permission =
-    Permission::new(Resource::Attachment, Action::Write);
+const ISSUE_READ: Permission = Permission::new(Resource::Issue, Action::Read);
+const ISSUE_WRITE: Permission = Permission::new(Resource::Issue, Action::Write);
+const COMMENT_READ: Permission = Permission::new(Resource::Comment, Action::Read);
+const COMMENT_WRITE: Permission = Permission::new(Resource::Comment, Action::Write);
+const ATTACHMENT_READ: Permission = Permission::new(Resource::Attachment, Action::Read);
+const ATTACHMENT_WRITE: Permission = Permission::new(Resource::Attachment, Action::Write);
 const API_READ: Permission = Permission::new(Resource::Api, Action::Read);
 const API_WRITE: Permission = Permission::new(Resource::Api, Action::Write);
 
@@ -81,17 +81,13 @@ impl Service {
         })
     }
 
-    pub fn with_credentials(
-        space_url: String,
-        api_key: ApiKey,
-        default_project: Option<String>,
-        done_statuses: Option<Vec<String>>,
-    ) -> Result<Self, BalomaError> {
+    /// 設定ファイルを経ずに認証情報だけで作る(`auth login` の確認用)。
+    pub fn with_credentials(space_url: String, api_key: ApiKey) -> Result<Self, BalomaError> {
         let resolved = ResolvedConfig {
             space_url,
             api_key,
-            default_project,
-            done_statuses: done_statuses.unwrap_or_else(config::default_done_statuses),
+            default_project: None,
+            done_statuses: config::default_done_statuses(),
             permissions: PermissionLayers::default(),
         };
         let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?;

@@ -24,7 +24,14 @@ baloma/
     │   ├── permission.rs #   permission show / edit
     │   ├── permission_edit.rs #   permission edit の対話(inquire の呼び出し)
     │   └── stats.rs    #   stats コマンド
-    ├── service.rs      # アプリケーションサービス層(各操作の本体)
+    ├── service/        # アプリケーションサービス層(各操作の本体。Service は1つで、impl を操作の種類ごとに分ける)
+    │   ├── mod.rs      #   構築、権限定数、共通のエラー文脈
+    │   ├── issue.rs    #   課題の一覧・取得・作成・更新とパラメータの組み立て
+    │   ├── comment.rs  #   コメントの一覧・追加・編集
+    │   ├── attachment.rs #   添付の一覧・ダウンロード・アップロードと登録の確認
+    │   ├── mention.rs  #   メンション変換と通知先の解決
+    │   ├── export.rs   #   エクスポート対象の権限検査と取得
+    │   └── api.rs      #   汎用 api コマンド
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
     ├── mention.rs      # 本文の @名前 をメンション記法に変換
     ├── config.rs       # 設定の読込とマージ
@@ -36,7 +43,7 @@ baloma/
     ├── stats.rs        # リクエストログの集計
     ├── models.rs       # Issue / Comment / Attachment などの型定義
     ├── output.rs       # テキストと --json の出し分け
-    └── export.rs       # エクスポート処理
+    └── export.rs       # エクスポートの整形と出力先の置換
 ```
 
 ## 処理の流れ
@@ -141,11 +148,11 @@ baloma/
 
 ### export
 
-- 課題本文・コメント・添付の取得を並行実行し(同時数は client のセマフォに従う)、ローカルファイルに書き出す
-- 一時ディレクトリに書き出し、全件成功したときだけ出力先へ置換する(完全性の保証。[cli-design.md](cli-design.md) を参照)
+- 取得は service が担う。対象プロジェクトすべての権限を出力先の作成より前にまとめて検査し、課題ごとに課題本文・コメント全件・添付を取得する。課題は並行に取得する(同時数は client のセマフォに従う)
+- export.rs は取得結果を issue.md に整形し、一時ディレクトリに書き出して、全件成功したときだけ出力先へ置換する(完全性の保証。[cli-design.md](cli-design.md) を参照)
 - コメントは1回100件上限のページネーションを繰り返して全件取得する
 - コメントと添付の対応付けは、コメントの `changeLog` の `attachmentInfo`(`{id, name}`)から取る(実機確認済み。API リファレンスに記載なし)
-- 出力形式は [cli-design.md](cli-design.md) の課題エクスポートを参照。取得と整形は分離し、形式の差し替えを容易にしておく
+- 出力形式は [cli-design.md](cli-design.md) の課題エクスポートを参照
 
 ## API リファレンスにない実測仕様
 
