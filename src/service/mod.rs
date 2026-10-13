@@ -8,6 +8,7 @@ mod mention;
 mod test_support;
 
 use std::fmt;
+use std::future::Future;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -25,7 +26,7 @@ use crate::secrets::ApiKey;
 
 pub use api::{ApiRequestInput, ApiResponse};
 pub use attachment::{
-    AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
+    AFTER_COMMENT_NOTE, AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
     AttachmentSelection, DownloadedAttachment,
 };
 pub use comment::{CommentAddInput, CommentEditInput, CommentListInput};
@@ -34,8 +35,31 @@ pub use issue::{
     StatusFilter,
 };
 
-const PAGE_SIZE: u32 = 100;
+/// API が1回に返す件数の上限
 const MAX_COUNT: u32 = 100;
+
+/// 先頭 `count` 件を取得し、続きがあるかも調べる。`count + 1` 件を取得して判定し、
+/// 上限まで取得したときは `probe` で続きを別に確かめる。
+async fn fetch_first<T, FetchFut, ProbeFut>(
+    count: u32,
+    fetch: impl FnOnce(u32) -> FetchFut,
+    probe: impl FnOnce(&[T]) -> ProbeFut,
+) -> Result<(Vec<T>, bool), BalomaError>
+where
+    FetchFut: Future<Output = Result<Vec<T>, BalomaError>>,
+    ProbeFut: Future<Output = Result<bool, BalomaError>>,
+{
+    let mut fetched = fetch(count.saturating_add(1).min(MAX_COUNT)).await?;
+    let has_more = if count < MAX_COUNT {
+        fetched.len() > count as usize
+    } else if fetched.len() < MAX_COUNT as usize {
+        false
+    } else {
+        probe(&fetched).await?
+    };
+    fetched.truncate(count as usize);
+    Ok((fetched, has_more))
+}
 
 /// 一覧で1回に取得する件数(1〜100。API の上限が 100)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

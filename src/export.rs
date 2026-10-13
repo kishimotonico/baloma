@@ -86,11 +86,8 @@ pub async fn export_issues(
     {
         Ok(results) => results,
         Err(err) => {
-            if keys.len() > 1 {
-                let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
-                return Err(fetch_failed(&key_strings, err));
-            }
-            return Err(err);
+            let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
+            return Err(fetch_failed(&key_strings, err));
         }
     };
 
@@ -100,11 +97,7 @@ pub async fn export_issues(
             output_dir.display()
         ))
     })?;
-    if let Err(error) =
-        replace_exports(&output_dir, &temp_path, backup_dir.path(), &export_results).await
-    {
-        return Err(preserve_recovery_backup(error, backup_dir));
-    }
+    replace_exports(&output_dir, &temp_path, backup_dir, &export_results).await?;
 
     let exports = export_results
         .into_iter()
@@ -120,29 +113,12 @@ pub async fn export_issues(
     Ok(ExportResult { exports })
 }
 
-fn preserve_recovery_backup(mut error: BalomaError, backup_dir: tempfile::TempDir) -> BalomaError {
-    // 退避が空(退避前の失敗や復元成功後)なら、残しても意味がないので通常どおり削除する
-    let has_backup = std::fs::read_dir(backup_dir.path())
-        .ok()
-        .and_then(|mut entries| entries.next())
-        .is_some();
-    if !has_backup {
-        return error;
-    }
-
-    let recovery_path = backup_dir.keep();
-    error.message = format!(
-        "{}。旧スナップショットは {} に退避されています",
-        error.message,
-        recovery_path.display()
-    );
-    error
-}
-
+/// 課題ごとに旧スナップショットを `backup_dir` へ退避してから新しいものを置く。
+/// 配置に失敗したら旧スナップショットを戻す。戻せなかったときだけ `backup_dir` を残す。
 async fn replace_exports(
     output_dir: &Path,
     temp_path: &Path,
-    backup_path: &Path,
+    backup_dir: tempfile::TempDir,
     export_results: &[ExportedIssue],
 ) -> Result<(), BalomaError> {
     let all_keys: Vec<String> = export_results.iter().map(|e| e.key.clone()).collect();
@@ -152,7 +128,7 @@ async fn replace_exports(
         let dest = output_dir.join(&exported.key);
         // 既存のスナップショットを先に退避することで、配置に失敗しても
         // 前回の成果物を復元できるようにする。
-        let backup = backup_path.join(format!("backup-{index}"));
+        let backup = backup_dir.path().join(format!("backup-{index}"));
         let has_dest = match tokio::fs::symlink_metadata(&dest).await {
             Ok(_) => true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -175,14 +151,18 @@ async fn replace_exports(
 
         let src = temp_path.join(&exported.key);
         if let Err(e) = tokio::fs::rename(&src, &dest).await {
-            if has_dest {
-                let _ = tokio::fs::rename(&backup, &dest).await;
-            }
-            let message = format!(
+            let mut message = format!(
                 "出力の配置に失敗しました: {} → {} ({e})",
                 src.display(),
                 dest.display()
             );
+            if has_dest && let Err(restore) = tokio::fs::rename(&backup, &dest).await {
+                let kept = backup_dir.keep();
+                message.push_str(&format!(
+                    "。旧スナップショットの復元にも失敗しました({restore})。{} に退避されています",
+                    kept.join(format!("backup-{index}")).display()
+                ));
+            }
             return Err(replace_error(message, &replaced_keys, &all_keys));
         }
         replaced_keys.push(exported.key.clone());

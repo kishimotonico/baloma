@@ -386,6 +386,9 @@ pub(super) fn registered_attachments(
     }
 }
 
+/// コメント投稿後の添付漏れのヒントに付ける注記(CLI のヒントも使う)
+pub const AFTER_COMMENT_NOTE: &str = "(コメントには後から添付できないため、課題への添付になります)";
+
 /// 添付の登録確認に失敗した時点で、成功済みの操作
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AttachmentOperation {
@@ -403,26 +406,21 @@ pub(super) fn not_registered(
 ) -> BalomaError {
     let count = missing.len();
     let names = missing.join(", ");
-    let message = match done {
-        AttachmentOperation::IssueCreated => format!(
-            "課題 {issue_key} は作成しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
-        ),
-        AttachmentOperation::IssueUpdated => format!(
-            "課題 {issue_key} は更新しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
-        ),
-        AttachmentOperation::CommentAdded => format!(
-            "課題 {issue_key} へのコメントは投稿しましたが、添付ファイル {count} 件が登録されませんでした: {names}"
-        ),
-        AttachmentOperation::AttachAdded => {
-            format!("添付ファイル {count} 件が課題 {issue_key} に登録されませんでした: {names}")
+    let done_text = match done {
+        AttachmentOperation::IssueCreated => format!("課題 {issue_key} は作成しましたが"),
+        AttachmentOperation::IssueUpdated => format!("課題 {issue_key} は更新しましたが"),
+        AttachmentOperation::CommentAdded => {
+            format!("課題 {issue_key} へのコメントは投稿しましたが")
         }
+        AttachmentOperation::AttachAdded => format!("課題 {issue_key} への添付では"),
     };
+    let message = format!("{done_text}、添付ファイル {count} 件が登録されませんでした: {names}");
     let after_comment = done == AttachmentOperation::CommentAdded;
     let mut hint = format!(
         "元の操作は再実行せず、未登録のファイルだけを課題 {issue_key} に添付し直してください"
     );
     if after_comment {
-        hint.push_str("(コメントには後から添付できないため、課題への添付になります)");
+        hint.push_str(AFTER_COMMENT_NOTE);
     }
     BalomaError::invalid_request(message, Some(hint)).with_reason(Reason::AttachmentNotRegistered {
         issue_key: issue_key.to_string(),
@@ -688,10 +686,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(
-            err.message
-                .contains("1 件が課題 PROJ-123 に登録されませんでした: shot.png")
-        );
+        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
         assert_attach_retry_hint(&err, "PROJ-123");
     }
 
@@ -738,10 +733,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(
-            err.message
-                .contains("1 件が課題 PROJ-123 に登録されませんでした: b.png")
-        );
+        assert!(err.message.contains("1 件が登録されませんでした: b.png"));
         assert!(!err.message.contains("a.png"));
     }
 
@@ -841,10 +833,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(
-            err.message
-                .contains("1 件が課題 PROJ-123 に登録されませんでした: shot.png")
-        );
+        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
         assert_attach_retry_hint(&err, "PROJ-123");
     }
 

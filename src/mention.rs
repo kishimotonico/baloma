@@ -270,8 +270,8 @@ fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut ranges = Vec::new();
-    // リンク・画像ごとに、これまでに見た中身の終端(これ以降がリンク先)
-    let mut links: Vec<usize> = Vec::new();
+    // 直前のイベントの終端。リンク・画像の終了時には、中身の終端(これ以降がリンク先)になる
+    let mut previous_end = 0;
     let parser = Parser::new_ext(text, options);
     ranges.extend(
         parser
@@ -280,11 +280,7 @@ fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
             .map(|(_, definition)| definition.span.clone()),
     );
     for (event, range) in parser.into_offset_iter() {
-        if !matches!(event, Event::End(TagEnd::Link | TagEnd::Image))
-            && let Some(content_end) = links.last_mut()
-        {
-            *content_end = (*content_end).max(range.end);
-        }
+        let content_end = std::mem::replace(&mut previous_end, range.end);
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote(_)) | Event::Code(_) => {
                 ranges.push(range);
@@ -293,15 +289,10 @@ fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
                 if matches!(link_type, LinkType::Autolink | LinkType::Email) {
                     ranges.push(range.clone());
                 }
-                links.push(range.start + 1);
+                previous_end = range.start + 1;
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
-                if let Some(content_end) = links.pop() {
-                    ranges.push(content_end..range.end);
-                }
-                if let Some(parent_end) = links.last_mut() {
-                    *parent_end = (*parent_end).max(range.end);
-                }
+                ranges.push(content_end..range.end);
             }
             _ => {}
         }

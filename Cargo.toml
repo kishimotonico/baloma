@@ -37,6 +37,7 @@ unicode-width = "0.2"
 url = "2.5.8"
 inquire = { version = "0.9.4", default-features = false, features = ["crossterm"] }
 pulldown-cmark = { version = "0.13.4", default-features = false }
+uuid = { version = "1.26.1", features = ["v4"] }
 
 [dev-dependencies]
 httpmock = "0.8.3"

@@ -1,6 +1,7 @@
 //! 下位層のエラーに、CLI のオプション名やコマンド行を使った案内を付け直す。
 
 use crate::error::{BalomaError, ErrorKind, Reason};
+use crate::service::AFTER_COMMENT_NOTE;
 
 pub(super) fn with_cli_hint(err: BalomaError) -> BalomaError {
     let hint = match (err.reason(), err.kind) {
@@ -62,7 +63,7 @@ fn reason_hint(reason: &Reason, kind: ErrorKind) -> String {
                 "元のコマンドは再実行せず、未登録のファイルだけを `baloma issue attach add {issue_key} <ファイル>` で添付し直してください"
             );
             if *after_comment {
-                hint.push_str("(コメントには後から添付できないため、課題への添付になります)");
+                hint.push_str(AFTER_COMMENT_NOTE);
             }
             hint
         }

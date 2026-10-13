@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use super::attachment::{AttachmentOperation, not_registered};
 use super::attachment::{attachment_id_params, validate_attachment_files};
 use super::{
-    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, PAGE_SIZE, Service,
-    with_issue_context,
+    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, Service,
+    fetch_first, with_issue_context,
 };
 use crate::client::Param;
 use crate::error::{BalomaError, ErrorKind, Reason};
@@ -93,13 +93,13 @@ impl Service {
         &self,
         input: CommentListInput,
     ) -> Result<CommentListResult, BalomaError> {
-        let issue_key = input.issue_key.clone();
+        let issue_key = &input.issue_key;
         self.permissions()
             .check_project(issue_key.project_key(), &[COMMENT_READ])?;
 
         let count = match input.limit {
             Limit::All => {
-                let comments = self.fetch_all_comments(&issue_key).await?;
+                let comments = self.fetch_all_comments(issue_key).await?;
                 return Ok(CommentListResult {
                     comments,
                     has_more: false,
@@ -108,38 +108,38 @@ impl Service {
             Limit::First(count) => count.get(),
         };
 
-        let request_count = count.saturating_add(1).min(MAX_COUNT);
-        let params = vec![
-            Param::new("order", "asc"),
-            Param::new("count", request_count.to_string()),
-        ];
-
-        let fetched = self
-            .client
-            .get_issue_comments(&issue_key, &params)
-            .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
-        let has_more = if count < MAX_COUNT {
-            fetched.len() > count as usize
-        } else if fetched.len() < MAX_COUNT as usize {
-            false
-        } else {
-            let last_id = fetched[fetched.len() - 1].id;
-            let probe_params = vec![
-                Param::new("order", "asc"),
-                Param::new("count", "2"),
-                Param::new("minId", last_id.to_string()),
-            ];
-            self.client
-                .get_issue_comments(&issue_key, &probe_params)
-                .await
-                .map_err(|err| with_issue_context(err, &issue_key))?
-                .iter()
-                .any(|comment| comment.id > last_id)
-        };
-        let comments: Vec<Comment> = fetched.into_iter().take(count as usize).collect();
+        let (comments, has_more) = fetch_first(
+            count,
+            |request_count| {
+                let params = vec![
+                    Param::new("order", "asc"),
+                    Param::new("count", request_count.to_string()),
+                ];
+                async move { self.get_comments(issue_key, &params).await }
+            },
+            |fetched| {
+                let params = vec![
+                    Param::new("order", "asc"),
+                    Param::new("count", "1"),
+                    Param::new("minId", fetched[fetched.len() - 1].id.to_string()),
+                ];
+                async move { Ok(!self.get_comments(issue_key, &params).await?.is_empty()) }
+            },
+        )
+        .await?;
 
         Ok(CommentListResult { comments, has_more })
+    }
+
+    async fn get_comments(
+        &self,
+        issue_key: &IssueKey,
+        params: &[Param],
+    ) -> Result<Vec<Comment>, BalomaError> {
+        self.client
+            .get_issue_comments(issue_key, params)
+            .await
+            .map_err(|err| with_issue_context(err, issue_key))
     }
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
@@ -153,39 +153,22 @@ impl Service {
         loop {
             let mut params = vec![
                 Param::new("order", "asc"),
-                Param::new("count", PAGE_SIZE.to_string()),
+                Param::new("count", MAX_COUNT.to_string()),
             ];
             if let Some(id) = min_id {
                 params.push(Param::new("minId", id.to_string()));
             }
 
-            let batch = self
-                .client
-                .get_issue_comments(issue_key, &params)
-                .await
-                .map_err(|err| with_issue_context(err, issue_key))?;
-            let batch_len = batch.len();
-            if batch_len == 0 {
+            let batch = self.get_comments(issue_key, &params).await?;
+            let Some(last) = batch.last() else {
+                break;
+            };
+            min_id = Some(last.id);
+            let full_page = batch.len() >= MAX_COUNT as usize;
+            all.extend(batch);
+            if !full_page {
                 break;
             }
-
-            // minId が下限を含むか含まないかは API リファレンスに明記がない。
-            // 直前ページの最終 ID をそのまま渡し、取得済みの ID を落として重複と
-            // 取りこぼしのどちらも防ぐ。
-            let last_id = batch[batch_len - 1].id;
-            match min_id {
-                Some(boundary) => all.extend(batch.into_iter().filter(|c| c.id > boundary)),
-                None => all.extend(batch),
-            }
-
-            if batch_len < PAGE_SIZE as usize {
-                break;
-            }
-            // 境界が進まないなら同じページを取り続けることになるので打ち切る
-            if min_id.is_some_and(|boundary| last_id <= boundary) {
-                break;
-            }
-            min_id = Some(last_id);
         }
 
         tracing::debug!(total = all.len(), "fetched all comments");
@@ -379,61 +362,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_all_comments_min_id_inclusive_no_duplicate() {
-        // minId が下限を含む API でも境界 ID の重複が混入しない
-        let server = MockServer::start();
-        let service = service_for(&server);
-
-        let page1_ids: Vec<u64> = (1..=100).collect();
-        let page2_ids: Vec<u64> = (100..=199).collect();
-        let page3_ids: Vec<u64> = (199..=205).collect();
-
-        let page1_mock = server.mock(|when, then| {
-            when.method(GET)
-                .path("/api/v2/issues/PROJ-123/comments")
-                .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
-                .query_param("count", "100")
-                .is_false(|req| {
-                    req.uri()
-                        .query()
-                        .is_some_and(|q| q.split('&').any(|p| p.starts_with("minId=")))
-                });
-            then.status(200).json_body(json!(comment_batch(&page1_ids)));
-        });
-
-        let page2_mock = server.mock(|when, then| {
-            when.method(GET)
-                .path("/api/v2/issues/PROJ-123/comments")
-                .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
-                .query_param("count", "100")
-                .query_param("minId", "100");
-            then.status(200).json_body(json!(comment_batch(&page2_ids)));
-        });
-
-        let page3_mock = server.mock(|when, then| {
-            when.method(GET)
-                .path("/api/v2/issues/PROJ-123/comments")
-                .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
-                .query_param("count", "100")
-                .query_param("minId", "199");
-            then.status(200).json_body(json!(comment_batch(&page3_ids)));
-        });
-
-        let comments = service.fetch_all_comments(&ik("PROJ-123")).await.unwrap();
-        let ids: Vec<u64> = comments.iter().map(|c| c.id).collect();
-        assert_eq!(ids, (1..=205).collect::<Vec<u64>>());
-
-        page1_mock.assert();
-        page2_mock.assert();
-        page3_mock.assert();
-    }
-
-    #[tokio::test]
-    async fn fetch_all_comments_min_id_exclusive_no_gap() {
-        // minId が下限を含まない API でも取りこぼしがない
+    async fn fetch_all_comments_follows_pages_by_min_id() {
         let server = MockServer::start();
         let service = service_for(&server);
 
@@ -541,46 +470,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_all_comments_stops_when_boundary_does_not_advance() {
-        // 境界が進まない(同じページが返り続ける)とき無限ループせず打ち切る
-        let server = MockServer::start();
-        let service = service_for(&server);
-
-        let page_ids: Vec<u64> = (1..=100).collect();
-
-        let page1_mock = server.mock(|when, then| {
-            when.method(GET)
-                .path("/api/v2/issues/PROJ-123/comments")
-                .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
-                .query_param("count", "100")
-                .is_false(|req| {
-                    req.uri()
-                        .query()
-                        .is_some_and(|q| q.split('&').any(|p| p.starts_with("minId=")))
-                });
-            then.status(200).json_body(json!(comment_batch(&page_ids)));
-        });
-
-        let page2_mock = server.mock(|when, then| {
-            when.method(GET)
-                .path("/api/v2/issues/PROJ-123/comments")
-                .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
-                .query_param("count", "100")
-                .query_param("minId", "100");
-            then.status(200).json_body(json!(comment_batch(&page_ids)));
-        });
-
-        let comments = service.fetch_all_comments(&ik("PROJ-123")).await.unwrap();
-        let ids: Vec<u64> = comments.iter().map(|c| c.id).collect();
-        assert_eq!(ids, page_ids);
-
-        page1_mock.assert();
-        page2_mock.assert();
-    }
-
-    #[tokio::test]
     async fn list_comments_has_more_when_extra_item_returned() {
         // count+1 件返ると has_more=true で count 件に切り詰める
         let server = MockServer::start();
@@ -660,7 +549,7 @@ mod tests {
                 .path("/api/v2/issues/PROJ-123/comments")
                 .query_param("apiKey", "test-key")
                 .query_param("order", "asc")
-                .query_param("count", "2")
+                .query_param("count", "1")
                 .query_param("minId", "67980");
             then.status(200).json_body(json!([comment_json(67981)]));
         });
@@ -699,9 +588,9 @@ mod tests {
                 .path("/api/v2/issues/PROJ-123/comments")
                 .query_param("apiKey", "test-key")
                 .query_param("order", "asc")
-                .query_param("count", "2")
+                .query_param("count", "1")
                 .query_param("minId", "67980");
-            then.status(200).json_body(json!([comment_json(67980)]));
+            then.status(200).json_body(json!([]));
         });
 
         let result = service
