@@ -5,7 +5,7 @@ use super::attachment::AttachmentOperation;
 use super::attachment::{registered_attachments, validate_attachment_files};
 use super::{
     ATTACHMENT_WRITE, COMMENT_WRITE, Clearable, Date, Hours, ISSUE_READ, ISSUE_WRITE, IssueKey,
-    Limit, MAX_COUNT, PAGE_SIZE, ProjectKey, Service, with_issue_context,
+    Limit, MAX_COUNT, ProjectKey, Service, fetch_first, with_issue_context,
 };
 use crate::client::{CustomFieldValues, IssueWrite, Param};
 use crate::error::{BalomaError, Reason};
@@ -221,23 +221,24 @@ impl Service {
             Limit::First(count) => count.get(),
         };
 
-        let request_count = count.saturating_add(1).min(MAX_COUNT);
-        params.push(Param::new("count", request_count.to_string()));
-        params.push(Param::new("offset", "0"));
-
-        let fetched = self.client.get_issues(&params).await?;
-        let has_more = if count < MAX_COUNT {
-            fetched.len() > count as usize
-        } else if fetched.len() < MAX_COUNT as usize {
-            false
-        } else {
-            let mut probe_params = params;
-            probe_params.retain(|param| param.key != "count" && param.key != "offset");
-            probe_params.push(Param::new("count", "1"));
-            probe_params.push(Param::new("offset", count.to_string()));
-            !self.client.get_issues(&probe_params).await?.is_empty()
+        let page = |count: u32, offset: u32| {
+            let mut page_params = params.clone();
+            page_params.push(Param::new("count", count.to_string()));
+            page_params.push(Param::new("offset", offset.to_string()));
+            page_params
         };
-        let issues: Vec<Issue> = fetched.into_iter().take(count as usize).collect();
+        let (issues, has_more) = fetch_first(
+            count,
+            |request_count| {
+                let params = page(request_count, 0);
+                async move { self.client.get_issues(&params).await }
+            },
+            |_| {
+                let params = page(1, count);
+                async move { Ok(!self.client.get_issues(&params).await?.is_empty()) }
+            },
+        )
+        .await?;
         tracing::debug!(count = issues.len(), has_more, "issues listed");
 
         Ok(IssueListResult { issues, has_more })
@@ -250,7 +251,7 @@ impl Service {
 
         loop {
             let mut params = base_params.to_vec();
-            params.push(Param::new("count", PAGE_SIZE.to_string()));
+            params.push(Param::new("count", MAX_COUNT.to_string()));
             params.push(Param::new("offset", offset.to_string()));
 
             let batch = self.client.get_issues(&params).await?;
@@ -258,10 +259,10 @@ impl Service {
             all.extend(batch);
             pages += 1;
 
-            if batch_len < PAGE_SIZE as usize {
+            if batch_len < MAX_COUNT as usize {
                 break;
             }
-            offset += PAGE_SIZE;
+            offset += MAX_COUNT;
         }
 
         tracing::debug!(pages, total = all.len(), "fetched all issue pages");

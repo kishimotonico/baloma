@@ -651,7 +651,7 @@ fn comment_list_count_100_probes_boundary_and_reports_more() {
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
             .query_param("order", "asc")
-            .query_param("count", "2")
+            .query_param("count", "1")
             .query_param("minId", "100");
         then.status(200)
             .json_body(json!([comment_json(101, "本文101")]));
@@ -697,10 +697,9 @@ fn comment_list_count_100_reports_no_more_at_exact_boundary() {
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
             .query_param("order", "asc")
-            .query_param("count", "2")
+            .query_param("count", "1")
             .query_param("minId", "100");
-        then.status(200)
-            .json_body(json!([comment_json(100, "本文100")]));
+        then.status(200).json_body(json!([]));
     });
 
     let output = baloma(&home)
