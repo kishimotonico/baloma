@@ -117,31 +117,34 @@ pub struct ViewArgs {
 )]
 pub struct CreateArgs {
     /// プロジェクトキー(省略時は設定の default_project)
-    #[arg(long, display_order = 0)]
+    #[arg(long)]
     pub project: Option<ProjectKey>,
 
     /// 種別名
-    #[arg(long = "type", display_order = 1)]
+    #[arg(long = "type")]
     pub issue_type: String,
 
     /// 件名
-    #[arg(long, display_order = 2)]
+    #[arg(long)]
     pub summary: String,
 
     /// 優先度名(省略時は「中」)
-    #[arg(long, display_order = 5)]
+    #[arg(long)]
     pub priority: Option<String>,
 
     #[command(flatten)]
     pub fields: IssueFieldArgs,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
 }
 
 #[derive(Args)]
 #[command(
     help_template = CLI_HELP_TEMPLATE,
     disable_help_flag = true,
-    next_help_heading = "オプション",
-    mut_arg("no_mention", |arg| arg.help("本文とコメントの @名前 をメンションに変換しない"))
+    next_help_heading = "オプション"
 )]
 pub struct UpdateArgs {
     /// 課題キー(例: PROJ-123)
@@ -149,104 +152,103 @@ pub struct UpdateArgs {
     pub issue_key: IssueKey,
 
     /// 件名
-    #[arg(long, display_order = 0)]
+    #[arg(long)]
     pub summary: Option<String>,
 
     /// 種別名
-    #[arg(long = "type", display_order = 5)]
+    #[arg(long = "type")]
     pub issue_type: Option<String>,
 
     /// 状態名
-    #[arg(long, display_order = 6)]
+    #[arg(long)]
     pub status: Option<String>,
 
     /// 優先度名
-    #[arg(long, display_order = 7)]
+    #[arg(long)]
     pub priority: Option<String>,
 
     /// 完了理由名(空文字でクリア)
-    #[arg(long, display_order = 15)]
+    #[arg(long)]
     pub resolution: Option<Clearable<String>>,
-
-    /// 更新と同時に投稿するコメント
-    #[arg(long, conflicts_with = "comment_file", display_order = 30)]
-    pub comment: Option<String>,
-
-    /// 更新と同時に投稿するコメントのファイル
-    #[arg(long, conflicts_with = "comment", display_order = 31)]
-    pub comment_file: Option<std::path::PathBuf>,
 
     #[command(flatten)]
     pub fields: IssueFieldArgs,
-}
 
-/// create と update で共通の属性オプション。help の並びは display_order で
-/// 各コマンドの個別オプションと組み合わせて決める
-#[derive(Args)]
-pub struct IssueFieldArgs {
-    /// 本文
-    #[arg(long, conflicts_with = "body_file", display_order = 3)]
-    pub body: Option<String>,
+    /// 更新と同時に投稿するコメント
+    #[arg(long, conflicts_with = "comment_file")]
+    pub comment: Option<String>,
 
-    /// 本文ファイル
-    #[arg(long, conflicts_with = "body", display_order = 4)]
-    pub body_file: Option<std::path::PathBuf>,
+    /// 更新と同時に投稿するコメントのファイル
+    #[arg(long, conflicts_with = "comment")]
+    pub comment_file: Option<std::path::PathBuf>,
 
-    /// 担当者(`@me`、表示名、またはログイン ID)
-    #[arg(long, display_order = 10)]
-    pub assignee: Option<String>,
-
-    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
-    #[arg(long, display_order = 20)]
-    pub parent: Option<Clearable<IssueKey>>,
-
-    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "start-date", display_order = 21)]
-    pub start_date: Option<Clearable<Date>>,
-
-    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "due-date", display_order = 22)]
-    pub due_date: Option<Clearable<Date>>,
-
-    /// カスタム属性(`名前=値`、繰り返し指定可)
-    #[arg(long = "field", display_order = 23)]
-    pub fields: Vec<String>,
-
-    /// カテゴリー名(繰り返し指定可)。空文字でクリア
-    #[arg(long = "category", display_order = 24)]
-    pub categories: Vec<String>,
-
-    /// マイルストーン名(繰り返し指定可)。空文字でクリア
-    #[arg(long = "milestone", display_order = 25)]
-    pub milestones: Vec<String>,
-
-    /// 発生バージョン名(繰り返し指定可)。空文字でクリア
-    #[arg(long = "version", display_order = 26)]
-    pub versions: Vec<String>,
-
-    /// 予定時間(小数可)。空文字でクリア
-    #[arg(long = "estimated-hours", display_order = 27)]
-    pub estimated_hours: Option<Clearable<Hours>>,
-
-    /// 実績時間(小数可)。空文字でクリア
-    #[arg(long = "actual-hours", display_order = 28)]
-    pub actual_hours: Option<Clearable<Hours>>,
-
-    /// 添付ファイル(繰り返し指定可)
-    #[arg(long, display_order = 29)]
-    pub attach: Vec<std::path::PathBuf>,
-
-    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
-    #[arg(long, display_order = 40)]
-    pub notify: Vec<String>,
-
-    /// 本文の @名前 をメンションに変換しない
-    #[arg(long, display_order = 41)]
+    /// 本文とコメントの @名前 をメンションに変換しない
+    #[arg(long)]
     pub no_mention: bool,
 }
 
+/// create と update で共通の属性オプション
+#[derive(Args)]
+pub struct IssueFieldArgs {
+    /// 本文
+    #[arg(long, conflicts_with = "body_file")]
+    pub body: Option<String>,
+
+    /// 本文ファイル
+    #[arg(long, conflicts_with = "body")]
+    pub body_file: Option<std::path::PathBuf>,
+
+    /// 担当者(`@me`、表示名、またはログイン ID)
+    #[arg(long)]
+    pub assignee: Option<String>,
+
+    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
+    #[arg(long)]
+    pub parent: Option<Clearable<IssueKey>>,
+
+    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "start-date")]
+    pub start_date: Option<Clearable<Date>>,
+
+    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "due-date")]
+    pub due_date: Option<Clearable<Date>>,
+
+    /// カスタム属性(`名前=値`、繰り返し指定可)
+    #[arg(long = "field")]
+    pub fields: Vec<String>,
+
+    /// カテゴリー名(繰り返し指定可)。空文字でクリア
+    #[arg(long = "category")]
+    pub categories: Vec<String>,
+
+    /// マイルストーン名(繰り返し指定可)。空文字でクリア
+    #[arg(long = "milestone")]
+    pub milestones: Vec<String>,
+
+    /// 発生バージョン名(繰り返し指定可)。空文字でクリア
+    #[arg(long = "version")]
+    pub versions: Vec<String>,
+
+    /// 予定時間(小数可)。空文字でクリア
+    #[arg(long = "estimated-hours")]
+    pub estimated_hours: Option<Clearable<Hours>>,
+
+    /// 実績時間(小数可)。空文字でクリア
+    #[arg(long = "actual-hours")]
+    pub actual_hours: Option<Clearable<Hours>>,
+
+    /// 添付ファイル(繰り返し指定可)
+    #[arg(long)]
+    pub attach: Vec<std::path::PathBuf>,
+
+    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    #[arg(long)]
+    pub notify: Vec<String>,
+}
+
 impl IssueFieldArgs {
-    async fn into_fields(self) -> Result<IssueFields, BalomaError> {
+    async fn into_fields(self, no_mention: bool) -> Result<IssueFields, BalomaError> {
         Ok(IssueFields {
             description: resolve_body_content(self.body, self.body_file).await?,
             assignee: self.assignee,
@@ -261,7 +263,7 @@ impl IssueFieldArgs {
             actual_hours: self.actual_hours,
             attachment_paths: self.attach,
             notify: self.notify,
-            no_mention: self.no_mention,
+            no_mention,
         })
     }
 }
@@ -679,7 +681,7 @@ async fn issue_create(
         issue_type: args.issue_type,
         summary: args.summary,
         priority: args.priority,
-        fields: args.fields.into_fields().await?,
+        fields: args.fields.into_fields(args.no_mention).await?,
     };
     let service = open_service(env, output)?;
     let result = service.create_issue(input).await?;
@@ -711,7 +713,7 @@ async fn issue_update(
         priority: args.priority,
         resolution: args.resolution,
         comment: resolve_body_content(args.comment, args.comment_file).await?,
-        fields: args.fields.into_fields().await?,
+        fields: args.fields.into_fields(args.no_mention).await?,
     };
     let service = open_service(env, output)?;
     let result = service.update_issue(input).await?;
@@ -1216,7 +1218,7 @@ mod tests {
     async fn list_options_become_clear_or_names() {
         let fields = update_args(&["--category", "", "--milestone", "v1", "--milestone", "v2"])
             .fields
-            .into_fields()
+            .into_fields(false)
             .await
             .unwrap();
         assert_eq!(fields.categories, Some(super::Clearable::Clear));
@@ -1234,36 +1236,12 @@ mod tests {
     async fn empty_mixed_with_names_is_rejected() {
         let err = update_args(&["--version", "", "--version", "v1.2"])
             .fields
-            .into_fields()
+            .into_fields(false)
             .await
             .unwrap_err();
         assert_eq!(
             err.message,
             "発生バージョンに空文字と名前は同時に指定できません"
-        );
-    }
-
-    #[test]
-    fn no_mention_help_mentions_comment_only_on_update() {
-        use clap::CommandFactory;
-
-        let mut command = crate::cli::Cli::command();
-        let issue = command.find_subcommand_mut("issue").unwrap();
-        let help = |name: &str| {
-            issue
-                .find_subcommand(name)
-                .unwrap()
-                .get_arguments()
-                .find(|arg| arg.get_id() == "no_mention")
-                .unwrap()
-                .get_help()
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(help("create"), "本文の @名前 をメンションに変換しない");
-        assert_eq!(
-            help("update"),
-            "本文とコメントの @名前 をメンションに変換しない"
         );
     }
 
