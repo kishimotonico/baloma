@@ -192,6 +192,10 @@ baloma/
 - 自分以外のコメントの編集とお知らせ追加は HTTP 403(`It's not my own comment.`)になる。存在しないコメント ID も 404 ではなく HTTP 403(`Unauthorized resource access.`)
 - 課題の更新で `notifiedUserId[]` だけを渡すと HTTP 400(`No comment content.`)になる。そのため `update` で `--notify` だけを指定した場合は、送る前に変更なしのエラーにする
 
+コメントの取得
+
+- `minId` / `maxId` は境界の ID を含まない(`id > minId`、`id < maxId`)。`order` の向きによらない
+
 エラーと上限
 
 - エラーコードと HTTP ステータスは 1 対 1 に対応する。6 → 404、7 → 400、11 → 401
