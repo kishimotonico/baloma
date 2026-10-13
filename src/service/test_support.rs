@@ -11,6 +11,10 @@ pub(super) fn ik(s: &str) -> IssueKey {
     s.parse().unwrap()
 }
 
+pub(super) fn first(count: u32) -> Limit {
+    Limit::First(count.to_string().parse().unwrap())
+}
+
 /// resolver キャッシュを専用の一時ディレクトリに置く Service。
 /// フィールドは宣言順に破棄されるので、Service(Drop でキャッシュを保存する)が先に破棄される
 pub(super) struct TestService {
@@ -216,25 +220,35 @@ pub(super) fn edit_input(content: Option<&str>, notify: &[&str]) -> CommentEditI
     }
 }
 
-pub(super) fn update_input_with_summary(summary: &str) -> IssueUpdateInput {
+/// PROJ-99 の更新。件名などの個別の属性は指定なし
+pub(super) fn update_input(fields: IssueFields) -> IssueUpdateInput {
     IssueUpdateInput {
         issue_key: ik("PROJ-99"),
-        summary: Some(summary.to_string()),
-        description: None,
+        summary: None,
         issue_type: None,
         status: None,
         priority: None,
-        assignee: None,
         resolution: None,
-        parent: None,
-        start_date: None,
-        due_date: None,
-        fields: vec![],
-        attrs: Default::default(),
-        attachment_paths: vec![],
         comment: None,
-        notify: vec![],
-        no_mention: false,
+        fields,
+    }
+}
+
+pub(super) fn update_input_with_summary(summary: &str) -> IssueUpdateInput {
+    IssueUpdateInput {
+        summary: Some(summary.to_string()),
+        ..update_input(IssueFields::default())
+    }
+}
+
+/// PROJ に種別「タスク」、件名「新機能」で作成する
+pub(super) fn create_input(fields: IssueFields) -> IssueCreateInput {
+    IssueCreateInput {
+        project: Some("PROJ".parse().unwrap()),
+        issue_type: "タスク".to_string(),
+        summary: "新機能".to_string(),
+        priority: None,
+        fields,
     }
 }
 

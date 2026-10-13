@@ -13,9 +13,10 @@ use crate::output::{
     Output, OutputFormat, attach_added_json, attachment_download_json, export_json,
 };
 use crate::service::{
-    AttachAddInput, AttachmentDownloadInput, AttachmentListInput, ClearableIssueKey,
-    CommentAddInput, CommentEditInput, CommentListInput, CustomFieldAssignment, IssueAttrs,
-    IssueCreateInput, IssueKey, IssueListInput, IssueUpdateInput, ProjectKey, default_count,
+    AttachAddInput, AttachmentDownloadInput, AttachmentListInput, AttachmentSelection, Clearable,
+    CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date, Hours,
+    IssueCreateInput, IssueFields, IssueKey, IssueListInput, IssueUpdateInput, Limit, ProjectKey,
+    StatusFilter,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -92,8 +93,8 @@ pub struct ListArgs {
     pub keyword: Option<String>,
 
     /// 取得件数(1〜100、既定 20)
-    #[arg(long, default_value_t = default_count(), value_parser = clap::value_parser!(u32).range(1..=100))]
-    pub count: u32,
+    #[arg(long, default_value_t = Count::DEFAULT)]
+    pub count: Count,
 
     /// 自動ページングで全件取得(`--count` と併用不可)
     #[arg(long, conflicts_with = "count")]
@@ -127,47 +128,12 @@ pub struct CreateArgs {
     #[arg(long)]
     pub summary: String,
 
-    /// 本文
-    #[arg(long, conflicts_with = "body_file")]
-    pub body: Option<String>,
-
-    /// 本文ファイル
-    #[arg(long, conflicts_with = "body")]
-    pub body_file: Option<std::path::PathBuf>,
-
     /// 優先度名(省略時は「中」)
     #[arg(long)]
     pub priority: Option<String>,
 
-    /// 担当者(`@me`、表示名、またはログイン ID)
-    #[arg(long)]
-    pub assignee: Option<String>,
-
-    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
-    #[arg(long)]
-    pub parent: Option<ClearableIssueKey>,
-
-    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "start-date")]
-    pub start_date: Option<String>,
-
-    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "due-date")]
-    pub due_date: Option<String>,
-
-    /// カスタム属性(`名前=値`、繰り返し指定可)
-    #[arg(long = "field")]
-    pub fields: Vec<String>,
-
     #[command(flatten)]
-    pub attrs: AttrArgs,
-    /// 添付ファイル(繰り返し指定可)
-    #[arg(long)]
-    pub attach: Vec<std::path::PathBuf>,
-
-    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
-    #[arg(long)]
-    pub notify: Vec<String>,
+    pub fields: IssueFieldArgs,
 
     /// 本文の @名前 をメンションに変換しない
     #[arg(long)]
@@ -189,14 +155,6 @@ pub struct UpdateArgs {
     #[arg(long)]
     pub summary: Option<String>,
 
-    /// 本文
-    #[arg(long, conflicts_with = "body_file")]
-    pub body: Option<String>,
-
-    /// 本文ファイル
-    #[arg(long, conflicts_with = "body")]
-    pub body_file: Option<std::path::PathBuf>,
-
     /// 種別名
     #[arg(long = "type")]
     pub issue_type: Option<String>,
@@ -209,35 +167,12 @@ pub struct UpdateArgs {
     #[arg(long)]
     pub priority: Option<String>,
 
-    /// 担当者(`@me`、表示名、またはログイン ID)
-    #[arg(long)]
-    pub assignee: Option<String>,
-
     /// 完了理由名(空文字でクリア)
     #[arg(long)]
-    pub resolution: Option<String>,
-
-    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
-    #[arg(long)]
-    pub parent: Option<ClearableIssueKey>,
-
-    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "start-date")]
-    pub start_date: Option<String>,
-
-    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "due-date")]
-    pub due_date: Option<String>,
-
-    /// カスタム属性(`名前=値`、繰り返し指定可)
-    #[arg(long = "field")]
-    pub fields: Vec<String>,
+    pub resolution: Option<Clearable<String>>,
 
     #[command(flatten)]
-    pub attrs: AttrArgs,
-    /// 添付ファイル(繰り返し指定可)
-    #[arg(long)]
-    pub attach: Vec<std::path::PathBuf>,
+    pub fields: IssueFieldArgs,
 
     /// 更新と同時に投稿するコメント
     #[arg(long, conflicts_with = "comment_file")]
@@ -247,18 +182,42 @@ pub struct UpdateArgs {
     #[arg(long, conflicts_with = "comment")]
     pub comment_file: Option<std::path::PathBuf>,
 
-    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
-    #[arg(long)]
-    pub notify: Vec<String>,
-
     /// 本文とコメントの @名前 をメンションに変換しない
     #[arg(long)]
     pub no_mention: bool,
 }
 
 /// create と update で共通の属性オプション
-#[derive(Args, Default)]
-pub struct AttrArgs {
+#[derive(Args)]
+pub struct IssueFieldArgs {
+    /// 本文
+    #[arg(long, conflicts_with = "body_file")]
+    pub body: Option<String>,
+
+    /// 本文ファイル
+    #[arg(long, conflicts_with = "body")]
+    pub body_file: Option<std::path::PathBuf>,
+
+    /// 担当者(`@me`、表示名、またはログイン ID)
+    #[arg(long)]
+    pub assignee: Option<String>,
+
+    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
+    #[arg(long)]
+    pub parent: Option<Clearable<IssueKey>>,
+
+    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "start-date")]
+    pub start_date: Option<Clearable<Date>>,
+
+    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "due-date")]
+    pub due_date: Option<Clearable<Date>>,
+
+    /// カスタム属性(`名前=値`、繰り返し指定可)
+    #[arg(long = "field")]
+    pub fields: Vec<String>,
+
     /// カテゴリー名(繰り返し指定可)。空文字でクリア
     #[arg(long = "category")]
     pub categories: Vec<String>,
@@ -273,54 +232,64 @@ pub struct AttrArgs {
 
     /// 予定時間(小数可)。空文字でクリア
     #[arg(long = "estimated-hours")]
-    pub estimated_hours: Option<String>,
+    pub estimated_hours: Option<Clearable<Hours>>,
 
     /// 実績時間(小数可)。空文字でクリア
     #[arg(long = "actual-hours")]
-    pub actual_hours: Option<String>,
+    pub actual_hours: Option<Clearable<Hours>>,
+
+    /// 添付ファイル(繰り返し指定可)
+    #[arg(long)]
+    pub attach: Vec<std::path::PathBuf>,
+
+    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    #[arg(long)]
+    pub notify: Vec<String>,
 }
 
-impl AttrArgs {
-    fn is_empty(&self) -> bool {
-        self.categories.is_empty()
-            && self.milestones.is_empty()
-            && self.versions.is_empty()
-            && self.estimated_hours.is_none()
-            && self.actual_hours.is_none()
+impl IssueFieldArgs {
+    async fn into_fields(self, no_mention: bool) -> Result<IssueFields, BalomaError> {
+        Ok(IssueFields {
+            description: resolve_body_content(self.body, self.body_file).await?,
+            assignee: self.assignee,
+            parent: self.parent,
+            start_date: self.start_date,
+            due_date: self.due_date,
+            custom_fields: parse_custom_fields(&self.fields)?,
+            categories: list_update(self.categories, "カテゴリー")?,
+            milestones: list_update(self.milestones, "マイルストーン")?,
+            versions: list_update(self.versions, "発生バージョン")?,
+            estimated_hours: self.estimated_hours,
+            actual_hours: self.actual_hours,
+            attachment_paths: self.attach,
+            notify: self.notify,
+            no_mention,
+        })
     }
 }
 
-impl From<AttrArgs> for IssueAttrs {
-    fn from(args: AttrArgs) -> Self {
-        Self {
-            categories: args.categories,
-            milestones: args.milestones,
-            versions: args.versions,
-            estimated_hours: args.estimated_hours,
-            actual_hours: args.actual_hours,
-        }
+/// 名前の繰り返し指定を、空文字1つならクリア、それ以外は名前の一覧にする
+fn list_update(
+    names: Vec<String>,
+    label: &str,
+) -> Result<Option<Clearable<Vec<String>>>, BalomaError> {
+    if names.is_empty() {
+        return Ok(None);
     }
+    if !names.iter().any(String::is_empty) {
+        return Ok(Some(Clearable::Set(names)));
+    }
+    if names.len() > 1 {
+        return Err(BalomaError::invalid_request(
+            format!("{label}に空文字と名前は同時に指定できません"),
+            Some("クリアするときは空文字だけを指定してください".to_string()),
+        ));
+    }
+    Ok(Some(Clearable::Clear))
 }
 
-impl UpdateArgs {
-    fn has_changes(&self) -> bool {
-        self.summary.is_some()
-            || self.body.is_some()
-            || self.body_file.is_some()
-            || self.issue_type.is_some()
-            || self.status.is_some()
-            || self.priority.is_some()
-            || self.assignee.is_some()
-            || self.resolution.is_some()
-            || self.parent.is_some()
-            || self.start_date.is_some()
-            || self.due_date.is_some()
-            || !self.fields.is_empty()
-            || !self.attrs.is_empty()
-            || !self.attach.is_empty()
-            || self.comment.is_some()
-            || self.comment_file.is_some()
-    }
+fn limit(count: Count, all: bool) -> Limit {
+    if all { Limit::All } else { Limit::First(count) }
 }
 
 #[derive(Args)]
@@ -427,8 +396,8 @@ pub struct CommentListArgs {
     pub issue_key: IssueKey,
 
     /// 取得件数(1〜100、既定 20)
-    #[arg(long, default_value_t = default_count(), value_parser = clap::value_parser!(u32).range(1..=100))]
-    pub count: u32,
+    #[arg(long, default_value_t = Count::DEFAULT)]
+    pub count: Count,
 
     /// 全件取得(`--count` と併用不可)
     #[arg(long, conflicts_with = "count")]
@@ -639,16 +608,21 @@ fn parse_custom_fields(fields: &[String]) -> Result<Vec<CustomFieldAssignment>, 
 }
 
 async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let status = if !args.status.is_empty() {
+        StatusFilter::Names(args.status)
+    } else if args.include_done {
+        StatusFilter::Any
+    } else {
+        StatusFilter::NotDone
+    };
     let service = open_service(env, output)?;
     let result = service
         .list_issues(IssueListInput {
             project: args.project,
-            statuses: args.status,
+            status,
             assignees: args.assignee,
             keyword: args.keyword,
-            count: args.count,
-            all: args.all,
-            include_done: args.include_done,
+            limit: limit(args.count, args.all),
         })
         .await?;
 
@@ -702,28 +676,15 @@ async fn issue_create(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
+    let input = IssueCreateInput {
+        project: args.project,
+        issue_type: args.issue_type,
+        summary: args.summary,
+        priority: args.priority,
+        fields: args.fields.into_fields(args.no_mention).await?,
+    };
     let service = open_service(env, output)?;
-    let description = resolve_body_content(args.body, args.body_file).await?;
-    let fields = parse_custom_fields(&args.fields)?;
-
-    let result = service
-        .create_issue(IssueCreateInput {
-            project: args.project,
-            issue_type: args.issue_type,
-            summary: args.summary,
-            description,
-            priority: args.priority,
-            assignee: args.assignee,
-            parent: args.parent,
-            start_date: args.start_date,
-            due_date: args.due_date,
-            fields,
-            attrs: args.attrs.into(),
-            attachment_paths: args.attach,
-            notify: args.notify,
-            no_mention: args.no_mention,
-        })
-        .await?;
+    let result = service.create_issue(input).await?;
     let issue = result.issue;
 
     let space_url = service.space_url();
@@ -744,36 +705,18 @@ async fn issue_update(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    if !args.has_changes() {
-        return Err(crate::service::no_changes_error());
-    }
-
+    let input = IssueUpdateInput {
+        issue_key: args.issue_key,
+        summary: args.summary,
+        issue_type: args.issue_type,
+        status: args.status,
+        priority: args.priority,
+        resolution: args.resolution,
+        comment: resolve_body_content(args.comment, args.comment_file).await?,
+        fields: args.fields.into_fields(args.no_mention).await?,
+    };
     let service = open_service(env, output)?;
-    let description = resolve_body_content(args.body, args.body_file).await?;
-    let comment = resolve_body_content(args.comment, args.comment_file).await?;
-    let fields = parse_custom_fields(&args.fields)?;
-
-    let result = service
-        .update_issue(IssueUpdateInput {
-            issue_key: args.issue_key,
-            summary: args.summary,
-            description,
-            issue_type: args.issue_type,
-            status: args.status,
-            priority: args.priority,
-            assignee: args.assignee,
-            resolution: args.resolution,
-            parent: args.parent,
-            start_date: args.start_date,
-            due_date: args.due_date,
-            fields,
-            attrs: args.attrs.into(),
-            attachment_paths: args.attach,
-            comment,
-            notify: args.notify,
-            no_mention: args.no_mention,
-        })
-        .await?;
+    let result = service.update_issue(input).await?;
     let issue = result.issue;
 
     let space_url = service.space_url();
@@ -803,8 +746,7 @@ async fn comment_list(
     let result = service
         .list_comments(CommentListInput {
             issue_key: args.issue_key,
-            count: args.count,
-            all: args.all,
+            limit: limit(args.count, args.all),
         })
         .await?;
 
@@ -1026,13 +968,19 @@ async fn attach_download(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
+    let selection = if args.all {
+        AttachmentSelection::All
+    } else {
+        AttachmentSelection::Pick {
+            ids: args.ids,
+            names: args.names,
+        }
+    };
     let service = open_service(env, output)?;
     let result = service
         .download_attachments(AttachmentDownloadInput {
             issue_key: args.issue_key,
-            all: args.all,
-            ids: args.ids,
-            names: args.names,
+            selection,
             output_dir: args.output,
         })
         .await?;
@@ -1211,53 +1159,90 @@ mod tests {
         );
     }
 
-    #[test]
-    fn update_without_changes_is_rejected_at_runtime() {
-        // clap では検出できないため、ハンドラで no_changes_specified を返す
-        let args = super::UpdateArgs {
-            issue_key: "PROJ-1".parse().unwrap(),
-            summary: None,
-            body: None,
-            body_file: None,
-            issue_type: None,
-            status: None,
-            priority: None,
-            assignee: None,
-            resolution: None,
-            parent: None,
-            start_date: None,
-            due_date: None,
-            fields: vec![],
-            attrs: super::AttrArgs::default(),
-            attach: vec![],
-            comment: None,
-            comment_file: None,
-            notify: vec!["佐藤 太郎".to_string()],
-            no_mention: false,
+    fn update_args(opts: &[&str]) -> super::UpdateArgs {
+        let mut argv = vec!["baloma", "issue", "update", "PROJ-1"];
+        argv.extend(opts);
+        let cli = parse(&argv).unwrap();
+        let crate::cli::Command::Issue(issue) = cli.command else {
+            panic!("issue であるべき");
         };
-        assert!(!args.has_changes());
+        let super::IssueCommand::Update(update) = issue.command else {
+            panic!("update であるべき");
+        };
+        update
     }
 
     #[test]
-    fn update_attr_options_count_as_changes() {
+    fn date_hours_and_count_formats_are_checked_by_clap() {
         for opts in [
-            ["--category", ""],
-            ["--milestone", "v1"],
-            ["--version", "v1"],
-            ["--estimated-hours", "1.5"],
-            ["--actual-hours", ""],
+            ["--due-date", "2026-9-30"],
+            ["--start-date", "2026-02-30"],
+            ["--estimated-hours", "abc"],
+            ["--actual-hours", "inf"],
+            ["--parent", "100"],
         ] {
             let mut argv = vec!["baloma", "issue", "update", "PROJ-1"];
             argv.extend(opts);
-            let cli = parse(&argv).unwrap();
-            let crate::cli::Command::Issue(issue) = cli.command else {
-                panic!("issue であるべき");
-            };
-            let super::IssueCommand::Update(update) = issue.command else {
-                panic!("update であるべき");
-            };
-            assert!(update.has_changes(), "{opts:?}");
+            assert!(parse(&argv).is_err(), "{opts:?}");
         }
+        for count in ["0", "101", "x"] {
+            assert!(parse(&["baloma", "issue", "list", "--count", count]).is_err());
+        }
+        assert!(
+            parse(&[
+                "baloma", "issue", "comment", "list", "PROJ-1", "--count", "100"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn empty_values_parse_as_clear() {
+        let update = update_args(&[
+            "--due-date",
+            "",
+            "--parent",
+            "",
+            "--estimated-hours",
+            "",
+            "--resolution",
+            "",
+        ]);
+        assert_eq!(update.fields.due_date, Some(super::Clearable::Clear));
+        assert_eq!(update.fields.parent, Some(super::Clearable::Clear));
+        assert_eq!(update.fields.estimated_hours, Some(super::Clearable::Clear));
+        assert_eq!(update.resolution, Some(super::Clearable::Clear));
+    }
+
+    #[tokio::test]
+    async fn list_options_become_clear_or_names() {
+        let fields = update_args(&["--category", "", "--milestone", "v1", "--milestone", "v2"])
+            .fields
+            .into_fields(false)
+            .await
+            .unwrap();
+        assert_eq!(fields.categories, Some(super::Clearable::Clear));
+        assert_eq!(
+            fields.milestones,
+            Some(super::Clearable::Set(vec![
+                "v1".to_string(),
+                "v2".to_string()
+            ]))
+        );
+        assert_eq!(fields.versions, None);
+    }
+
+    #[tokio::test]
+    async fn empty_mixed_with_names_is_rejected() {
+        let err = update_args(&["--version", "", "--version", "v1.2"])
+            .fields
+            .into_fields(false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.message,
+            "発生バージョンに空文字と名前は同時に指定できません"
+        );
     }
 
     #[test]

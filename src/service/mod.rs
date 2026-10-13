@@ -7,12 +7,16 @@ mod mention;
 #[cfg(test)]
 mod test_support;
 
+use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
 
 use crate::client::{BacklogClient, RateLimitNotice};
 use crate::config::{self, LoadedConfig, ResolvedConfig};
 use crate::error::{BalomaError, ErrorKind, Reason};
-pub use crate::issue_key::{ClearableIssueKey, IssueKey};
+use crate::input::InputParseError;
+pub use crate::input::{Clearable, Date, Hours};
+pub use crate::issue_key::IssueKey;
 use crate::models::User;
 use crate::permission::{Action, Permission, PermissionLayers, Resource};
 pub use crate::project_key::ProjectKey;
@@ -22,17 +26,57 @@ use crate::secrets::ApiKey;
 pub use api::{ApiRequestInput, ApiResponse};
 pub use attachment::{
     AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
-    DownloadedAttachment,
+    AttachmentSelection, DownloadedAttachment,
 };
 pub use comment::{CommentAddInput, CommentEditInput, CommentListInput};
 pub use issue::{
-    CustomFieldAssignment, IssueAttrs, IssueCreateInput, IssueListInput, IssueUpdateInput,
-    no_changes_error,
+    CustomFieldAssignment, IssueCreateInput, IssueFields, IssueListInput, IssueUpdateInput,
+    StatusFilter,
 };
 
 const PAGE_SIZE: u32 = 100;
 const MAX_COUNT: u32 = 100;
-const DEFAULT_COUNT: u32 = 20;
+
+/// 一覧で1回に取得する件数(1〜100。API の上限が 100)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Count(u32);
+
+impl Count {
+    pub const DEFAULT: Self = Self(20);
+
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl FromStr for Count {
+    type Err = InputParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.parse::<u32>() {
+            Ok(count) if (1..=MAX_COUNT).contains(&count) => Ok(Self(count)),
+            _ => Err(InputParseError::new(
+                format!("取得件数が不正です: {s}"),
+                "1〜100 の整数で指定してください",
+            )),
+        }
+    }
+}
+
+impl fmt::Display for Count {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// 一覧の取得範囲
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// ページングを繰り返して全件
+    All,
+    /// 先頭から指定件数。続きの有無も調べる
+    First(Count),
+}
 
 /// 各操作が要求する権限(docs/config.md「権限制御」の権限表に対応)。
 const ISSUE_READ: Permission = Permission::new(Resource::Issue, Action::Read);
@@ -160,12 +204,4 @@ impl Service {
             }
         }
     }
-}
-
-fn clamp_count(count: u32) -> u32 {
-    count.clamp(1, MAX_COUNT)
-}
-
-pub fn default_count() -> u32 {
-    DEFAULT_COUNT
 }

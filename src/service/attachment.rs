@@ -6,7 +6,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, Service, with_issue_context};
 use crate::client::{
-    BacklogClient, HeldResponse, Param, filename_from_content_disposition,
+    BacklogClient, HeldResponse, IssueWrite, Param, filename_from_content_disposition,
     sanitize_download_filename,
 };
 use crate::error::{BalomaError, ErrorKind, Reason};
@@ -28,10 +28,19 @@ pub struct AttachmentListResult {
 #[derive(Debug, Clone)]
 pub struct AttachmentDownloadInput {
     pub issue_key: IssueKey,
-    pub all: bool,
-    pub ids: Vec<u64>,
-    pub names: Vec<String>,
+    pub selection: AttachmentSelection,
     pub output_dir: PathBuf,
+}
+
+/// ダウンロードする添付の選び方
+#[derive(Debug, Clone)]
+pub enum AttachmentSelection {
+    All,
+    /// ID と名前(完全一致)で選ぶ。両方に当たった添付は1回だけ
+    Pick {
+        ids: Vec<u64>,
+        names: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -129,7 +138,7 @@ impl Service {
             .check_project(issue_key.project_key(), &[ATTACHMENT_READ])?;
         let all_attachments = self.fetch_issue_attachments(&issue_key).await?;
 
-        let selected = select_attachments(&all_attachments, &input)?;
+        let selected = select_attachments(&all_attachments, &input.selection)?;
         tracing::debug!(
             selected = selected.len(),
             available = all_attachments.len(),
@@ -162,11 +171,14 @@ impl Service {
 
         let uploaded = self.upload_files(&input.file_paths).await?;
 
-        let params = attachment_id_params(&uploaded);
+        let write = IssueWrite {
+            attachment_ids: uploaded.iter().map(|a| a.id).collect(),
+            ..Default::default()
+        };
 
         let updated = self
             .client
-            .update_issue(&issue_key, &params)
+            .update_issue(&issue_key, &write)
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
 
@@ -198,16 +210,17 @@ impl Service {
 
 fn select_attachments(
     all: &[Attachment],
-    input: &AttachmentDownloadInput,
+    selection: &AttachmentSelection,
 ) -> Result<Vec<Attachment>, BalomaError> {
-    if input.all {
-        return Ok(all.to_vec());
-    }
+    let (ids, names) = match selection {
+        AttachmentSelection::All => return Ok(all.to_vec()),
+        AttachmentSelection::Pick { ids, names } => (ids, names),
+    };
 
     let mut selected = Vec::new();
     let mut seen_ids = HashSet::new();
 
-    for id in &input.ids {
+    for id in ids {
         let attachment = all
             .iter()
             .find(|a| a.id == *id)
@@ -217,7 +230,7 @@ fn select_attachments(
         }
     }
 
-    for name in &input.names {
+    for name in names {
         let matches: Vec<_> = all.iter().filter(|a| a.name == *name).collect();
         match matches.len() {
             0 => {
@@ -567,33 +580,24 @@ mod tests {
         ]
     }
 
+    fn pick(ids: &[u64], names: &[&str]) -> AttachmentSelection {
+        AttachmentSelection::Pick {
+            ids: ids.to_vec(),
+            names: names.iter().map(|n| n.to_string()).collect(),
+        }
+    }
+
     #[test]
     fn select_attachments_all_returns_every_attachment() {
         let all = sample_attachments();
-        let input = AttachmentDownloadInput {
-            issue_key: ik("PROJ-123"),
-            all: true,
-            ids: vec![],
-            names: vec![],
-            output_dir: PathBuf::from("/tmp"),
-        };
-
-        let selected = select_attachments(&all, &input).unwrap();
+        let selected = select_attachments(&all, &AttachmentSelection::All).unwrap();
         assert_eq!(selected.len(), 3);
     }
 
     #[test]
     fn select_attachments_by_id() {
         let all = sample_attachments();
-        let input = AttachmentDownloadInput {
-            issue_key: ik("PROJ-123"),
-            all: false,
-            ids: vec![200],
-            names: vec![],
-            output_dir: PathBuf::from("/tmp"),
-        };
-
-        let selected = select_attachments(&all, &input).unwrap();
+        let selected = select_attachments(&all, &pick(&[200], &[])).unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].id, 200);
     }
@@ -601,15 +605,7 @@ mod tests {
     #[test]
     fn select_attachments_by_id_deduplicates() {
         let all = sample_attachments();
-        let input = AttachmentDownloadInput {
-            issue_key: ik("PROJ-123"),
-            all: false,
-            ids: vec![100, 100],
-            names: vec![],
-            output_dir: PathBuf::from("/tmp"),
-        };
-
-        let selected = select_attachments(&all, &input).unwrap();
+        let selected = select_attachments(&all, &pick(&[100, 100], &[])).unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].id, 100);
     }
@@ -617,15 +613,7 @@ mod tests {
     #[test]
     fn select_attachments_by_name() {
         let all = sample_attachments();
-        let input = AttachmentDownloadInput {
-            issue_key: ik("PROJ-123"),
-            all: false,
-            ids: vec![],
-            names: vec!["spec.pdf".to_string()],
-            output_dir: PathBuf::from("/tmp"),
-        };
-
-        let selected = select_attachments(&all, &input).unwrap();
+        let selected = select_attachments(&all, &pick(&[], &["spec.pdf"])).unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].id, 200);
     }
@@ -633,15 +621,7 @@ mod tests {
     #[test]
     fn select_attachments_id_and_name_merged_without_duplicate() {
         let all = sample_attachments();
-        let input = AttachmentDownloadInput {
-            issue_key: ik("PROJ-123"),
-            all: false,
-            ids: vec![100],
-            names: vec!["spec.pdf".to_string()],
-            output_dir: PathBuf::from("/tmp"),
-        };
-
-        let selected = select_attachments(&all, &input).unwrap();
+        let selected = select_attachments(&all, &pick(&[100], &["spec.pdf"])).unwrap();
         assert_eq!(selected.len(), 2);
         assert_eq!(selected[0].id, 100);
         assert_eq!(selected[1].id, 200);
@@ -650,45 +630,21 @@ mod tests {
     #[test]
     fn select_attachments_by_id_not_found() {
         let all = sample_attachments();
-        let input = AttachmentDownloadInput {
-            issue_key: ik("PROJ-123"),
-            all: false,
-            ids: vec![999],
-            names: vec![],
-            output_dir: PathBuf::from("/tmp"),
-        };
-
-        let err = select_attachments(&all, &input).unwrap_err();
+        let err = select_attachments(&all, &pick(&[999], &[])).unwrap_err();
         assert_eq!(err.code(), "not_found");
     }
 
     #[test]
     fn select_attachments_by_name_not_found() {
         let all = sample_attachments();
-        let input = AttachmentDownloadInput {
-            issue_key: ik("PROJ-123"),
-            all: false,
-            ids: vec![],
-            names: vec!["missing.txt".to_string()],
-            output_dir: PathBuf::from("/tmp"),
-        };
-
-        let err = select_attachments(&all, &input).unwrap_err();
+        let err = select_attachments(&all, &pick(&[], &["missing.txt"])).unwrap_err();
         assert_eq!(err.code(), "not_found");
     }
 
     #[test]
     fn select_attachments_by_name_ambiguous() {
         let all = sample_attachments();
-        let input = AttachmentDownloadInput {
-            issue_key: ik("PROJ-123"),
-            all: false,
-            ids: vec![],
-            names: vec!["design.png".to_string()],
-            output_dir: PathBuf::from("/tmp"),
-        };
-
-        let err = select_attachments(&all, &input).unwrap_err();
+        let err = select_attachments(&all, &pick(&[], &["design.png"])).unwrap_err();
         assert_eq!(err.code(), "not_found");
         assert!(err.message.contains("複数一致"));
     }

@@ -2,29 +2,37 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::attachment::AttachmentOperation;
-use super::attachment::{attachment_id_params, registered_attachments, validate_attachment_files};
+use super::attachment::{registered_attachments, validate_attachment_files};
 use super::{
-    ATTACHMENT_WRITE, COMMENT_WRITE, ClearableIssueKey, ISSUE_READ, ISSUE_WRITE, IssueKey,
-    MAX_COUNT, PAGE_SIZE, ProjectKey, Service, clamp_count, with_issue_context,
+    ATTACHMENT_WRITE, COMMENT_WRITE, Clearable, Date, Hours, ISSUE_READ, ISSUE_WRITE, IssueKey,
+    Limit, MAX_COUNT, PAGE_SIZE, ProjectKey, Service, with_issue_context,
 };
-use crate::client::Param;
+use crate::client::{CustomFieldValues, IssueWrite, Param};
 use crate::error::{BalomaError, Reason};
 use crate::mention::Unresolved;
 use crate::models::Issue;
-use crate::resolver::ResolverKind;
-use crate::resolver::{CustomFieldDef, custom_field_item_id};
+use crate::resolver::{CustomFieldDef, CustomFieldType, ResolverKind, custom_field_item_id};
 
 const DEFAULT_PRIORITY: &str = "中";
 
 #[derive(Debug, Clone)]
 pub struct IssueListInput {
     pub project: Option<ProjectKey>,
-    pub statuses: Vec<String>,
+    pub status: StatusFilter,
     pub assignees: Vec<String>,
     pub keyword: Option<String>,
-    pub count: u32,
-    pub all: bool,
-    pub include_done: bool,
+    pub limit: Limit,
+}
+
+/// 状態での絞り込み
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusFilter {
+    /// 完了扱い(設定 `done_statuses`)の状態を除く
+    NotDone,
+    /// 絞り込まない
+    Any,
+    /// 指定した状態名のいずれか
+    Names(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -38,27 +46,86 @@ pub struct IssueCreateInput {
     pub project: Option<ProjectKey>,
     pub issue_type: String,
     pub summary: String,
-    pub description: Option<String>,
     pub priority: Option<String>,
+    pub fields: IssueFields,
+}
+
+#[derive(Debug, Clone)]
+pub struct IssueUpdateInput {
+    pub issue_key: IssueKey,
+    pub summary: Option<String>,
+    pub issue_type: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub resolution: Option<Clearable<String>>,
+    pub comment: Option<String>,
+    pub fields: IssueFields,
+}
+
+/// 課題の作成と更新で共通の属性。`None` と空の項目は指定なし
+#[derive(Debug, Clone, Default)]
+pub struct IssueFields {
+    pub description: Option<String>,
     pub assignee: Option<String>,
-    pub parent: Option<ClearableIssueKey>,
-    pub start_date: Option<String>,
-    pub due_date: Option<String>,
-    pub fields: Vec<CustomFieldAssignment>,
-    pub attrs: IssueAttrs,
+    pub parent: Option<Clearable<IssueKey>>,
+    pub start_date: Option<Clearable<Date>>,
+    pub due_date: Option<Clearable<Date>>,
+    pub custom_fields: Vec<CustomFieldAssignment>,
+    pub categories: Option<Clearable<Vec<String>>>,
+    pub milestones: Option<Clearable<Vec<String>>>,
+    pub versions: Option<Clearable<Vec<String>>>,
+    pub estimated_hours: Option<Clearable<Hours>>,
+    pub actual_hours: Option<Clearable<Hours>>,
     pub attachment_paths: Vec<PathBuf>,
     pub notify: Vec<String>,
+    /// 本文(更新ではコメントも)の `@名前` をメンションに変換しない
     pub no_mention: bool,
 }
 
-/// 課題のカテゴリー・マイルストーン・発生バージョン・時間。空文字の指定はクリア
-#[derive(Debug, Clone, Default)]
-pub struct IssueAttrs {
-    pub categories: Vec<String>,
-    pub milestones: Vec<String>,
-    pub versions: Vec<String>,
-    pub estimated_hours: Option<String>,
-    pub actual_hours: Option<String>,
+impl IssueFields {
+    /// 課題を変える指定があるか。通知先とメンション変換の有無は変更に付随するもので含めない
+    fn has_changes(&self) -> bool {
+        let Self {
+            description,
+            assignee,
+            parent,
+            start_date,
+            due_date,
+            custom_fields,
+            categories,
+            milestones,
+            versions,
+            estimated_hours,
+            actual_hours,
+            attachment_paths,
+            notify: _,
+            no_mention: _,
+        } = self;
+        description.is_some()
+            || assignee.is_some()
+            || parent.is_some()
+            || start_date.is_some()
+            || due_date.is_some()
+            || !custom_fields.is_empty()
+            || categories.is_some()
+            || milestones.is_some()
+            || versions.is_some()
+            || estimated_hours.is_some()
+            || actual_hours.is_some()
+            || !attachment_paths.is_empty()
+    }
+}
+
+impl IssueUpdateInput {
+    fn has_changes(&self) -> bool {
+        self.summary.is_some()
+            || self.issue_type.is_some()
+            || self.status.is_some()
+            || self.priority.is_some()
+            || self.resolution.is_some()
+            || self.comment.is_some()
+            || self.fields.has_changes()
+    }
 }
 
 /// 課題のカスタム属性に設定する値。
@@ -68,27 +135,6 @@ pub struct IssueAttrs {
 pub struct CustomFieldAssignment {
     pub name: String,
     pub values: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct IssueUpdateInput {
-    pub issue_key: IssueKey,
-    pub summary: Option<String>,
-    pub description: Option<String>,
-    pub issue_type: Option<String>,
-    pub status: Option<String>,
-    pub priority: Option<String>,
-    pub assignee: Option<String>,
-    pub resolution: Option<String>,
-    pub parent: Option<ClearableIssueKey>,
-    pub start_date: Option<String>,
-    pub due_date: Option<String>,
-    pub fields: Vec<CustomFieldAssignment>,
-    pub attrs: IssueAttrs,
-    pub attachment_paths: Vec<PathBuf>,
-    pub comment: Option<String>,
-    pub notify: Vec<String>,
-    pub no_mention: bool,
 }
 
 /// 課題の作成の結果。`unresolved_mentions` は変換できずに送った `@`
@@ -106,6 +152,14 @@ pub struct IssueUpdateResult {
     pub comment_unresolved_mentions: Vec<Unresolved>,
 }
 
+/// 名前の一覧で指定する属性
+#[derive(Debug, Clone, Copy)]
+enum ListAttr {
+    Category,
+    Milestone,
+    Version,
+}
+
 impl Service {
     #[tracing::instrument(skip_all)]
     pub async fn list_issues(&self, input: IssueListInput) -> Result<IssueListResult, BalomaError> {
@@ -116,27 +170,31 @@ impl Service {
 
         let mut params: Vec<Param> = vec![Param::new("projectId[]", project_id.to_string())];
 
-        if input.statuses.is_empty() && !input.include_done {
-            let status_ids = self
-                .resolver
-                .status_ids_excluding(&project_key, &self.resolved.done_statuses)
-                .await?;
-            if status_ids.is_empty() {
-                return Ok(IssueListResult {
-                    issues: vec![],
-                    has_more: false,
-                });
-            }
-            for status_id in status_ids {
-                params.push(Param::new("statusId[]", status_id.to_string()));
-            }
-        } else {
-            for status_name in &input.statuses {
-                let status_id = self
+        match &input.status {
+            StatusFilter::NotDone => {
+                let status_ids = self
                     .resolver
-                    .resolve_status_id(&project_key, status_name)
+                    .status_ids_excluding(&project_key, &self.resolved.done_statuses)
                     .await?;
-                params.push(Param::new("statusId[]", status_id.to_string()));
+                if status_ids.is_empty() {
+                    return Ok(IssueListResult {
+                        issues: vec![],
+                        has_more: false,
+                    });
+                }
+                for status_id in status_ids {
+                    params.push(Param::new("statusId[]", status_id.to_string()));
+                }
+            }
+            StatusFilter::Any => {}
+            StatusFilter::Names(names) => {
+                for status_name in names {
+                    let status_id = self
+                        .resolver
+                        .resolve_status_id(&project_key, status_name)
+                        .await?;
+                    params.push(Param::new("statusId[]", status_id.to_string()));
+                }
             }
         }
 
@@ -152,15 +210,16 @@ impl Service {
             params.push(Param::new("keyword", keyword.clone()));
         }
 
-        let count = clamp_count(input.count);
-
-        if input.all {
-            let issues = self.fetch_all_issues(&params).await?;
-            return Ok(IssueListResult {
-                issues,
-                has_more: false,
-            });
-        }
+        let count = match input.limit {
+            Limit::All => {
+                let issues = self.fetch_all_issues(&params).await?;
+                return Ok(IssueListResult {
+                    issues,
+                    has_more: false,
+                });
+            }
+            Limit::First(count) => count.get(),
+        };
 
         let request_count = count.saturating_add(1).min(MAX_COUNT);
         params.push(Param::new("count", request_count.to_string()));
@@ -230,12 +289,13 @@ impl Service {
         input: IssueCreateInput,
     ) -> Result<IssueWriteResult, BalomaError> {
         let project_key = self.resolve_project_key(input.project)?;
+        let attachment_paths = &input.fields.attachment_paths;
         let mut required = vec![ISSUE_WRITE];
-        if !input.attachment_paths.is_empty() {
+        if !attachment_paths.is_empty() {
             required.push(ATTACHMENT_WRITE);
         }
         self.permissions().check_project(&project_key, &required)?;
-        validate_attachment_files(&input.attachment_paths).await?;
+        validate_attachment_files(attachment_paths).await?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
         let issue_type_id = self
@@ -246,52 +306,21 @@ impl Service {
         let priority_name = input.priority.as_deref().unwrap_or(DEFAULT_PRIORITY);
         let priority_id = self.resolver.resolve_priority_id(priority_name).await?;
 
-        let mut params = vec![
-            Param::new("projectId", project_id.to_string()),
-            Param::new("summary", input.summary),
-            Param::new("issueTypeId", issue_type_id.to_string()),
-            Param::new("priorityId", priority_id.to_string()),
-        ];
+        let (write, unresolved_mentions) = self.issue_write(&project_key, &input.fields).await?;
 
-        let mut unresolved_mentions = Vec::new();
-        if let Some(description) = input.description {
-            let (description, unresolved) = self
-                .convert_mentions(&project_key, description, input.no_mention)
-                .await?;
-            unresolved_mentions = unresolved;
-            params.push(Param::new("description", description));
-        }
-
-        if let Some(assignee) = &input.assignee {
-            let assignee_id = self
-                .resolver
-                .resolve_user_id(&project_key, assignee, ResolverKind::Assignee)
-                .await?;
-            params.push(Param::new("assigneeId", assignee_id.to_string()));
-        }
-
-        params.extend(self.parent_issue_params(input.parent.as_ref()).await?);
-        params.extend(issue_date_params(
-            input.start_date.as_deref(),
-            input.due_date.as_deref(),
-        )?);
-
-        params.extend(
-            self.resolve_custom_field_params(&project_key, &input.fields)
-                .await?,
-        );
-        params.extend(self.issue_attr_params(&project_key, &input.attrs).await?);
-        params.extend(
-            self.notified_user_params(&project_key, &input.notify)
-                .await?,
-        );
-
-        let uploaded = self.upload_files(&input.attachment_paths).await?;
-        params.extend(attachment_id_params(&uploaded));
+        let uploaded = self.upload_files(attachment_paths).await?;
+        let write = IssueWrite {
+            project_id: Some(project_id),
+            summary: Some(input.summary),
+            issue_type_id: Some(issue_type_id),
+            priority_id: Some(priority_id),
+            attachment_ids: uploaded.iter().map(|a| a.id).collect(),
+            ..write
+        };
 
         // 作成時の not_found はプロジェクトや種別に対するものなので、
         // 課題キー向けのメッセージ(with_issue_context)には差し替えない
-        let created = self.client.create_issue(&params).await?;
+        let created = self.client.create_issue(&write).await?;
         if !uploaded.is_empty() {
             registered_attachments(
                 &uploaded,
@@ -313,103 +342,59 @@ impl Service {
         &self,
         input: IssueUpdateInput,
     ) -> Result<IssueUpdateResult, BalomaError> {
+        if !input.has_changes() {
+            return Err(no_changes_error());
+        }
         let issue_key = input.issue_key.clone();
         let project_key = issue_key.project_key().clone();
+        let attachment_paths = &input.fields.attachment_paths;
         let mut required = vec![ISSUE_WRITE];
         if input.comment.is_some() {
             required.push(COMMENT_WRITE);
         }
-        if !input.attachment_paths.is_empty() {
+        if !attachment_paths.is_empty() {
             required.push(ATTACHMENT_WRITE);
         }
         self.permissions().check_project(&project_key, &required)?;
-        validate_attachment_files(&input.attachment_paths).await?;
+        validate_attachment_files(attachment_paths).await?;
 
-        let mut params = Vec::new();
+        let issue_type_id = match &input.issue_type {
+            Some(name) => Some(
+                self.resolver
+                    .resolve_issue_type_id(&project_key, name)
+                    .await?,
+            ),
+            None => None,
+        };
+        let status_id = match &input.status {
+            Some(name) => Some(self.resolver.resolve_status_id(&project_key, name).await?),
+            None => None,
+        };
+        let priority_id = match &input.priority {
+            Some(name) => Some(self.resolver.resolve_priority_id(name).await?),
+            None => None,
+        };
+        let resolution_id = match &input.resolution {
+            None => None,
+            Some(Clearable::Clear) => Some(Clearable::Clear),
+            Some(Clearable::Set(name)) => Some(Clearable::Set(
+                self.resolver.resolve_resolution_id(name).await?,
+            )),
+        };
 
-        if let Some(summary) = input.summary {
-            params.push(Param::new("summary", summary));
-        }
+        let (write, unresolved_mentions) = self.issue_write(&project_key, &input.fields).await?;
 
-        let mut unresolved_mentions = Vec::new();
-        if let Some(description) = input.description {
-            let (description, unresolved) = self
-                .convert_mentions(&project_key, description, input.no_mention)
-                .await?;
-            unresolved_mentions = unresolved;
-            params.push(Param::new("description", description));
-        }
-
-        if let Some(issue_type) = &input.issue_type {
-            let issue_type_id = self
-                .resolver
-                .resolve_issue_type_id(&project_key, issue_type)
-                .await?;
-            params.push(Param::new("issueTypeId", issue_type_id.to_string()));
-        }
-
-        if let Some(status) = &input.status {
-            let status_id = self
-                .resolver
-                .resolve_status_id(&project_key, status)
-                .await?;
-            params.push(Param::new("statusId", status_id.to_string()));
-        }
-
-        if let Some(priority) = &input.priority {
-            let priority_id = self.resolver.resolve_priority_id(priority).await?;
-            params.push(Param::new("priorityId", priority_id.to_string()));
-        }
-
-        if let Some(assignee) = &input.assignee {
-            let assignee_id = self
-                .resolver
-                .resolve_user_id(&project_key, assignee, ResolverKind::Assignee)
-                .await?;
-            params.push(Param::new("assigneeId", assignee_id.to_string()));
-        }
-
-        if let Some(resolution) = &input.resolution {
-            if resolution.is_empty() {
-                params.push(Param::new("resolutionId", String::new()));
-            } else {
-                let resolution_id = self.resolver.resolve_resolution_id(resolution).await?;
-                params.push(Param::new("resolutionId", resolution_id.to_string()));
+        let (comment, comment_unresolved_mentions) = match input.comment {
+            Some(comment) => {
+                let (comment, unresolved) = self
+                    .convert_mentions(&project_key, comment, input.fields.no_mention)
+                    .await?;
+                (Some(comment), unresolved)
             }
-        }
+            None => (None, Vec::new()),
+        };
 
-        params.extend(self.parent_issue_params(input.parent.as_ref()).await?);
-        params.extend(issue_date_params(
-            input.start_date.as_deref(),
-            input.due_date.as_deref(),
-        )?);
-
-        params.extend(
-            self.resolve_custom_field_params(&project_key, &input.fields)
-                .await?,
-        );
-        params.extend(self.issue_attr_params(&project_key, &input.attrs).await?);
-
-        let mut comment_unresolved_mentions = Vec::new();
-        if let Some(comment) = input.comment {
-            let (comment, unresolved) = self
-                .convert_mentions(&project_key, comment, input.no_mention)
-                .await?;
-            comment_unresolved_mentions = unresolved;
-            params.push(Param::new("comment", comment));
-        }
-
-        // 通知は変更やコメントに付随するものなので、変更の有無の判定には含めない
-        if params.is_empty() && input.attachment_paths.is_empty() {
-            return Err(no_changes_error());
-        }
-
-        params.extend(
-            self.notified_user_params(&project_key, &input.notify)
-                .await?,
-        );
-
-        let attachments_before = if input.attachment_paths.is_empty() {
+        let attachments_before = if attachment_paths.is_empty() {
             HashSet::new()
         } else {
             self.fetch_issue_attachments(&issue_key)
@@ -418,13 +403,22 @@ impl Service {
                 .map(|a| a.id)
                 .collect()
         };
-        let uploaded = self.upload_files(&input.attachment_paths).await?;
-        params.extend(attachment_id_params(&uploaded));
+        let uploaded = self.upload_files(attachment_paths).await?;
+        let write = IssueWrite {
+            summary: input.summary,
+            issue_type_id,
+            status_id,
+            priority_id,
+            resolution_id,
+            comment,
+            attachment_ids: uploaded.iter().map(|a| a.id).collect(),
+            ..write
+        };
 
-        tracing::debug!(fields = params.len(), "updating issue");
+        tracing::debug!("updating issue");
         let issue = self
             .client
-            .update_issue(&issue_key, &params)
+            .update_issue(&issue_key, &write)
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
         if !uploaded.is_empty() {
@@ -443,193 +437,169 @@ impl Service {
         })
     }
 
-    async fn issue_attr_params(
+    /// 作成と更新で共通の属性の名前を ID に解決し、送る内容にする。
+    /// 添付はアップロードの前後で扱いが違うので呼び出し側で足す
+    async fn issue_write(
         &self,
         project_key: &ProjectKey,
-        attrs: &IssueAttrs,
-    ) -> Result<Vec<Param>, BalomaError> {
-        let mut params = Vec::new();
-
-        for (label, key, value) in [
-            ("予定時間", "estimatedHours", &attrs.estimated_hours),
-            ("実績時間", "actualHours", &attrs.actual_hours),
-        ] {
-            let Some(value) = value else { continue };
-            if !value.is_empty() && !value.parse::<f64>().is_ok_and(f64::is_finite) {
-                return Err(BalomaError::invalid_request(
-                    format!("{label}は数値で指定してください: {value}"),
-                    Some("時間数を指定してください(例: 2.5)".to_string()),
-                ));
+        fields: &IssueFields,
+    ) -> Result<(IssueWrite, Vec<Unresolved>), BalomaError> {
+        let (description, unresolved_mentions) = match &fields.description {
+            Some(description) => {
+                let (description, unresolved) = self
+                    .convert_mentions(project_key, description.clone(), fields.no_mention)
+                    .await?;
+                (Some(description), unresolved)
             }
-            params.push(Param::new(key, value.clone()));
-        }
-
-        let lists = [
-            ("categoryId[]", ResolverKind::Category, &attrs.categories),
-            ("milestoneId[]", ResolverKind::Milestone, &attrs.milestones),
-            ("versionId[]", ResolverKind::Version, &attrs.versions),
-        ];
-        for (key, kind, names) in lists {
-            if names.is_empty() {
-                continue;
-            }
-            if names.iter().any(String::is_empty) {
-                if names.len() > 1 {
-                    return Err(BalomaError::invalid_request(
-                        format!("{}に空文字と名前は同時に指定できません", kind.label()),
-                        Some("クリアするときは空文字だけを指定してください".to_string()),
-                    ));
-                }
-                params.push(clear_list_param(key));
-                continue;
-            }
-
-            let mut ids: Vec<u64> = Vec::new();
-            for name in names {
-                let id = match kind {
-                    ResolverKind::Category => {
-                        self.resolver.resolve_category_id(project_key, name).await?
-                    }
-                    _ => {
-                        self.resolver
-                            .resolve_version_id(project_key, name, kind)
-                            .await?
-                    }
-                };
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-            params.extend(ids.into_iter().map(|id| Param::new(key, id.to_string())));
-        }
-
-        Ok(params)
-    }
-
-    /// 親課題の課題キーを ID に解決する。循環や自己指定の事前検証はせず、
-    /// API のエラーに任せる。クリア指定なら解決しにいかない。
-    async fn parent_issue_params(
-        &self,
-        parent: Option<&ClearableIssueKey>,
-    ) -> Result<Vec<Param>, BalomaError> {
-        let parent_key = match parent {
-            None => return Ok(Vec::new()),
-            Some(ClearableIssueKey::Clear) => {
-                return Ok(vec![Param::new("parentIssueId", String::new())]);
-            }
-            Some(ClearableIssueKey::Key(key)) => key,
+            None => (None, Vec::new()),
         };
 
-        let parent_issue = self.fetch_issue(parent_key).await?;
-        Ok(vec![Param::new(
-            "parentIssueId",
-            parent_issue.id.to_string(),
-        )])
+        let assignee_id = match &fields.assignee {
+            Some(assignee) => Some(
+                self.resolver
+                    .resolve_user_id(project_key, assignee, ResolverKind::Assignee)
+                    .await?,
+            ),
+            None => None,
+        };
+
+        // 循環や自己指定の事前検証はせず、API のエラーに任せる
+        let parent_issue_id = match &fields.parent {
+            None => None,
+            Some(Clearable::Clear) => Some(Clearable::Clear),
+            Some(Clearable::Set(key)) => Some(Clearable::Set(self.fetch_issue(key).await?.id)),
+        };
+
+        let write = IssueWrite {
+            description,
+            assignee_id,
+            parent_issue_id,
+            start_date: fields.start_date.clone(),
+            due_date: fields.due_date.clone(),
+            custom_fields: self
+                .resolve_custom_fields(project_key, &fields.custom_fields)
+                .await?,
+            category_ids: self
+                .resolve_list(project_key, ListAttr::Category, fields.categories.as_ref())
+                .await?,
+            milestone_ids: self
+                .resolve_list(project_key, ListAttr::Milestone, fields.milestones.as_ref())
+                .await?,
+            version_ids: self
+                .resolve_list(project_key, ListAttr::Version, fields.versions.as_ref())
+                .await?,
+            estimated_hours: fields.estimated_hours.clone(),
+            actual_hours: fields.actual_hours.clone(),
+            notified_user_ids: self.resolve_notify_ids(project_key, &fields.notify).await?,
+            ..Default::default()
+        };
+        Ok((write, unresolved_mentions))
     }
 
-    async fn resolve_custom_field_params(
+    /// 名前を ID に解決する。同じ ID は1つにまとめる。クリア指定なら解決しにいかない
+    async fn resolve_list(
         &self,
         project_key: &ProjectKey,
-        fields: &[CustomFieldAssignment],
-    ) -> Result<Vec<Param>, BalomaError> {
-        let mut params = Vec::new();
+        attr: ListAttr,
+        names: Option<&Clearable<Vec<String>>>,
+    ) -> Result<Option<Clearable<Vec<u64>>>, BalomaError> {
+        let names = match names {
+            None => return Ok(None),
+            Some(Clearable::Clear) => return Ok(Some(Clearable::Clear)),
+            Some(Clearable::Set(names)) => names,
+        };
 
-        for assignment in fields {
-            let name = &assignment.name;
-            let values = &assignment.values;
+        let mut ids: Vec<u64> = Vec::new();
+        for name in names {
+            let id = match attr {
+                ListAttr::Category => self.resolver.resolve_category_id(project_key, name).await?,
+                ListAttr::Milestone => {
+                    self.resolver
+                        .resolve_version_id(project_key, name, ResolverKind::Milestone)
+                        .await?
+                }
+                ListAttr::Version => {
+                    self.resolver
+                        .resolve_version_id(project_key, name, ResolverKind::Version)
+                        .await?
+                }
+            };
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(Some(Clearable::Set(ids)))
+    }
+
+    async fn resolve_custom_fields(
+        &self,
+        project_key: &ProjectKey,
+        assignments: &[CustomFieldAssignment],
+    ) -> Result<Vec<CustomFieldValues>, BalomaError> {
+        let mut fields = Vec::new();
+
+        for assignment in assignments {
             let definition = self
                 .resolver
-                .resolve_custom_field(project_key, name)
+                .resolve_custom_field(project_key, &assignment.name)
                 .await?;
-            if !custom_field_allows_multiple(definition.type_id) && values.len() > 1 {
+            if !definition.field_type().allows_multiple() && assignment.values.len() > 1 {
                 return Err(BalomaError::invalid_request(
-                    format!("カスタム属性「{name}」は複数の値を持てません"),
+                    format!("カスタム属性「{}」は複数の値を持てません", assignment.name),
                     None,
                 ));
             }
 
-            for value in values {
-                let key = format!("customField_{}", definition.id);
-                let resolved = resolve_custom_field_value(&definition, name, value)?;
-                params.push(Param::new(key, resolved));
-            }
+            let values = assignment
+                .values
+                .iter()
+                .map(|value| custom_field_value(&definition, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            fields.push(CustomFieldValues {
+                id: definition.id,
+                values,
+            });
         }
 
-        Ok(params)
+        Ok(fields)
     }
 }
 
-/// 配列パラメータをクリアする指定。送り方はここだけで決める
-fn clear_list_param(key: &str) -> Param {
-    Param::new(key, String::new())
-}
-
-/// 日付オプションを API のパラメータにする。空文字はクリア指定なので
-/// 書式検証をせずそのまま渡す(カスタム属性の `--field "環境="` と同じ扱い)。
-fn issue_date_params(
-    start_date: Option<&str>,
-    due_date: Option<&str>,
-) -> Result<Vec<Param>, BalomaError> {
-    let mut params = Vec::new();
-
-    for (label, name, value) in [
-        ("開始日", "startDate", start_date),
-        ("期限日", "dueDate", due_date),
-    ] {
-        let Some(value) = value else { continue };
-        if !value.is_empty() && !is_valid_date(value) {
-            return Err(BalomaError::invalid_request(
-                format!("{label}の書式が不正です: {value}"),
-                Some("yyyy-MM-dd 形式で指定してください(例: 2026-09-30)".to_string()),
-            ));
-        }
-        params.push(Param::new(name, value.to_string()));
-    }
-
-    Ok(params)
-}
-
-fn custom_field_allows_multiple(type_id: u64) -> bool {
-    matches!(type_id, 6 | 7)
-}
-
-fn resolve_custom_field_value(
-    field: &CustomFieldDef,
-    field_name: &str,
-    value: &str,
-) -> Result<String, BalomaError> {
+/// カスタム属性の値を API の表記にする。空文字はクリア指定なのでそのまま送る
+fn custom_field_value(field: &CustomFieldDef, value: &str) -> Result<String, BalomaError> {
     if value.is_empty() {
         return Ok(String::new());
     }
 
-    match field.type_id {
-        1 | 2 => Ok(value.to_string()),
-        3 => {
-            if !is_valid_numeric(value) {
+    let name = &field.name;
+    match field.field_type() {
+        CustomFieldType::Text | CustomFieldType::TextArea => Ok(value.to_string()),
+        CustomFieldType::Numeric => {
+            if value.parse::<f64>().is_err() {
                 return Err(BalomaError::invalid_request(
-                    format!("カスタム属性「{field_name}」の値が数値ではありません: {value}"),
+                    format!("カスタム属性「{name}」の値が数値ではありません: {value}"),
                     Some("整数または小数(例: 42、42.5)で指定してください".to_string()),
                 ));
             }
             Ok(value.to_string())
         }
-        4 => {
-            if !is_valid_date(value) {
+        CustomFieldType::Date => {
+            if value.parse::<Date>().is_err() {
                 return Err(BalomaError::invalid_request(
-                    format!("カスタム属性「{field_name}」の日付の書式が不正です: {value}"),
+                    format!("カスタム属性「{name}」の日付の書式が不正です: {value}"),
                     Some("yyyy-MM-dd 形式で指定してください(例: 2026-09-30)".to_string()),
                 ));
             }
             Ok(value.to_string())
         }
-        5..=8 => {
-            let item_id = custom_field_item_id(field, value)?;
-            Ok(item_id.to_string())
-        }
-        // Backlog が型を増やした場合。値の書式が分からないまま送ると
-        // 読めない英語のエラーになるので、ここで止めて汎用の API 呼び出しに逃がす
-        unknown => Err(BalomaError::invalid_request(
-            format!("カスタム属性「{field_name}」の型に対応していません (typeId: {unknown})"),
+        CustomFieldType::SingleList
+        | CustomFieldType::MultipleList
+        | CustomFieldType::Checkbox
+        | CustomFieldType::Radio => Ok(custom_field_item_id(field, value)?.to_string()),
+        // 値の書式が分からないまま送ると読めない英語のエラーになるので、
+        // ここで止めて汎用の API 呼び出しに逃がす
+        CustomFieldType::Unknown(type_id) => Err(BalomaError::invalid_request(
+            format!("カスタム属性「{name}」の型に対応していません (typeId: {type_id})"),
             Some("この属性は Backlog API を直接呼び出して更新してください".to_string()),
         )
         .with_reason(Reason::UnsupportedCustomField)),
@@ -637,22 +607,12 @@ fn resolve_custom_field_value(
 }
 
 /// 課題の更新で、変更する属性が1つもないときのエラー
-pub fn no_changes_error() -> BalomaError {
+fn no_changes_error() -> BalomaError {
     BalomaError::invalid_request(
         "変更する属性が指定されていません",
         Some("更新したい属性を1つ以上指定してください".to_string()),
     )
     .with_reason(Reason::NoIssueChanges)
-}
-
-fn is_valid_numeric(value: &str) -> bool {
-    !value.is_empty() && value.parse::<f64>().is_ok()
-}
-
-/// API は yyyy-MM-dd の桁数どおりを要求する。strptime は `2026-9-30` のような
-/// ゼロ埋めなしも通すため、長さで先に弾く。
-fn is_valid_date(value: &str) -> bool {
-    value.len() == 10 && jiff::civil::Date::strptime("%Y-%m-%d", value).is_ok()
 }
 
 #[cfg(test)]
@@ -726,18 +686,20 @@ mod tests {
         });
     }
 
-    fn attr_update_input(attrs: IssueAttrs) -> IssueUpdateInput {
-        IssueUpdateInput {
-            attrs,
-            ..update_input_without_changes()
+    fn list_input(status: StatusFilter, limit: Limit) -> IssueListInput {
+        IssueListInput {
+            project: Some("PROJ".parse().unwrap()),
+            status,
+            assignees: vec![],
+            keyword: None,
+            limit,
         }
     }
 
-    fn update_input_without_changes() -> IssueUpdateInput {
-        IssueUpdateInput {
-            summary: None,
-            ..update_input_with_summary("")
-        }
+    fn names(values: &[&str]) -> Option<Clearable<Vec<String>>> {
+        Some(Clearable::Set(
+            values.iter().map(|v| v.to_string()).collect(),
+        ))
     }
 
     fn mock_upload(server: &MockServer) -> httpmock::Mock<'_> {
@@ -757,22 +719,56 @@ mod tests {
     }
 
     fn create_input_with_attach(paths: Vec<PathBuf>) -> IssueCreateInput {
-        IssueCreateInput {
-            project: Some("PROJ".parse().unwrap()),
-            issue_type: "タスク".to_string(),
-            summary: "新機能".to_string(),
-            description: None,
-            priority: None,
-            assignee: None,
-            parent: None,
-            start_date: None,
-            due_date: None,
-            fields: vec![],
-            attrs: Default::default(),
+        create_input(IssueFields {
             attachment_paths: paths,
-            notify: vec![],
-            no_mention: false,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn notify_and_no_mention_alone_are_not_changes() {
+        let mut input = update_input(IssueFields::default());
+        assert!(!input.has_changes());
+        input.fields.notify = vec!["sato".to_string()];
+        input.fields.no_mention = true;
+        assert!(!input.has_changes());
+    }
+
+    #[test]
+    fn clearing_or_attaching_is_a_change() {
+        let changes = [
+            IssueFields {
+                categories: Some(Clearable::Clear),
+                ..Default::default()
+            },
+            IssueFields {
+                actual_hours: Some(Clearable::Clear),
+                ..Default::default()
+            },
+            IssueFields {
+                attachment_paths: vec![PathBuf::from("a.png")],
+                ..Default::default()
+            },
+        ];
+        for fields in changes {
+            assert!(update_input(fields.clone()).has_changes(), "{fields:?}");
         }
+        let mut input = update_input(IssueFields::default());
+        input.resolution = Some(Clearable::Clear);
+        assert!(input.has_changes());
+    }
+
+    #[test]
+    fn custom_field_of_unknown_type_is_rejected() {
+        let field = CustomFieldDef {
+            id: 1,
+            type_id: 99,
+            name: "新しい型".to_string(),
+            items: vec![],
+        };
+        let err = custom_field_value(&field, "値").unwrap_err();
+        assert_eq!(err.reason(), Some(&Reason::UnsupportedCustomField));
+        assert_eq!(custom_field_value(&field, "").unwrap(), "");
     }
 
     #[tokio::test]
@@ -798,15 +794,7 @@ mod tests {
         });
 
         let result = service
-            .list_issues(IssueListInput {
-                project: Some("PROJ".parse().unwrap()),
-                statuses: vec![],
-                assignees: vec![],
-                keyword: None,
-                count: 20,
-                all: false,
-                include_done: false,
-            })
+            .list_issues(list_input(StatusFilter::NotDone, first(20)))
             .await
             .unwrap();
 
@@ -838,15 +826,7 @@ mod tests {
         });
 
         let result = service
-            .list_issues(IssueListInput {
-                project: Some("PROJ".parse().unwrap()),
-                statuses: vec![],
-                assignees: vec![],
-                keyword: None,
-                count: 20,
-                all: false,
-                include_done: false,
-            })
+            .list_issues(list_input(StatusFilter::NotDone, first(20)))
             .await
             .unwrap();
 
@@ -888,15 +868,7 @@ mod tests {
         });
 
         let result = service
-            .list_issues(IssueListInput {
-                project: Some("PROJ".parse().unwrap()),
-                statuses: vec![],
-                assignees: vec![],
-                keyword: None,
-                count: 100,
-                all: false,
-                include_done: false,
-            })
+            .list_issues(list_input(StatusFilter::NotDone, first(100)))
             .await
             .unwrap();
 
@@ -938,15 +910,7 @@ mod tests {
         });
 
         let result = service
-            .list_issues(IssueListInput {
-                project: Some("PROJ".parse().unwrap()),
-                statuses: vec![],
-                assignees: vec![],
-                keyword: None,
-                count: 100,
-                all: false,
-                include_done: false,
-            })
+            .list_issues(list_input(StatusFilter::NotDone, first(100)))
             .await
             .unwrap();
 
@@ -978,15 +942,7 @@ mod tests {
         });
 
         service
-            .list_issues(IssueListInput {
-                project: Some("PROJ".parse().unwrap()),
-                statuses: vec![],
-                assignees: vec![],
-                keyword: None,
-                count: 20,
-                all: false,
-                include_done: true,
-            })
+            .list_issues(list_input(StatusFilter::Any, first(20)))
             .await
             .unwrap();
 
@@ -1033,15 +989,7 @@ mod tests {
         let service = service_for(&server);
 
         let result = service
-            .list_issues(IssueListInput {
-                project: Some("PROJ".parse().unwrap()),
-                statuses: vec![],
-                assignees: vec![],
-                keyword: None,
-                count: 20,
-                all: false,
-                include_done: false,
-            })
+            .list_issues(list_input(StatusFilter::NotDone, first(20)))
             .await
             .unwrap();
 
@@ -1067,15 +1015,10 @@ mod tests {
         });
 
         service
-            .list_issues(IssueListInput {
-                project: Some("PROJ".parse().unwrap()),
-                statuses: vec!["完了".to_string()],
-                assignees: vec![],
-                keyword: None,
-                count: 20,
-                all: false,
-                include_done: false,
-            })
+            .list_issues(list_input(
+                StatusFilter::Names(vec!["完了".to_string()]),
+                first(20),
+            ))
             .await
             .unwrap();
 
@@ -1103,22 +1046,7 @@ mod tests {
         });
 
         let issue = service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "新機能".to_string(),
-                description: None,
-                priority: None,
-                assignee: None,
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                notify: vec![],
-                no_mention: false,
-            })
+            .create_issue(create_input(IssueFields::default()))
             .await
             .unwrap();
 
@@ -1144,25 +1072,12 @@ mod tests {
                 .json_body(created_issue_json());
         });
 
-        service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "新機能".to_string(),
-                description: None,
-                priority: Some("高".to_string()),
-                assignee: Some("@me".to_string()),
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                notify: vec![],
-                no_mention: false,
-            })
-            .await
-            .unwrap();
+        let mut input = create_input(IssueFields {
+            assignee: Some("@me".to_string()),
+            ..Default::default()
+        });
+        input.priority = Some("高".to_string());
+        service.create_issue(input).await.unwrap();
 
         mock.assert();
     }
@@ -1191,17 +1106,8 @@ mod tests {
         });
 
         service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "新機能".to_string(),
-                description: None,
-                priority: None,
-                assignee: None,
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![
+            .create_issue(create_input(IssueFields {
+                custom_fields: vec![
                     CustomFieldAssignment {
                         name: "環境".to_string(),
                         values: vec!["本番".to_string()],
@@ -1215,11 +1121,8 @@ mod tests {
                         values: vec!["メモ本文".to_string()],
                     },
                 ],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                notify: vec![],
-                no_mention: false,
-            })
+                ..Default::default()
+            }))
             .await
             .unwrap();
 
@@ -1233,25 +1136,13 @@ mod tests {
         let service = service_for(&server);
 
         let err = service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "新機能".to_string(),
-                description: None,
-                priority: None,
-                assignee: None,
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![CustomFieldAssignment {
+            .create_issue(create_input(IssueFields {
+                custom_fields: vec![CustomFieldAssignment {
                     name: "環境".to_string(),
                     values: vec!["本番".to_string(), "ステージング".to_string()],
                 }],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                notify: vec![],
-                no_mention: false,
-            })
+                ..Default::default()
+            }))
             .await
             .unwrap_err();
 
@@ -1287,22 +1178,12 @@ mod tests {
         });
 
         service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "新機能".to_string(),
-                description: None,
-                priority: None,
-                assignee: None,
-                parent: Some(ClearableIssueKey::Key(ik("PROJ-100"))),
-                start_date: Some("2026-08-01".to_string()),
-                due_date: Some("2026-09-30".to_string()),
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                notify: vec![],
-                no_mention: false,
-            })
+            .create_issue(create_input(IssueFields {
+                parent: Some(Clearable::Set(ik("PROJ-100"))),
+                start_date: Some("2026-08-01".parse().unwrap()),
+                due_date: Some("2026-09-30".parse().unwrap()),
+                ..Default::default()
+            }))
             .await
             .unwrap();
 
@@ -1310,7 +1191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_issue_clears_parent_and_dates_with_empty_string() {
+    async fn create_issue_clears_parent_and_dates() {
         let server = MockServer::start();
         write_project_mocks(&server);
         let service = service_for(&server);
@@ -1328,59 +1209,16 @@ mod tests {
         });
 
         service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "新機能".to_string(),
-                description: None,
-                priority: None,
-                assignee: None,
-                parent: Some(ClearableIssueKey::Clear),
-                start_date: Some(String::new()),
-                due_date: Some(String::new()),
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                notify: vec![],
-                no_mention: false,
-            })
+            .create_issue(create_input(IssueFields {
+                parent: Some(Clearable::Clear),
+                start_date: Some(Clearable::Clear),
+                due_date: Some(Clearable::Clear),
+                ..Default::default()
+            }))
             .await
             .unwrap();
 
         mock.assert();
-    }
-
-    #[tokio::test]
-    async fn create_issue_rejects_invalid_due_date() {
-        let server = MockServer::start();
-        write_project_mocks(&server);
-        let service = service_for(&server);
-
-        let err = service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "新機能".to_string(),
-                description: None,
-                priority: None,
-                assignee: None,
-                parent: None,
-                start_date: None,
-                due_date: Some("2026-9-30".to_string()),
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                notify: vec![],
-                no_mention: false,
-            })
-            .await
-            .unwrap_err();
-
-        assert!(err.message.contains("期限日の書式が不正です"));
-        assert_eq!(
-            err.hint.as_deref(),
-            Some("yyyy-MM-dd 形式で指定してください(例: 2026-09-30)")
-        );
     }
 
     #[tokio::test]
@@ -1397,28 +1235,9 @@ mod tests {
             then.status(200).json_body(created_issue_json());
         });
 
-        service
-            .update_issue(IssueUpdateInput {
-                issue_key: ik("PROJ-99"),
-                summary: None,
-                description: None,
-                issue_type: None,
-                status: None,
-                priority: None,
-                assignee: None,
-                resolution: Some("対応済み".to_string()),
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                comment: None,
-                notify: vec![],
-                no_mention: false,
-            })
-            .await
-            .unwrap();
+        let mut input = update_input(IssueFields::default());
+        input.resolution = Some(Clearable::Set("対応済み".to_string()));
+        service.update_issue(input).await.unwrap();
 
         mock.assert();
     }
@@ -1429,28 +1248,9 @@ mod tests {
         write_project_mocks(&server);
         let service = service_for(&server);
 
-        let err = service
-            .update_issue(IssueUpdateInput {
-                issue_key: ik("PROJ-99"),
-                summary: None,
-                description: None,
-                issue_type: None,
-                status: None,
-                priority: None,
-                assignee: None,
-                resolution: Some("不明".to_string()),
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                comment: None,
-                notify: vec![],
-                no_mention: false,
-            })
-            .await
-            .unwrap_err();
+        let mut input = update_input(IssueFields::default());
+        input.resolution = Some(Clearable::Set("不明".to_string()));
+        let err = service.update_issue(input).await.unwrap_err();
 
         assert_eq!(err.message, "完了理由が見つかりません: 不明");
         assert_eq!(
@@ -1460,7 +1260,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_issue_clears_resolution_with_empty_string() {
+    async fn update_issue_clears_resolution() {
         let server = MockServer::start();
         write_project_mocks(&server);
         let service = service_for(&server);
@@ -1473,28 +1273,9 @@ mod tests {
             then.status(200).json_body(created_issue_json());
         });
 
-        service
-            .update_issue(IssueUpdateInput {
-                issue_key: ik("PROJ-99"),
-                summary: None,
-                description: None,
-                issue_type: None,
-                status: None,
-                priority: None,
-                assignee: None,
-                resolution: Some(String::new()),
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                comment: None,
-                notify: vec![],
-                no_mention: false,
-            })
-            .await
-            .unwrap();
+        let mut input = update_input(IssueFields::default());
+        input.resolution = Some(Clearable::Clear);
+        service.update_issue(input).await.unwrap();
 
         mock.assert();
     }
@@ -1519,12 +1300,13 @@ mod tests {
         });
 
         service
-            .update_issue(attr_update_input(IssueAttrs {
-                categories: vec!["サーバー".to_string(), "画面".to_string()],
-                milestones: vec!["v1.2".to_string()],
-                versions: vec!["v1.3".to_string()],
-                estimated_hours: Some("2.5".to_string()),
-                actual_hours: Some(String::new()),
+            .update_issue(update_input(IssueFields {
+                categories: names(&["サーバー", "画面", "サーバー"]),
+                milestones: names(&["v1.2"]),
+                versions: names(&["v1.3"]),
+                estimated_hours: Some("2.5".parse().unwrap()),
+                actual_hours: Some(Clearable::Clear),
+                ..Default::default()
             }))
             .await
             .unwrap();
@@ -1533,10 +1315,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_issue_clears_list_attrs_with_empty_value() {
+    async fn update_issue_clears_list_attrs_without_lookup() {
         let server = MockServer::start();
-        write_project_mocks(&server);
-        write_attr_mocks(&server);
         let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
@@ -1547,8 +1327,8 @@ mod tests {
         });
 
         service
-            .update_issue(attr_update_input(IssueAttrs {
-                categories: vec![String::new()],
+            .update_issue(update_input(IssueFields {
+                categories: Some(Clearable::Clear),
                 ..Default::default()
             }))
             .await
@@ -1558,15 +1338,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn issue_attrs_not_found_lists_candidates() {
+    async fn issue_list_attrs_not_found_lists_candidates() {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
         let service = service_for(&server);
 
         let err = service
-            .update_issue(attr_update_input(IssueAttrs {
-                categories: vec!["不明".to_string()],
+            .update_issue(update_input(IssueFields {
+                categories: names(&["不明"]),
                 ..Default::default()
             }))
             .await
@@ -1578,8 +1358,8 @@ mod tests {
         );
 
         let err = service
-            .update_issue(attr_update_input(IssueAttrs {
-                milestones: vec!["v9".to_string()],
+            .update_issue(update_input(IssueFields {
+                milestones: names(&["v9"]),
                 ..Default::default()
             }))
             .await
@@ -1589,33 +1369,28 @@ mod tests {
             err.hint.as_deref(),
             Some("このプロジェクトのマイルストーン: v1.2, v1.3")
         );
+
+        let err = service
+            .update_issue(update_input(IssueFields {
+                versions: names(&["v9"]),
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "発生バージョンが見つかりません: v9");
     }
 
     #[tokio::test]
-    async fn issue_attrs_reject_empty_mixed_with_names_and_invalid_hours() {
+    async fn update_issue_without_changes_fails_before_any_request() {
         let server = MockServer::start();
-        write_project_mocks(&server);
-        write_attr_mocks(&server);
         let service = service_for(&server);
 
-        let err = service
-            .update_issue(attr_update_input(IssueAttrs {
-                versions: vec![String::new(), "v1.2".to_string()],
-                ..Default::default()
-            }))
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        let mut input = update_input(IssueFields::default());
+        input.fields.notify = vec!["sato".to_string()];
+        let err = service.update_issue(input).await.unwrap_err();
 
-        let err = service
-            .update_issue(attr_update_input(IssueAttrs {
-                estimated_hours: Some("abc".to_string()),
-                ..Default::default()
-            }))
-            .await
-            .unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
-        assert_eq!(err.message, "予定時間は数値で指定してください: abc");
+        assert_eq!(err.reason(), Some(&Reason::NoIssueChanges));
     }
 
     #[tokio::test]
@@ -1709,9 +1484,10 @@ mod tests {
             then.status(200).json_body(issue);
         });
 
-        let mut input = update_input_with_summary("");
-        input.summary = None;
-        input.attachment_paths = vec![shot_file(&dir)];
+        let input = update_input(IssueFields {
+            attachment_paths: vec![shot_file(&dir)],
+            ..Default::default()
+        });
         service.update_issue(input).await.unwrap();
 
         update.assert();
@@ -1741,7 +1517,7 @@ mod tests {
 
         let mut input = update_input_with_summary("新件名");
         input.comment = Some("修正しました".to_string());
-        input.attachment_paths = vec![shot_file(&dir)];
+        input.fields.attachment_paths = vec![shot_file(&dir)];
         service.update_issue(input).await.unwrap();
 
         update.assert();
@@ -1768,7 +1544,7 @@ mod tests {
         });
 
         let mut input = update_input_with_summary("新件名");
-        input.attachment_paths = vec![shot_file(&dir)];
+        input.fields.attachment_paths = vec![shot_file(&dir)];
         let err = service.update_issue(input).await.unwrap_err();
 
         assert_eq!(err.kind, ErrorKind::InvalidRequest);

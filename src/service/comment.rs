@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use super::attachment::{AttachedFile, attachment_id_params, validate_attachment_files};
 use super::attachment::{AttachmentOperation, not_registered};
 use super::{
-    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, MAX_COUNT, PAGE_SIZE, Service,
-    clamp_count, with_issue_context,
+    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, PAGE_SIZE, Service,
+    with_issue_context,
 };
 use crate::client::Param;
 use crate::error::{BalomaError, ErrorKind, Reason};
@@ -47,8 +47,7 @@ fn after_body_updated(err: BalomaError) -> BalomaError {
 #[derive(Debug, Clone)]
 pub struct CommentListInput {
     pub issue_key: IssueKey,
-    pub count: u32,
-    pub all: bool,
+    pub limit: Limit,
 }
 
 #[derive(Debug, Clone)]
@@ -98,15 +97,17 @@ impl Service {
         let issue_key = input.issue_key.clone();
         self.permissions()
             .check_project(issue_key.project_key(), &[COMMENT_READ])?;
-        let count = clamp_count(input.count);
 
-        if input.all {
-            let comments = self.fetch_all_comments(&issue_key).await?;
-            return Ok(CommentListResult {
-                comments,
-                has_more: false,
-            });
-        }
+        let count = match input.limit {
+            Limit::All => {
+                let comments = self.fetch_all_comments(&issue_key).await?;
+                return Ok(CommentListResult {
+                    comments,
+                    has_more: false,
+                });
+            }
+            Limit::First(count) => count.get(),
+        };
 
         let request_count = count.saturating_add(1).min(MAX_COUNT);
         let params = vec![
@@ -277,64 +278,60 @@ impl Service {
             )
             .with_reason(Reason::NoCommentEdit));
         }
+        // 名前と自分の ID は本文を更新する前に解決し、失敗しても本文を変えずに終わらせる
         let notify_ids = self
             .resolve_notify_ids(issue_key.project_key(), &input.notify)
             .await?;
-
         let myself = if notify_ids.is_empty() {
             None
         } else {
             Some(self.resolver.resolve_myself_id().await?)
         };
 
-        let mut unresolved_mentions = Vec::new();
-        let mut comment = None;
         let body_updated = input.content.is_some();
-        if let Some(content) = input.content {
-            let (content, unresolved) = self
-                .convert_mentions(issue_key.project_key(), content, input.no_mention)
-                .await?;
-            unresolved_mentions = unresolved;
-            let params = vec![Param::new("content", content)];
-            comment = Some(
-                self.client
+        let (comment, unresolved_mentions) = match input.content {
+            Some(content) => {
+                let (content, unresolved) = self
+                    .convert_mentions(issue_key.project_key(), content, input.no_mention)
+                    .await?;
+                let params = vec![Param::new("content", content)];
+                let comment = self
+                    .client
                     .update_comment(&issue_key, input.comment_id, &params)
                     .await
-                    .map_err(|err| with_comment_edit_context(err, &issue_key))?,
-            );
-        }
-        let current = match comment {
-            Some(comment) => comment,
-            None => self
-                .client
-                .get_comment(&issue_key, input.comment_id)
-                .await
-                .map_err(|err| with_comment_edit_context(err, &issue_key))?,
-        };
-        let comment = if let Some(myself) = myself {
-            let params: Vec<Param> = notify_ids
-                .into_iter()
-                .filter(|id| {
-                    *id != myself && !current.notifications.iter().any(|n| n.user.id == *id)
-                })
-                .map(|id| Param::new("notifiedUserId[]", id.to_string()))
-                .collect();
-            if params.is_empty() {
-                current
-            } else {
-                self.client
-                    .add_comment_notification(&issue_key, input.comment_id, &params)
-                    .await
-                    .map_err(|err| {
-                        if body_updated {
-                            after_body_updated(err)
-                        } else {
-                            with_comment_edit_context(err, &issue_key)
-                        }
-                    })?
+                    .map_err(|err| with_comment_edit_context(err, &issue_key))?;
+                (comment, unresolved)
             }
+            None => {
+                let comment = self
+                    .client
+                    .get_comment(&issue_key, input.comment_id)
+                    .await
+                    .map_err(|err| with_comment_edit_context(err, &issue_key))?;
+                (comment, Vec::new())
+            }
+        };
+
+        // 自分と既存のお知らせ先を含めると API がエラーにするので除く
+        let params: Vec<Param> = notify_ids
+            .into_iter()
+            .filter(|id| Some(*id) != myself)
+            .filter(|id| !comment.notifications.iter().any(|n| n.user.id == *id))
+            .map(|id| Param::new("notifiedUserId[]", id.to_string()))
+            .collect();
+        let comment = if params.is_empty() {
+            comment
         } else {
-            current
+            self.client
+                .add_comment_notification(&issue_key, input.comment_id, &params)
+                .await
+                .map_err(|err| {
+                    if body_updated {
+                        after_body_updated(err)
+                    } else {
+                        with_comment_edit_context(err, &issue_key)
+                    }
+                })?
         };
 
         tracing::debug!(comment_id = input.comment_id, "comment edited");
@@ -620,8 +617,7 @@ mod tests {
         let result = service
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
-                count: 20,
-                all: false,
+                limit: first(20),
             })
             .await
             .unwrap();
@@ -651,8 +647,7 @@ mod tests {
         let result = service
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
-                count: 20,
-                all: false,
+                limit: first(20),
             })
             .await
             .unwrap();
@@ -690,8 +685,7 @@ mod tests {
         let result = service
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
-                count: 100,
-                all: false,
+                limit: first(100),
             })
             .await
             .unwrap();
@@ -730,8 +724,7 @@ mod tests {
         let result = service
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
-                count: 100,
-                all: false,
+                limit: first(100),
             })
             .await
             .unwrap();
