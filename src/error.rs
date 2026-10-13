@@ -496,6 +496,7 @@ pub enum ResolverKind {
     Project,
     Status,
     Assignee,
+    NotifyTarget,
     IssueType,
     Priority,
     Resolution,
@@ -509,6 +510,7 @@ impl ResolverKind {
             Self::Project => "プロジェクト",
             Self::Status => "状態",
             Self::Assignee => "担当者",
+            Self::NotifyTarget => "通知先",
             Self::IssueType => "種別",
             Self::Priority => "優先度",
             Self::Resolution => "完了理由",
@@ -539,7 +541,11 @@ impl ResolverKind {
                 "この属性で指定できる値: {}",
                 format_candidates_list(candidates)
             )),
-            Self::IssueType | Self::Status | Self::Assignee | Self::CustomField => Some(format!(
+            Self::IssueType
+            | Self::Status
+            | Self::Assignee
+            | Self::NotifyTarget
+            | Self::CustomField => Some(format!(
                 "このプロジェクトの{}: {}",
                 self.label(),
                 format_candidates_list(candidates)
@@ -554,7 +560,9 @@ impl ResolverKind {
 
         let list = format_candidates_list(candidates);
         match self {
-            Self::Assignee => Some(format!("ログイン ID で指定すると一意に決まります: {list}")),
+            Self::Assignee | Self::NotifyTarget => {
+                Some(format!("ログイン ID で指定すると一意に決まります: {list}"))
+            }
             _ => Some(format!("候補: {list}")),
         }
     }
@@ -971,6 +979,16 @@ mod tests {
             err.hint.as_deref(),
             Some("ログイン ID で指定すると一意に決まります: yamada, yamada2")
         );
+    }
+
+    #[test]
+    fn resolver_notify_target_uses_its_own_label() {
+        let err = BalomaError::resolver_not_found(
+            ResolverKind::NotifyTarget,
+            "不明",
+            &["山田 太郎".to_string()],
+        );
+        assert_eq!(err.message, "通知先が見つかりません: 不明");
     }
 
     #[test]

@@ -5,14 +5,17 @@ use super::CLI_HELP_TEMPLATE;
 use crate::error::BalomaError;
 use crate::export::ExportInput;
 use crate::export::{default_export_dir, export_issues};
-use crate::models::{comment_added_item, comment_item, issue_detail, issue_list_item};
+use crate::mention::Unresolved;
+use crate::models::{
+    comment_added_item, comment_edited_item, comment_item, issue_detail, issue_list_item,
+};
 use crate::output::{
     Output, OutputFormat, attach_added_json, attachment_download_json, export_json,
 };
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, ClearableIssueKey,
-    CommentAddInput, CommentListInput, CustomFieldAssignment, IssueCreateInput, IssueKey,
-    IssueListInput, IssueUpdateInput, ProjectKey, Service, default_count,
+    CommentAddInput, CommentEditInput, CommentListInput, CustomFieldAssignment, IssueCreateInput,
+    IssueKey, IssueListInput, IssueUpdateInput, ProjectKey, Service, default_count,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -155,6 +158,14 @@ pub struct CreateArgs {
     /// カスタム属性(`名前=値`、繰り返し指定可)
     #[arg(long = "field")]
     pub fields: Vec<String>,
+
+    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    #[arg(long)]
+    pub notify: Vec<String>,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
 }
 
 #[derive(Args)]
@@ -215,6 +226,14 @@ pub struct UpdateArgs {
     /// カスタム属性(`名前=値`、繰り返し指定可)
     #[arg(long = "field")]
     pub fields: Vec<String>,
+
+    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    #[arg(long)]
+    pub notify: Vec<String>,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
 }
 
 impl UpdateArgs {
@@ -252,6 +271,8 @@ pub enum CommentCommand {
     List(CommentListArgs),
     /// コメント追加
     Add(CommentAddArgs),
+    /// コメント編集
+    Edit(CommentEditArgs),
 }
 
 #[derive(Args)]
@@ -276,6 +297,52 @@ pub struct CommentAddArgs {
     /// 添付ファイル(繰り返し指定可)
     #[arg(long)]
     pub attach: Vec<std::path::PathBuf>,
+
+    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    #[arg(long)]
+    pub notify: Vec<String>,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
+}
+
+#[derive(Args)]
+#[command(
+    help_template = CLI_HELP_TEMPLATE,
+    disable_help_flag = true,
+    next_help_heading = "オプション",
+    group(
+        clap::ArgGroup::new("edit_content")
+            .required(true)
+            .multiple(true)
+            .args(["body", "body_file", "notify"])
+    )
+)]
+pub struct CommentEditArgs {
+    /// 課題キー(例: PROJ-123)
+    #[arg(help_heading = "引数")]
+    pub issue_key: IssueKey,
+
+    /// コメント ID
+    #[arg(help_heading = "引数")]
+    pub comment_id: u64,
+
+    /// 本文
+    #[arg(long, conflicts_with = "body_file")]
+    pub body: Option<String>,
+
+    /// 本文ファイル
+    #[arg(long, conflicts_with = "body")]
+    pub body_file: Option<std::path::PathBuf>,
+
+    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    #[arg(long)]
+    pub notify: Vec<String>,
+
+    /// 本文の @名前 をメンションに変換しない
+    #[arg(long)]
+    pub no_mention: bool,
 }
 
 #[derive(Args)]
@@ -403,6 +470,7 @@ pub(crate) fn command_path(command: &IssueCommand) -> String {
             let subcommand = match args.command {
                 CommentCommand::List(_) => "list",
                 CommentCommand::Add(_) => "add",
+                CommentCommand::Edit(_) => "edit",
             };
             format!("issue comment {subcommand}")
         }
@@ -427,6 +495,7 @@ pub async fn run(args: IssueArgs, format: OutputFormat) -> Result<i32, BalomaErr
         IssueCommand::Comment(comment_args) => match comment_args.command {
             CommentCommand::List(list_args) => comment_list(list_args, &output).await.map(|_| 0),
             CommentCommand::Add(add_args) => comment_add(add_args, &output).await.map(|_| 0),
+            CommentCommand::Edit(edit_args) => comment_edit(edit_args, &output).await.map(|_| 0),
         },
         IssueCommand::Attach(attach_args) => match attach_args.command {
             AttachCommand::List(list_args) => attach_list(list_args, &output).await.map(|_| 0),
@@ -543,7 +612,7 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
     let description = resolve_body_content(args.body, args.body_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
 
-    let issue = service
+    let result = service
         .create_issue(IssueCreateInput {
             project: args.project,
             issue_type: args.issue_type,
@@ -555,8 +624,11 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
             start_date: args.start_date,
             due_date: args.due_date,
             fields,
+            notify: args.notify,
+            no_mention: args.no_mention,
         })
         .await?;
+    let issue = result.issue;
 
     let space_url = service.space_url();
     match output.format() {
@@ -566,6 +638,7 @@ async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaErr
             output.write_json_data(&detail)?;
         }
     }
+    report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
 
     Ok(())
 }
@@ -579,7 +652,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
     let description = resolve_body_content(args.body, args.body_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
 
-    let issue = service
+    let result = service
         .update_issue(IssueUpdateInput {
             issue_key: args.issue_key,
             summary: args.summary,
@@ -593,8 +666,11 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             start_date: args.start_date,
             due_date: args.due_date,
             fields,
+            notify: args.notify,
+            no_mention: args.no_mention,
         })
         .await?;
+    let issue = result.issue;
 
     let space_url = service.space_url();
     match output.format() {
@@ -604,6 +680,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
             output.write_json_data(&detail)?;
         }
     }
+    report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
 
     Ok(())
 }
@@ -657,18 +734,79 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
             issue_key: args.issue_key,
             content,
             attachment_paths: args.attach,
+            notify: args.notify,
+            no_mention: args.no_mention,
         })
         .await?;
 
     let space_url = service.space_url();
-    let item = comment_added_item(&result.comment, space_url, &result.issue_key);
+    let item = comment_added_item(
+        &result.comment,
+        space_url,
+        &result.issue_key,
+        attach_added_json(&result.attachments),
+    );
 
     match output.format() {
         OutputFormat::Text => output.write_comment_added_text(&item.permalink)?,
         OutputFormat::Json => output.write_json_data(&item)?,
     }
+    report_unresolved_mentions(output, &result.unresolved_mentions, "issue comment edit");
 
     Ok(())
+}
+
+async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), BalomaError> {
+    let content = resolve_body_content(args.body, args.body_file).await?;
+
+    let service = Service::from_config()?;
+    let result = service
+        .edit_comment(CommentEditInput {
+            issue_key: args.issue_key.clone(),
+            comment_id: args.comment_id,
+            content,
+            notify: args.notify,
+            no_mention: args.no_mention,
+        })
+        .await?;
+
+    let item = comment_edited_item(
+        &result.comment,
+        service.space_url(),
+        &args.issue_key.to_string(),
+    );
+
+    match output.format() {
+        OutputFormat::Text => output.write_comment_added_text(&item.permalink)?,
+        OutputFormat::Json => output.write_json_data(&item)?,
+    }
+    report_unresolved_mentions(output, &result.unresolved_mentions, "issue comment edit");
+
+    Ok(())
+}
+
+/// 変換できなかった `@` を stderr に1件1行で出す。投稿・更新が成功したあとに呼ぶ
+fn report_unresolved_mentions(output: &Output, unresolved: &[Unresolved], fix_command: &str) {
+    if unresolved.is_empty() {
+        return;
+    }
+    for item in unresolved {
+        match item {
+            Unresolved::NotFound { fragment } => output.note(format!(
+                "警告: {fragment} に一致するメンバーがいないため、文字列のまま送りました"
+            )),
+            Unresolved::Ambiguous {
+                fragment,
+                candidates,
+            } => output.note(format!(
+                "警告: {fragment} は複数のメンバーに一致するため、文字列のまま送りました(候補: {})",
+                candidates.join(", ")
+            )),
+        }
+    }
+    output.note(format!(
+        "メンションを直すには {fix_command} を使ってください"
+    ));
 }
 
 async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), BalomaError> {
@@ -844,6 +982,83 @@ mod tests {
     }
 
     #[test]
+    fn comment_edit_parses_comment_id_body_and_repeated_notify() {
+        let cli = parse(&[
+            "baloma",
+            "issue",
+            "comment",
+            "edit",
+            "PROJ-1",
+            "456",
+            "--body",
+            "本文",
+            "--notify",
+            "佐藤 太郎",
+            "--notify",
+            "@me",
+        ])
+        .unwrap();
+        let crate::cli::Command::Issue(issue) = cli.command else {
+            panic!("issue コマンドであるべき");
+        };
+        let super::IssueCommand::Comment(comment) = issue.command else {
+            panic!("comment であるべき");
+        };
+        let super::CommentCommand::Edit(edit) = comment.command else {
+            panic!("edit であるべき");
+        };
+        assert_eq!(edit.comment_id, 456);
+        assert_eq!(edit.body.as_deref(), Some("本文"));
+        assert_eq!(edit.notify, vec!["佐藤 太郎", "@me"]);
+    }
+
+    #[test]
+    fn comment_edit_rejects_non_numeric_comment_id() {
+        let result = parse(&["baloma", "issue", "comment", "edit", "PROJ-1", "abc"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn body_and_body_file_are_exclusive_on_comment_edit() {
+        let result = parse(&[
+            "baloma",
+            "issue",
+            "comment",
+            "edit",
+            "PROJ-1",
+            "456",
+            "--body",
+            "a",
+            "--body-file",
+            "b.md",
+        ]);
+        assert!(result.is_err(), "--body と --body-file は排他であるべき");
+    }
+
+    #[test]
+    fn comment_edit_requires_body_body_file_or_notify() {
+        let none = parse(&["baloma", "issue", "comment", "edit", "PROJ-1", "456"]);
+        assert!(none.is_err());
+        for extra in [
+            ["--body", "a"],
+            ["--body-file", "b.md"],
+            ["--notify", "@me"],
+        ] {
+            let mut args = vec!["baloma", "issue", "comment", "edit", "PROJ-1", "456"];
+            args.extend(extra);
+            assert!(parse(&args).is_ok(), "{extra:?} だけで受理されるべき");
+        }
+    }
+
+    #[test]
+    fn comment_edit_has_no_attach_option() {
+        let result = parse(&[
+            "baloma", "issue", "comment", "edit", "PROJ-1", "456", "--attach", "a.png",
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn include_done_conflicts_with_status() {
         let result = parse(&[
             "baloma",
@@ -876,6 +1091,8 @@ mod tests {
             start_date: None,
             due_date: None,
             fields: vec![],
+            notify: vec!["佐藤 太郎".to_string()],
+            no_mention: false,
         };
         assert!(!args.has_changes());
     }

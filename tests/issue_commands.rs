@@ -83,7 +83,7 @@ fn project_mocks(server: &MockServer) {
             .path("/api/v2/projects/PROJ")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
     });
     server.mock(|when, then| {
         when.method(GET)
@@ -162,7 +162,7 @@ fn issue_list_include_done_only_fetches_project_metadata() {
             .path("/api/v2/projects/PROJ")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test"}));
+            .json_body(json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}));
     });
     let issues_mock = server.mock(|when, then| {
         when.method(GET)
@@ -1491,7 +1491,192 @@ fn issue_comment_add_text_and_json() {
             .unwrap()
             .contains("#comment-67890")
     );
+    assert_eq!(parsed["data"]["attachments"], json!([]));
     comment_mock.assert_calls(2);
+}
+
+#[test]
+fn issue_comment_edit_text_and_json() {
+    let home = TestHome::new("issue_comment_edit_text_and_json");
+    let server = MockServer::start();
+
+    let patch_mock = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/api/v2/issues/PROJ-123/comments/456")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("content", "修正しました");
+        then.status(200)
+            .json_body(comment_json(456, "修正しました"));
+    });
+
+    let text_output = baloma(&home)
+        .args([
+            "issue",
+            "comment",
+            "edit",
+            "PROJ-123",
+            "456",
+            "--body",
+            "修正しました",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+    assert!(text_output.status.success());
+    let stdout = String::from_utf8_lossy(&text_output.stdout);
+    assert!(stdout.contains("/view/PROJ-123#comment-456"));
+
+    let json_output = baloma(&home)
+        .args([
+            "issue",
+            "comment",
+            "edit",
+            "PROJ-123",
+            "456",
+            "--body",
+            "修正しました",
+            "--json",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+    assert!(json_output.status.success());
+    let parsed: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&json_output.stdout).trim()).unwrap();
+    assert_eq!(parsed["data"]["id"], 456);
+    assert!(parsed["data"].get("attachments").is_none());
+    patch_mock.assert_calls(2);
+}
+
+#[test]
+fn issue_comment_mention_warnings_go_to_stderr_only() {
+    let home = TestHome::new("issue_comment_mention_warnings");
+    let server = MockServer::start();
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!({
+            "id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ/users")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([
+            {"id": 3, "userId": "sato", "name": "佐藤 太郎"},
+            {"id": 4, "userId": "sato2", "name": "佐藤 太郎"},
+            {"id": 5, "userId": "suzuki", "name": "鈴木 一郎"},
+        ]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/projects/PROJ/teams")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+    let post_mock = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("content", "<@U5> さん、@佐藤太郎 と @田中 へ");
+        then.status(200)
+            .json_body(comment_json(1, "<@U5> さん、@佐藤太郎 と @田中 へ"));
+    });
+
+    for json_flag in [false, true] {
+        let mut args = vec![
+            "issue",
+            "comment",
+            "add",
+            "PROJ-123",
+            "--body",
+            "@鈴木 一郎 さん、@佐藤太郎 と @田中 へ",
+        ];
+        if json_flag {
+            args.push("--json");
+        }
+        let output = baloma(&home)
+            .args(&args)
+            .env("BALOMA_SPACE_URL", server.base_url())
+            .env("BALOMA_API_KEY", "test-key")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(
+                "警告: @佐藤太郎 は複数のメンバーに一致するため、文字列のまま送りました(候補: sato, sato2)"
+            ),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("警告: @田中 に一致するメンバーがいないため、文字列のまま送りました"),
+            "{stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.contains("警告"), "{stdout}");
+        if json_flag {
+            serde_json::from_str::<serde_json::Value>(stdout.trim()).unwrap();
+        }
+    }
+    post_mock.assert_calls(2);
+}
+
+#[test]
+fn issue_comment_add_no_mention_sends_text_as_is() {
+    let home = TestHome::new("issue_comment_add_no_mention");
+    let server = MockServer::start();
+
+    let post_mock = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("apiKey", "test-key")
+            .form_urlencoded_tuple("content", "連絡先は @support です");
+        then.status(200)
+            .json_body(comment_json(1, "連絡先は @support です"));
+    });
+
+    let output = baloma(&home)
+        .args([
+            "issue",
+            "comment",
+            "add",
+            "PROJ-123",
+            "--body",
+            "連絡先は @support です",
+            "--no-mention",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    post_mock.assert();
+}
+
+#[test]
+fn issue_comment_edit_without_body_or_notify_is_usage_error() {
+    let home = TestHome::new("issue_comment_edit_without_body_or_notify");
+    let server = MockServer::start();
+
+    let output = baloma(&home)
+        .args(["issue", "comment", "edit", "PROJ-123", "456"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--body"));
 }
 
 #[test]

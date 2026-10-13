@@ -378,7 +378,7 @@ fn issue_create_with_parent_in_other_project_succeeds_with_write_only() {
             .path("/api/v2/projects/TARGET")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .json_body(json!({"id": 1, "projectKey": "TARGET", "name": "Target"}));
+            .json_body(json!({"id": 1, "projectKey": "TARGET", "name": "Target", "textFormattingRule": "markdown"}));
     });
     server.mock(|when, then| {
         when.method(GET)
@@ -638,6 +638,14 @@ fn commands_are_denied_without_calling_api_when_permission_is_missing() {
             .map(String::from)
             .collect(),
             "attachment:read",
+        ),
+        (
+            "issue comment edit",
+            vec!["issue", "comment", "edit", "PROJ-1", "10", "--body", "本文"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            "comment:write",
         ),
         (
             "issue attach add",

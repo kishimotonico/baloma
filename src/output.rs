@@ -732,6 +732,7 @@ mod tests {
                 created_user: user.clone(),
                 created: "2026-07-29T10:15:06Z".to_string(),
                 updated: "2026-07-29T10:15:06Z".to_string(),
+                notifications: vec![],
             },
             // 本文のない操作履歴コメントもヘッダ行だけ残して省略しない
             Comment {
@@ -741,6 +742,7 @@ mod tests {
                 created_user: user,
                 created: "2026-07-30T14:02:31Z".to_string(),
                 updated: "2026-07-30T14:02:31Z".to_string(),
+                notifications: vec![],
             },
         ];
 
@@ -921,5 +923,19 @@ mod tests {
         assert!(lines[2].contains(red));
         // · は dim
         assert!(lines[1].contains("\u{1b}[2m·\u{1b}[0m"));
+    }
+
+    #[test]
+    fn attach_added_json_keeps_id_and_japanese_name() {
+        let files = vec![AttachedFile {
+            id: 501,
+            name: "設計書.png".to_string(),
+        }];
+
+        let value = serde_json::to_value(attach_added_json(&files)).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!([{"id": 501, "name": "設計書.png"}])
+        );
     }
 }

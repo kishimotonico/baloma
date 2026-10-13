@@ -8,7 +8,7 @@ use crate::error::BalomaError;
 use crate::issue_key::IssueKey;
 use crate::models::{
     Attachment, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project, Resolution,
-    Status, UploadedAttachment, User,
+    Status, Team, UploadedAttachment, User,
 };
 use crate::secrets::{ApiKey, mask_secrets};
 
@@ -129,6 +129,14 @@ impl BacklogClient {
         self.get(&path).await
     }
 
+    pub async fn get_project_teams(
+        &self,
+        project_key_or_id: &str,
+    ) -> Result<Vec<Team>, BalomaError> {
+        let path = format!("projects/{project_key_or_id}/teams");
+        self.get(&path).await
+    }
+
     pub async fn get_project_issue_types(
         &self,
         project_key_or_id: &str,
@@ -242,6 +250,35 @@ impl BacklogClient {
         params: &[Param],
     ) -> Result<Comment, BalomaError> {
         let path = format!("issues/{issue_key}/comments");
+        self.post_form(&path, params).await
+    }
+
+    pub async fn get_comment(
+        &self,
+        issue_key: &IssueKey,
+        comment_id: u64,
+    ) -> Result<Comment, BalomaError> {
+        let path = format!("issues/{issue_key}/comments/{comment_id}");
+        self.get(&path).await
+    }
+
+    pub async fn update_comment(
+        &self,
+        issue_key: &IssueKey,
+        comment_id: u64,
+        params: &[Param],
+    ) -> Result<Comment, BalomaError> {
+        let path = format!("issues/{issue_key}/comments/{comment_id}");
+        self.patch_form(&path, params).await
+    }
+
+    pub async fn add_comment_notification(
+        &self,
+        issue_key: &IssueKey,
+        comment_id: u64,
+        params: &[Param],
+    ) -> Result<Comment, BalomaError> {
+        let path = format!("issues/{issue_key}/comments/{comment_id}/notifications");
         self.post_form(&path, params).await
     }
 

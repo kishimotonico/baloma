@@ -166,7 +166,7 @@ fn lowercase_project_is_uppercased_and_reaches_the_api() {
             .path("/api/v2/projects/MYAPP")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .json_body(json!({"id": 1, "projectKey": "MYAPP", "name": "Test"}));
+            .json_body(json!({"id": 1, "projectKey": "MYAPP", "name": "Test", "textFormattingRule": "markdown"}));
     });
     server.mock(|when, then| {
         when.method(GET)

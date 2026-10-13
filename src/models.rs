@@ -38,6 +38,21 @@ pub struct Project {
     pub id: u64,
     pub project_key: String,
     pub name: String,
+    pub text_formatting_rule: TextFormattingRule,
+}
+
+/// プロジェクトの文章の書式設定
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextFormattingRule {
+    Markdown,
+    Backlog,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Team {
+    pub id: u64,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +215,18 @@ pub struct Comment {
     pub created_user: User,
     pub created: String,
     pub updated: String,
+    #[serde(default)]
+    pub notifications: Vec<CommentNotification>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CommentNotification {
+    pub user: NotifiedUser,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NotifiedUser {
+    pub id: u64,
 }
 
 /// 一覧用 JSON 出力(本文 description は含めない)
@@ -298,6 +325,7 @@ pub struct CommentAddedItem {
     pub created: String,
     pub updated: String,
     pub permalink: String,
+    pub attachments: Vec<AttachedFileItem>,
 }
 
 /// 課題への添付追加の JSON 出力
@@ -308,8 +336,42 @@ pub struct AttachedFileItem {
     pub name: String,
 }
 
-pub fn comment_added_item(comment: &Comment, space_url: &str, issue_key: &str) -> CommentAddedItem {
+pub fn comment_added_item(
+    comment: &Comment,
+    space_url: &str,
+    issue_key: &str,
+    attachments: Vec<AttachedFileItem>,
+) -> CommentAddedItem {
     CommentAddedItem {
+        id: comment.id,
+        content: comment.content.clone(),
+        created_user: comment.created_user.clone(),
+        created: comment.created.clone(),
+        updated: comment.updated.clone(),
+        permalink: comment_url(space_url, issue_key, comment.id),
+        attachments,
+    }
+}
+
+/// コメント編集の JSON 出力
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentEditedItem {
+    pub id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    pub created_user: User,
+    pub created: String,
+    pub updated: String,
+    pub permalink: String,
+}
+
+pub fn comment_edited_item(
+    comment: &Comment,
+    space_url: &str,
+    issue_key: &str,
+) -> CommentEditedItem {
+    CommentEditedItem {
         id: comment.id,
         content: comment.content.clone(),
         created_user: comment.created_user.clone(),
@@ -591,6 +653,7 @@ mod tests {
             created_user: sample_user(2, "sato", "佐藤花子"),
             created: "2026-07-29T10:15:06Z".to_string(),
             updated: "2026-07-30T14:02:31Z".to_string(),
+            notifications: vec![],
         };
 
         let item = comment_item(&comment);
@@ -599,6 +662,39 @@ mod tests {
         assert_eq!(item.created_user.name, "佐藤花子");
         assert_eq!(item.created, "2026-07-29T10:15:06Z");
         assert_eq!(item.updated, "2026-07-30T14:02:31Z");
+    }
+
+    #[test]
+    fn comment_added_item_serializes_attachments() {
+        let comment = Comment {
+            id: 67890,
+            content: Some("添付します".to_string()),
+            change_log: None,
+            created_user: sample_user(2, "sato", "佐藤花子"),
+            created: "2026-07-29T10:15:06Z".to_string(),
+            updated: "2026-07-29T10:15:06Z".to_string(),
+            notifications: vec![],
+        };
+        let attachments = vec![AttachedFileItem {
+            id: 501,
+            name: "設計書.png".to_string(),
+        }];
+
+        let item = comment_added_item(
+            &comment,
+            "https://example.backlog.com",
+            "PROJ-123",
+            attachments,
+        );
+        let value = serde_json::to_value(&item).unwrap();
+        assert_eq!(
+            value["attachments"],
+            serde_json::json!([{"id": 501, "name": "設計書.png"}])
+        );
+
+        let empty = comment_added_item(&comment, "https://example.backlog.com", "PROJ-123", vec![]);
+        let value = serde_json::to_value(&empty).unwrap();
+        assert_eq!(value["attachments"], serde_json::json!([]));
     }
 
     #[test]
