@@ -1,11 +1,12 @@
 use clap::{Args, ValueEnum};
 
-use super::CLI_HELP_TEMPLATE;
+use super::{CLI_HELP_TEMPLATE, open_service};
 
 use crate::client::Param;
+use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::output::{Output, OutputFormat};
-use crate::service::{ApiRequestInput, Service};
+use crate::service::ApiRequestInput;
 
 #[derive(Debug, Clone, ValueEnum)]
 #[value(rename_all = "UPPERCASE")]
@@ -55,13 +56,17 @@ pub struct ApiArgs {
     pub params: Vec<String>,
 }
 
-pub async fn run(args: ApiArgs, format: OutputFormat) -> Result<i32, BalomaError> {
+pub async fn run(
+    args: ApiArgs,
+    env: &Environment,
+    format: OutputFormat,
+) -> Result<i32, BalomaError> {
     let output = Output::new(format);
-    api_request(args, &output).await.map(|_| 0)
+    api_request(args, env, &output).await.map(|_| 0)
 }
 
-async fn api_request(args: ApiArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config(output.rate_limit_notice())?;
+async fn api_request(args: ApiArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let params = parse_api_params(&args.params)?;
     let response = service
         .api_request(ApiRequestInput {

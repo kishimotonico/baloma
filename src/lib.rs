@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod environment;
 pub mod logging;
 pub mod output;
 pub mod stats;

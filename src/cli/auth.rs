@@ -4,6 +4,7 @@ use super::CLI_HELP_TEMPLATE;
 use serde::Serialize;
 
 use crate::config::{self, ConfigSource, LoadedConfig};
+use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::models::User;
 use crate::output::{Output, OutputFormat};
@@ -32,17 +33,22 @@ pub enum AuthCommand {
     Status,
 }
 
-pub async fn run(args: AuthArgs, format: OutputFormat) -> Result<i32, BalomaError> {
+pub async fn run(
+    args: AuthArgs,
+    env: &Environment,
+    format: OutputFormat,
+) -> Result<i32, BalomaError> {
     let output = Output::new(format);
     match args.command {
-        AuthCommand::Login => login(&output).await.map(|_| 0),
-        AuthCommand::Logout => logout(&output).await.map(|_| 0),
-        AuthCommand::Status => status(&output).await.map(|_| 0),
+        AuthCommand::Login => login(env, &output).await.map(|_| 0),
+        AuthCommand::Logout => logout(env, &output).await.map(|_| 0),
+        AuthCommand::Status => status(env, &output).await.map(|_| 0),
     }
 }
 
-async fn login(output: &Output) -> Result<(), BalomaError> {
-    let file_config = config::load_file_only()?;
+async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let path = config::global_config_file(&env.paths)?;
+    let file_config = config::load_file_only(path)?;
 
     let space_url = prompt_space_url(file_config.space_url.as_deref())?;
     let api_key = prompt_api_key(file_config.api_key.as_ref())?;
@@ -51,11 +57,12 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     let service = Service::with_credentials(
         space_url.clone(),
         api_key.clone(),
+        &env.paths.cache_dir,
         output.rate_limit_notice(),
     )?;
     let user = service.current_user().await?;
 
-    let path = config::save_login(&space_url, &api_key)?;
+    config::save_login(&space_url, &api_key, path)?;
     output.note(format!("設定を保存しました: {}", path.display()));
 
     match output.format() {
@@ -78,10 +85,17 @@ async fn login(output: &Output) -> Result<(), BalomaError> {
     Ok(())
 }
 
-async fn logout(output: &Output) -> Result<(), BalomaError> {
-    let removed = config::remove_api_key_from_file()?;
+async fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let removed = match &env.paths.config_file {
+        Some(path) => config::remove_api_key(path)?,
+        None => false,
+    };
 
-    if std::env::var(config::ENV_API_KEY).is_ok_and(|v| !v.trim().is_empty()) {
+    if env
+        .vars
+        .get(config::ENV_API_KEY)
+        .is_some_and(|v| !v.trim().is_empty())
+    {
         output.note(format!(
             "設定ファイルの API キーは削除しましたが、環境変数 {} が設定されています",
             config::ENV_API_KEY
@@ -105,9 +119,9 @@ async fn logout(output: &Output) -> Result<(), BalomaError> {
     Ok(())
 }
 
-async fn status(output: &Output) -> Result<(), BalomaError> {
-    let loaded = config::load()?;
-    let service = Service::from_loaded(&loaded, output.rate_limit_notice())?;
+async fn status(env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let loaded = config::load(&env.paths, &env.vars)?;
+    let service = Service::from_loaded(&loaded, &env.paths.cache_dir, output.rate_limit_notice())?;
     let user = service.current_user().await?;
 
     match output.format() {

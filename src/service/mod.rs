@@ -7,6 +7,8 @@ mod mention;
 #[cfg(test)]
 mod test_support;
 
+use std::path::Path;
+
 use crate::client::{BacklogClient, RateLimitNotice};
 use crate::config::{self, LoadedConfig, ResolvedConfig};
 use crate::error::{BalomaError, ErrorKind};
@@ -64,31 +66,20 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn from_config(notice: RateLimitNotice) -> Result<Self, BalomaError> {
-        let loaded = config::load()?;
-        Self::from_loaded(&loaded, notice)
-    }
-
+    /// `cache_dir` は resolver キャッシュの置き場所。
     pub fn from_loaded(
         loaded: &LoadedConfig,
+        cache_dir: &Path,
         notice: RateLimitNotice,
     ) -> Result<Self, BalomaError> {
-        let resolved = loaded.resolve()?;
-        let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?
-            .with_rate_limit_notice(notice);
-        let resolver = Resolver::new(client.clone(), &resolved.space_url, &resolved.api_key);
-
-        Ok(Self {
-            client,
-            resolver,
-            resolved,
-        })
+        Self::new(loaded.resolve()?, cache_dir, notice)
     }
 
     /// 設定ファイルを経ずに認証情報だけで作る(`auth login` の確認用)。
     pub fn with_credentials(
         space_url: String,
         api_key: ApiKey,
+        cache_dir: &Path,
         notice: RateLimitNotice,
     ) -> Result<Self, BalomaError> {
         let resolved = ResolvedConfig {
@@ -98,10 +89,22 @@ impl Service {
             done_statuses: config::default_done_statuses(),
             permissions: PermissionLayers::default(),
         };
+        Self::new(resolved, cache_dir, notice)
+    }
+
+    fn new(
+        resolved: ResolvedConfig,
+        cache_dir: &Path,
+        notice: RateLimitNotice,
+    ) -> Result<Self, BalomaError> {
         let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?
             .with_rate_limit_notice(notice);
-        let resolver = Resolver::new(client.clone(), &resolved.space_url, &resolved.api_key);
-
+        let resolver = Resolver::new(
+            client.clone(),
+            cache_dir,
+            &resolved.space_url,
+            &resolved.api_key,
+        );
         Ok(Self {
             client,
             resolver,

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -272,13 +271,9 @@ impl Drop for Resolver {
 }
 
 impl Resolver {
-    pub fn new(client: BacklogClient, space_url: &str, api_key: &ApiKey) -> Self {
-        let path =
-            cache_file_path(space_url).unwrap_or_else(|| PathBuf::from(cache_file_name(space_url)));
-        Self::with_cache_path(client, path, api_key)
-    }
-
-    fn with_cache_path(client: BacklogClient, path: PathBuf, api_key: &ApiKey) -> Self {
+    /// キャッシュはスペースごとに `cache_dir` 配下のファイルへ保存する
+    pub fn new(client: BacklogClient, cache_dir: &Path, space_url: &str, api_key: &ApiKey) -> Self {
+        let path = cache_dir.join(cache_file_name(space_url));
         Self {
             client,
             cache: Mutex::new(ResolverCache::load(path, api_key)),
@@ -628,11 +623,6 @@ pub fn custom_field_item_id(field: &CustomFieldDef, item_name: &str) -> Result<u
     ))
 }
 
-fn cache_file_path(space_url: &str) -> Option<PathBuf> {
-    ProjectDirs::from("", "", "baloma")
-        .map(|dirs| dirs.cache_dir().join(cache_file_name(space_url)))
-}
-
 /// スペースごとにキャッシュファイルを分けるためのファイル名。スペース URL のホスト名を使う。
 /// ホストが取れない・不正な URL のときは "unknown" にまとめる(スペースを跨いだ取り違えは
 /// 起きない。取得できたキャッシュがあってもフィンガープリントの不一致で破棄されるため)
@@ -710,14 +700,14 @@ mod tests {
         ApiKey::new("test-key")
     }
 
-    /// 開発者の `~/.cache/baloma/` を読み書きしないよう、キャッシュは tempdir に置く
+    /// モックサーバーのホストに対応するキャッシュファイル
     fn cache_path(dir: &tempfile::TempDir) -> PathBuf {
-        dir.path().join("resolver.json")
+        dir.path().join(cache_file_name("http://127.0.0.1"))
     }
 
     fn resolver(server: &MockServer, dir: &tempfile::TempDir) -> Resolver {
         let client = BacklogClient::new(&server.base_url(), &test_api_key()).unwrap();
-        Resolver::with_cache_path(client, cache_path(dir), &test_api_key())
+        Resolver::new(client, dir.path(), &server.base_url(), &test_api_key())
     }
 
     fn mock_get<'a>(

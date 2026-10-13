@@ -11,6 +11,7 @@ use inquire::{Confirm, MultiSelect, Select};
 
 use super::permission::EditArgs;
 use crate::config::{self, ConfigLayer};
+use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::models::Project;
 use crate::output::{Output, format_permission_table_lines};
@@ -29,27 +30,33 @@ const HELP_FILTER: &str = "文字で絞り込み  ↑↓ 移動  Enter 選択  E
 const HELP_MULTI: &str = "↑↓ 移動  Space 切替  Enter 確定  Esc 中止";
 const PAGE_SIZE: usize = 10;
 
-pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaError> {
+pub(super) async fn run(
+    args: EditArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<i32, BalomaError> {
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         return Err(BalomaError::terminal_required());
     }
 
-    let loaded = config::load()?;
+    let loaded = config::load(&env.paths, &env.vars)?;
     let layers = loaded.permission_layers();
     let ui = Ui::new();
-    let cwd = std::env::current_dir().map_err(|error| {
-        BalomaError::internal_error(format!("カレントディレクトリを取得できません: {error}"))
-    })?;
-    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    let cwd = env
+        .paths
+        .cwd
+        .as_deref()
+        .ok_or_else(|| BalomaError::internal_error("カレントディレクトリを取得できません"))?;
     let paths = PathDisplay {
-        cwd: &cwd,
-        home: home.as_deref(),
+        cwd,
+        home: env.paths.home.as_deref(),
     };
 
-    let file = choose_layer(&args, &layers, &ui, &paths, output)?;
+    let global_path = config::global_config_file(&env.paths)?;
+    let file = choose_layer(&args, &layers, global_path, &ui, &paths, output)?;
     let selected = match args.target {
         Some(target) => Selected::Target(target),
-        None => choose_target(&loaded, &layers, file.layer, &ui, output).await?,
+        None => choose_target(&loaded, env, &layers, file.layer, &ui, output).await?,
     };
 
     let edit = match selected {
@@ -157,19 +164,15 @@ fn map_inquire(error: InquireError) -> BalomaError {
 fn choose_layer(
     args: &EditArgs,
     layers: &PermissionLayers,
+    global_path: &Path,
     ui: &Ui,
     paths: &PathDisplay<'_>,
     output: &Output,
 ) -> Result<LayerFile, BalomaError> {
-    let global_path = layers
-        .global_config_path()
-        .map(Path::to_path_buf)
-        .or_else(config::config_file_path)
-        .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
     let global = LayerFile {
         layer: ConfigLayer::Global,
         is_new: !global_path.exists(),
-        path: global_path,
+        path: global_path.to_path_buf(),
     };
     let local = local_file(
         layers.local_config_path(),
@@ -206,9 +209,10 @@ fn choose_layer(
 
 async fn fetch_projects(
     loaded: &config::LoadedConfig,
+    env: &Environment,
     output: &Output,
 ) -> Result<Vec<Project>, BalomaError> {
-    Service::from_loaded(loaded, output.rate_limit_notice())?
+    Service::from_loaded(loaded, &env.paths.cache_dir, output.rate_limit_notice())?
         .list_projects()
         .await
 }
@@ -222,12 +226,13 @@ enum Selected {
 /// 「個別設定を追加」を選んだときに返す。
 async fn choose_target(
     loaded: &config::LoadedConfig,
+    env: &Environment,
     layers: &PermissionLayers,
     layer: ConfigLayer,
     ui: &Ui,
     output: &Output,
 ) -> Result<Selected, BalomaError> {
-    let projects = fetch_projects(loaded, output).await;
+    let projects = fetch_projects(loaded, env, output).await;
     let keys = layer_project_keys(layers, layer);
     let names = projects
         .as_ref()

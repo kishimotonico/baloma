@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use super::{CLI_HELP_TEMPLATE, permission_edit};
 use crate::config;
+use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::output::{Output, OutputFormat, format_permission_table_lines};
 use crate::permission::{
@@ -69,16 +70,20 @@ pub fn command_path(command: &PermissionCommand) -> &'static str {
     }
 }
 
-pub async fn run(args: PermissionArgs, format: OutputFormat) -> Result<i32, BalomaError> {
+pub async fn run(
+    args: PermissionArgs,
+    env: &Environment,
+    format: OutputFormat,
+) -> Result<i32, BalomaError> {
     let output = Output::new(format);
     match args.command {
-        PermissionCommand::Show => show(&output).map(|_| 0),
-        PermissionCommand::Edit(args) => permission_edit::run(args, &output).await,
+        PermissionCommand::Show => show(env, &output).map(|_| 0),
+        PermissionCommand::Edit(args) => permission_edit::run(args, env, &output).await,
     }
 }
 
-fn show(output: &Output) -> Result<(), BalomaError> {
-    let layers = config::load()?.permission_layers();
+fn show(env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let layers = config::load(&env.paths, &env.vars)?.permission_layers();
 
     match output.format() {
         OutputFormat::Text => output.write_styled_lines(&show_text_lines(&layers)),

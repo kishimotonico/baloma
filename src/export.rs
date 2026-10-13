@@ -3,7 +3,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use directories::ProjectDirs;
 use futures::future::try_join_all;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -32,13 +31,6 @@ pub struct ExportedIssue {
 #[derive(Debug, Clone)]
 pub struct ExportResult {
     pub exports: Vec<ExportedIssue>,
-}
-
-/// 既定のエクスポート出力先 (`~/.cache/baloma/export/`)
-pub fn default_export_dir() -> PathBuf {
-    ProjectDirs::from("", "", "baloma")
-        .map(|dirs| dirs.cache_dir().join("export"))
-        .unwrap_or_else(|| PathBuf::from("export"))
 }
 
 pub async fn export_issues(

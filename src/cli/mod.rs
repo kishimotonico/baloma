@@ -7,7 +7,11 @@ mod stats;
 
 use clap::{Parser, Subcommand};
 
-use crate::output::OutputFormat;
+use crate::config;
+use crate::environment::Environment;
+use crate::error::BalomaError;
+use crate::output::{Output, OutputFormat};
+use crate::service::Service;
 
 /// clap の既定テンプレートは英語の見出しを含むため、見出しごと日本語で組み立てる。
 /// 組み込みの `-h` / `-V` も無効化して各コマンドで日本語の説明を定義している。
@@ -90,15 +94,21 @@ pub fn command_path(cli: &Cli) -> String {
     }
 }
 
-pub async fn run(cli: Cli) -> Result<i32, crate::error::BalomaError> {
+pub async fn run(cli: Cli, env: &Environment) -> Result<i32, BalomaError> {
     let format = cli.output_format();
     match cli.command {
-        Command::Auth(args) => auth::run(args, format).await,
-        Command::Permission(args) => permission::run(args, format).await,
-        Command::Issue(args) => issue::run(*args, format).await,
-        Command::Api(args) => api::run(args, format).await,
-        Command::Stats(args) => stats::run(args, format).await,
+        Command::Auth(args) => auth::run(args, env, format).await,
+        Command::Permission(args) => permission::run(args, env, format).await,
+        Command::Issue(args) => issue::run(*args, env, format).await,
+        Command::Api(args) => api::run(args, env, format).await,
+        Command::Stats(args) => stats::run(args, env, format).await,
     }
+}
+
+/// 設定を読み込んで Service を作る。
+fn open_service(env: &Environment, output: &Output) -> Result<Service, BalomaError> {
+    let loaded = config::load(&env.paths, &env.vars)?;
+    Service::from_loaded(&loaded, &env.paths.cache_dir, output.rate_limit_notice())
 }
 
 /// clap のパース失敗を `--json` のエラーエンベロープで返せるように変換する。

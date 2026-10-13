@@ -1,13 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
 use serde::Deserialize;
 use toml_edit::{DocumentMut, value};
 use url::Url;
 
 use crate::atomic_write;
+use crate::environment::{AppPaths, EnvVars};
 use crate::error::BalomaError;
 use crate::permission::{Permission, PermissionConfig, PermissionLayers, PermissionTarget};
 use crate::secrets::ApiKey;
@@ -121,35 +121,35 @@ impl LoadedConfig {
     }
 }
 
-pub fn config_file_path() -> Option<PathBuf> {
-    ProjectDirs::from("", "", "baloma").map(|dirs| dirs.config_dir().join("config.toml"))
-}
-
-pub fn load() -> Result<LoadedConfig, BalomaError> {
-    let global_path = config_file_path();
+pub fn load(paths: &AppPaths, env: &EnvVars) -> Result<LoadedConfig, BalomaError> {
+    let global_path = paths.config_file.as_deref();
     let file_content = global_path
-        .as_deref()
         .map(|path| read_optional_config(path, "設定ファイル"))
         .transpose()?
         .flatten();
-    let env = std::env::vars().collect::<HashMap<_, _>>();
-    let mut loaded = merge_config(file_content.as_deref(), &env, global_path.as_deref())?;
+    let mut loaded = merge_config(file_content.as_deref(), env, global_path)?;
     loaded.global_config_path = if file_content.is_some() {
-        global_path
+        global_path.map(Path::to_path_buf)
     } else {
         None
     };
-    if let Some((path, content)) = local_config_file()? {
+    if let Some((path, content)) = local_config_file(paths)? {
         apply_local_config(&mut loaded, &content, &path)?;
         loaded.local_config_path = Some(path);
     }
     Ok(loaded)
 }
 
-pub fn load_file_only() -> Result<Config, BalomaError> {
-    let path = config_file_path()
-        .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
-    let Some(content) = read_optional_config(&path, "設定ファイル")? else {
+/// グローバル設定ファイルのパス。書き込む操作のように、パスがないと進められないときに使う。
+pub fn global_config_file(paths: &AppPaths) -> Result<&Path, BalomaError> {
+    paths
+        .config_file
+        .as_deref()
+        .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))
+}
+
+pub fn load_file_only(path: &Path) -> Result<Config, BalomaError> {
+    let Some(content) = read_optional_config(path, "設定ファイル")? else {
         return Ok(Config::default());
     };
     parse_file_config(&content)
@@ -158,14 +158,7 @@ pub fn load_file_only() -> Result<Config, BalomaError> {
 /// `auth login` の保存。グローバル設定の `space_url` と `api_key` だけを更新し、
 /// ほかの設定(コメント・`[permissions]` など)はファイルの記述をそのまま残す。
 /// ファイルがなければ新規作成する。
-pub fn save_login(space_url: &str, api_key: &ApiKey) -> Result<PathBuf, BalomaError> {
-    let path = config_file_path()
-        .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
-    write_login_to_path(space_url, api_key, &path)?;
-    Ok(path)
-}
-
-fn write_login_to_path(space_url: &str, api_key: &ApiKey, path: &Path) -> Result<(), BalomaError> {
+pub fn save_login(space_url: &str, api_key: &ApiKey, path: &Path) -> Result<(), BalomaError> {
     let mut doc = read_document(path)?;
     doc["space_url"] = value(space_url);
     doc["api_key"] = value(api_key.expose());
@@ -174,14 +167,7 @@ fn write_login_to_path(space_url: &str, api_key: &ApiKey, path: &Path) -> Result
 
 /// `auth logout` の保存。グローバル設定の `api_key` キーだけを削除する
 /// (`space_url` を含むほかの設定は残す)。
-pub fn remove_api_key_from_file() -> Result<bool, BalomaError> {
-    let Some(path) = config_file_path() else {
-        return Ok(false);
-    };
-    remove_api_key_from_path(&path)
-}
-
-fn remove_api_key_from_path(path: &Path) -> Result<bool, BalomaError> {
+pub fn remove_api_key(path: &Path) -> Result<bool, BalomaError> {
     let Some(content) = read_optional_config(path, "設定ファイル")? else {
         return Ok(false);
     };
@@ -315,7 +301,7 @@ fn permissions_table_mut(
 /// (`[permissions]` の設定エラーがどのファイルの誤りかを示すため)。
 pub fn merge_config(
     file_content: Option<&str>,
-    env: &HashMap<String, String>,
+    env: &EnvVars,
     file_path: Option<&Path>,
 ) -> Result<LoadedConfig, BalomaError> {
     let file_config = match file_content {
@@ -346,15 +332,15 @@ pub fn merge_config(
         }
     }
 
-    if let Some(url) = env.get(ENV_SPACE_URL).and_then(|v| non_empty(v)) {
+    if let Some(url) = env.get(ENV_SPACE_URL).and_then(non_empty) {
         loaded.config.space_url = Some(normalize_space_url(&url)?);
         loaded.space_url_source = Some(ConfigSource::Env);
     }
-    if let Some(api_key) = env.get(ENV_API_KEY).and_then(|v| non_empty(v)) {
+    if let Some(api_key) = env.get(ENV_API_KEY).and_then(non_empty) {
         loaded.config.api_key = Some(ApiKey::new(api_key));
         loaded.api_key_source = Some(ConfigSource::Env);
     }
-    if let Some(project) = env.get(ENV_DEFAULT_PROJECT).and_then(|v| non_empty(v)) {
+    if let Some(project) = env.get(ENV_DEFAULT_PROJECT).and_then(non_empty) {
         loaded.config.default_project = Some(project);
         loaded.default_project_source = Some(ConfigSource::Env);
     }
@@ -396,14 +382,13 @@ fn read_optional_config(path: &Path, label: &str) -> Result<Option<String>, Balo
 
 /// カレントディレクトリから探索を始め、見つかった `.baloma.toml` とその内容を返す。
 /// 空のファイル(トリムして空文字)は「見つからなかった」のと同じ扱いにする。
-fn local_config_file() -> Result<Option<(PathBuf, String)>, BalomaError> {
-    let start = std::env::current_dir().map_err(|error| {
+fn local_config_file(paths: &AppPaths) -> Result<Option<(PathBuf, String)>, BalomaError> {
+    let start = paths.cwd.as_deref().ok_or_else(|| {
         BalomaError::config_invalid(format!(
-            "{LOCAL_CONFIG_FILE} の場所を解決できません: {error}"
+            "{LOCAL_CONFIG_FILE} の場所を解決できません: カレントディレクトリを取得できません"
         ))
     })?;
-    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
-    let Some(path) = find_local_config_path(&start, home.as_deref()) else {
+    let Some(path) = find_local_config_path(start, paths.home.as_deref()) else {
         return Ok(None);
     };
     let content = read_optional_config(&path, LOCAL_CONFIG_FILE)?;
@@ -524,7 +509,7 @@ fn attach_config_path(mut error: BalomaError, path: Option<&Path>) -> BalomaErro
 pub(crate) fn merge_config_with_local(
     file_content: Option<&str>,
     local_content: Option<&str>,
-    env: &HashMap<String, String>,
+    env: &EnvVars,
 ) -> Result<LoadedConfig, BalomaError> {
     let mut loaded = merge_config(file_content, env, None)?;
     if let Some(content) = local_content.filter(|content| !content.trim().is_empty()) {
@@ -593,10 +578,8 @@ pub fn normalize_space_url(input: &str) -> Result<String, BalomaError> {
 mod tests {
     use super::*;
 
-    fn env(map: &[(&str, &str)]) -> HashMap<String, String> {
-        map.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+    fn env(map: &[(&str, &str)]) -> EnvVars {
+        map.iter().copied().collect()
     }
 
     #[test]
@@ -957,7 +940,7 @@ default = ["issue:read", "comment:read"]
         let path = directory.path().join("config.toml");
         fs::write(&path, FIXTURE_CONFIG).unwrap();
 
-        write_login_to_path("https://new.backlog.com", &ApiKey::new("new-key"), &path).unwrap();
+        save_login("https://new.backlog.com", &ApiKey::new("new-key"), &path).unwrap();
 
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains(r#"space_url = "https://new.backlog.com""#));
@@ -979,7 +962,7 @@ default = ["issue:read", "comment:read"]
         let directory = isolated_tempdir();
         let path = directory.path().join("config.toml");
 
-        write_login_to_path("https://new.backlog.com", &ApiKey::new("new-key"), &path).unwrap();
+        save_login("https://new.backlog.com", &ApiKey::new("new-key"), &path).unwrap();
 
         let parsed = parse_file_config(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(parsed.space_url.as_deref(), Some("https://new.backlog.com"));
@@ -992,7 +975,7 @@ default = ["issue:read", "comment:read"]
         let path = directory.path().join("config.toml");
         fs::write(&path, FIXTURE_CONFIG).unwrap();
 
-        let removed = remove_api_key_from_path(&path).unwrap();
+        let removed = remove_api_key(&path).unwrap();
         assert!(removed);
 
         let content = fs::read_to_string(&path).unwrap();
@@ -1011,7 +994,7 @@ default = ["issue:read", "comment:read"]
         let path = directory.path().join("config.toml");
         fs::write(&path, "space_url = \"https://old.backlog.com\"\n").unwrap();
 
-        let removed = remove_api_key_from_path(&path).unwrap();
+        let removed = remove_api_key(&path).unwrap();
         assert!(!removed);
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -1024,7 +1007,7 @@ default = ["issue:read", "comment:read"]
         let directory = isolated_tempdir();
         let path = directory.path().join("config.toml");
 
-        let removed = remove_api_key_from_path(&path).unwrap();
+        let removed = remove_api_key(&path).unwrap();
         assert!(!removed);
         assert!(!path.exists());
     }
@@ -1402,8 +1385,8 @@ default = ["issue:read", "comment:read"]
         fs::write(&marker, "keep me").unwrap();
 
         // ディレクトリを設定ファイルとして読もうとして失敗する(既存の内容は保持される)
-        let error = write_login_to_path("https://example.backlog.com", &ApiKey::new("key"), &path)
-            .unwrap_err();
+        let error =
+            save_login("https://example.backlog.com", &ApiKey::new("key"), &path).unwrap_err();
 
         assert_eq!(error.code(), "config_invalid");
         assert_eq!(fs::read_to_string(marker).unwrap(), "keep me");

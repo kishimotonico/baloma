@@ -758,7 +758,7 @@ mod tests {
         // count+1 件返ると has_more=true で count 件に切り詰める
         let server = MockServer::start();
         project_mocks(&server);
-        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let issues: Vec<_> = (1..=21)
             .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
@@ -798,7 +798,7 @@ mod tests {
         // count 件以下なら has_more=false
         let server = MockServer::start();
         project_mocks(&server);
-        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let issues: Vec<_> = (1..=5)
             .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
@@ -837,7 +837,7 @@ mod tests {
     async fn list_issues_count_100_probes_next_page_and_detects_more() {
         let server = MockServer::start();
         project_mocks(&server);
-        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let issues: Vec<_> = (1..=100)
             .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
@@ -888,7 +888,7 @@ mod tests {
     async fn list_issues_count_100_is_not_more_at_exact_boundary() {
         let server = MockServer::start();
         project_mocks(&server);
-        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let issues: Vec<_> = (1..=100)
             .map(|i| issue_json(&format!("PROJ-{i}"), i as u64))
@@ -938,7 +938,7 @@ mod tests {
     async fn list_issues_include_done_does_not_filter_by_status() {
         let server = MockServer::start();
         project_mocks(&server);
-        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -1008,7 +1008,7 @@ mod tests {
             then.status(200).json_body(json!([]));
         });
 
-        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let result = service
             .list_issues(IssueListInput {
@@ -1031,7 +1031,7 @@ mod tests {
     async fn list_issues_explicit_status_ignores_done_filter() {
         let server = MockServer::start();
         project_mocks(&server);
-        let (_env_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(GET)
@@ -1064,7 +1064,7 @@ mod tests {
     async fn create_issue_defaults_priority_to_medium() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -1108,7 +1108,7 @@ mod tests {
     async fn create_issue_resolves_type_priority_and_assignee() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -1149,7 +1149,7 @@ mod tests {
     async fn create_issue_sends_custom_fields_by_type() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -1208,7 +1208,7 @@ mod tests {
     async fn create_issue_rejects_multiple_values_for_single_field() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let err = service
             .create_issue(IssueCreateInput {
@@ -1243,7 +1243,7 @@ mod tests {
     async fn create_issue_sends_parent_and_dates() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         server.mock(|when, then| {
             when.method(GET)
@@ -1291,7 +1291,7 @@ mod tests {
     async fn create_issue_clears_parent_and_dates_with_empty_string() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(POST)
@@ -1332,7 +1332,7 @@ mod tests {
     async fn create_issue_rejects_invalid_due_date() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let err = service
             .create_issue(IssueCreateInput {
@@ -1365,7 +1365,7 @@ mod tests {
     async fn update_issue_resolves_resolution_and_sends_id_zero() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -1405,7 +1405,7 @@ mod tests {
     async fn update_issue_resolution_not_found_lists_candidates() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let err = service
             .update_issue(IssueUpdateInput {
@@ -1441,7 +1441,7 @@ mod tests {
     async fn update_issue_clears_resolution_with_empty_string() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -1482,7 +1482,7 @@ mod tests {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -1515,7 +1515,7 @@ mod tests {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
             when.method(PATCH)
@@ -1540,7 +1540,7 @@ mod tests {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let err = service
             .update_issue(attr_update_input(IssueAttrs {
@@ -1574,7 +1574,7 @@ mod tests {
         let server = MockServer::start();
         write_project_mocks(&server);
         write_attr_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
 
         let err = service
             .update_issue(attr_update_input(IssueAttrs {
@@ -1600,7 +1600,7 @@ mod tests {
     async fn create_issue_sends_uploaded_attachment_ids() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         let upload = mock_upload(&server);
 
@@ -1626,7 +1626,7 @@ mod tests {
     async fn create_issue_rejects_unregistered_attachment() {
         let server = MockServer::start();
         write_project_mocks(&server);
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         mock_upload(&server);
         server.mock(|when, then| {
@@ -1648,7 +1648,7 @@ mod tests {
     #[tokio::test]
     async fn create_issue_validates_attachment_before_any_request() {
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         let empty = dir.path().join("empty.txt");
         std::fs::write(&empty, b"").unwrap();
@@ -1666,7 +1666,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_with_only_attach_is_a_change() {
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/PROJ-99/attachments");
@@ -1698,7 +1698,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_sends_comment_and_attachment_in_one_request() {
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/PROJ-99/attachments");
@@ -1729,7 +1729,7 @@ mod tests {
     async fn update_issue_rejects_unregistered_attachment() {
         // 既存の添付だけが残り、送った添付が黙って無視された場合
         let server = MockServer::start();
-        let (_guard, _home, service) = service_with_isolated_cache(&server).await;
+        let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/PROJ-99/attachments");
