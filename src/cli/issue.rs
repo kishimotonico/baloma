@@ -623,7 +623,7 @@ fn parse_custom_fields(fields: &[String]) -> Result<Vec<CustomFieldAssignment>, 
 }
 
 async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let result = service
         .list_issues(IssueListInput {
             project: args.project,
@@ -666,7 +666,7 @@ async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
 }
 
 async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let issue = service.get_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
@@ -682,7 +682,7 @@ async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
 }
 
 async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let description = resolve_body_content(args.body, args.body_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
 
@@ -724,7 +724,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
         return Err(BalomaError::no_changes_specified());
     }
 
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let description = resolve_body_content(args.body, args.body_file).await?;
     let comment = resolve_body_content(args.comment, args.comment_file).await?;
     let fields = parse_custom_fields(&args.fields)?;
@@ -771,7 +771,7 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
 }
 
 async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let result = service
         .list_comments(CommentListInput {
             issue_key: args.issue_key,
@@ -813,7 +813,7 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
         )
     })?;
 
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let result = service
         .add_comment(CommentAddInput {
             issue_key: args.issue_key,
@@ -844,7 +844,7 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
 async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), BalomaError> {
     let content = resolve_body_content(args.body, args.body_file).await?;
 
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let result = service
         .edit_comment(CommentEditInput {
             issue_key: args.issue_key.clone(),
@@ -895,7 +895,7 @@ fn report_unresolved_mentions(output: &Output, unresolved: &[Unresolved], fix_co
 }
 
 async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let result = service
         .list_attachments(AttachmentListInput {
             issue_key: args.issue_key,
@@ -917,7 +917,7 @@ async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), Baloma
 }
 
 async fn attach_add(args: AttachAddArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let result = service
         .add_attachments(AttachAddInput {
             issue_key: args.issue_key,
@@ -937,7 +937,7 @@ async fn attach_add(args: AttachAddArgs, output: &Output) -> Result<(), BalomaEr
 }
 
 async fn issue_export(args: ExportArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let output_dir = args.output.unwrap_or_else(default_export_dir);
 
     let result = export_issues(
@@ -974,7 +974,7 @@ async fn issue_export(args: ExportArgs, output: &Output) -> Result<(), BalomaErr
 }
 
 async fn attach_download(args: AttachDownloadArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let result = service
         .download_attachments(AttachmentDownloadInput {
             issue_key: args.issue_key,

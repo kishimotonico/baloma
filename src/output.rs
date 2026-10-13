@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use anstyle::{AnsiColor, Color, Style};
 use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
+use crate::client::RateLimitNotice;
 use crate::error::{ApiSubError, BalomaError};
 use crate::models::{Attachment, Comment, Issue, sanitize_single_line};
 use crate::permission::{
@@ -89,6 +92,7 @@ fn write_stdout_bytes(bytes: &[u8]) -> Result<(), BalomaError> {
     }
 }
 
+#[derive(Clone)]
 pub struct Output {
     format: OutputFormat,
 }
@@ -165,6 +169,16 @@ impl Output {
 
     pub fn note(&self, message: impl AsRef<str>) {
         eprintln!("{}", message.as_ref());
+    }
+
+    /// client がレート制限で待機するときに、待機秒数を note として知らせる。
+    pub fn rate_limit_notice(&self) -> RateLimitNotice {
+        let output = self.clone();
+        Arc::new(move |wait_secs| {
+            output.note(format!(
+                "レート制限に達しました。{wait_secs} 秒待機して再試行します…"
+            ));
+        })
     }
 
     /// ANSI の装飾付きの行を stderr へ書き出す。装飾の除去は anstream に任せる。

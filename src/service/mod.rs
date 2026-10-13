@@ -7,7 +7,7 @@ mod mention;
 #[cfg(test)]
 mod test_support;
 
-use crate::client::BacklogClient;
+use crate::client::{BacklogClient, RateLimitNotice};
 use crate::config::{self, LoadedConfig, ResolvedConfig};
 use crate::error::{BalomaError, ErrorKind};
 pub use crate::issue_key::{ClearableIssueKey, IssueKey};
@@ -64,14 +64,18 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn from_config() -> Result<Self, BalomaError> {
+    pub fn from_config(notice: RateLimitNotice) -> Result<Self, BalomaError> {
         let loaded = config::load()?;
-        Self::from_loaded(&loaded)
+        Self::from_loaded(&loaded, notice)
     }
 
-    pub fn from_loaded(loaded: &LoadedConfig) -> Result<Self, BalomaError> {
+    pub fn from_loaded(
+        loaded: &LoadedConfig,
+        notice: RateLimitNotice,
+    ) -> Result<Self, BalomaError> {
         let resolved = loaded.resolve()?;
-        let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?;
+        let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?
+            .with_rate_limit_notice(notice);
         let resolver = Resolver::new(client.clone(), &resolved.space_url, &resolved.api_key);
 
         Ok(Self {
@@ -82,7 +86,11 @@ impl Service {
     }
 
     /// 設定ファイルを経ずに認証情報だけで作る(`auth login` の確認用)。
-    pub fn with_credentials(space_url: String, api_key: ApiKey) -> Result<Self, BalomaError> {
+    pub fn with_credentials(
+        space_url: String,
+        api_key: ApiKey,
+        notice: RateLimitNotice,
+    ) -> Result<Self, BalomaError> {
         let resolved = ResolvedConfig {
             space_url,
             api_key,
@@ -90,7 +98,8 @@ impl Service {
             done_statuses: config::default_done_statuses(),
             permissions: PermissionLayers::default(),
         };
-        let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?;
+        let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?
+            .with_rate_limit_notice(notice);
         let resolver = Resolver::new(client.clone(), &resolved.space_url, &resolved.api_key);
 
         Ok(Self {

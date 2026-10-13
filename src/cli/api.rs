@@ -61,7 +61,7 @@ pub async fn run(args: ApiArgs, format: OutputFormat) -> Result<i32, BalomaError
 }
 
 async fn api_request(args: ApiArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+    let service = Service::from_config(output.rate_limit_notice())?;
     let params = parse_api_params(&args.params)?;
     let response = service
         .api_request(ApiRequestInput {
