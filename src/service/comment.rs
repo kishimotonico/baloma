@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use super::attachment::{AttachedFile, attachment_id_params, validate_attachment_files};
 use super::attachment::{AttachmentOperation, not_registered};
 use super::{
-    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, MAX_COUNT, PAGE_SIZE, Service,
-    clamp_count, with_issue_context,
+    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, PAGE_SIZE, Service,
+    with_issue_context,
 };
 use crate::client::Param;
 use crate::error::{BalomaError, ErrorKind, Reason};
@@ -47,8 +47,7 @@ fn after_body_updated(err: BalomaError) -> BalomaError {
 #[derive(Debug, Clone)]
 pub struct CommentListInput {
     pub issue_key: IssueKey,
-    pub count: u32,
-    pub all: bool,
+    pub limit: Limit,
 }
 
 #[derive(Debug, Clone)]
@@ -98,15 +97,17 @@ impl Service {
         let issue_key = input.issue_key.clone();
         self.permissions()
             .check_project(issue_key.project_key(), &[COMMENT_READ])?;
-        let count = clamp_count(input.count);
 
-        if input.all {
-            let comments = self.fetch_all_comments(&issue_key).await?;
-            return Ok(CommentListResult {
-                comments,
-                has_more: false,
-            });
-        }
+        let count = match input.limit {
+            Limit::All => {
+                let comments = self.fetch_all_comments(&issue_key).await?;
+                return Ok(CommentListResult {
+                    comments,
+                    has_more: false,
+                });
+            }
+            Limit::First(count) => count.get(),
+        };
 
         let request_count = count.saturating_add(1).min(MAX_COUNT);
         let params = vec![
@@ -616,8 +617,7 @@ mod tests {
         let result = service
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
-                count: 20,
-                all: false,
+                limit: first(20),
             })
             .await
             .unwrap();
@@ -647,8 +647,7 @@ mod tests {
         let result = service
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
-                count: 20,
-                all: false,
+                limit: first(20),
             })
             .await
             .unwrap();
@@ -686,8 +685,7 @@ mod tests {
         let result = service
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
-                count: 100,
-                all: false,
+                limit: first(100),
             })
             .await
             .unwrap();
@@ -726,8 +724,7 @@ mod tests {
         let result = service
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
-                count: 100,
-                all: false,
+                limit: first(100),
             })
             .await
             .unwrap();

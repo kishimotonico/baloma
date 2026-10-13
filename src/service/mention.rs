@@ -90,7 +90,7 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use crate::service::test_support::*;
-    use crate::service::{CommentAddInput, IssueCreateInput};
+    use crate::service::{CommentAddInput, IssueFields};
 
     struct MentionMocks<'a> {
         project: httpmock::Mock<'a>,
@@ -425,25 +425,12 @@ mod tests {
         });
         let service = service_for(&server);
 
-        let result = service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "@sato の件".to_string(),
-                description: Some("@sato お願いします @unknown".to_string()),
-                priority: None,
-                assignee: None,
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
-                notify: vec![],
-                no_mention: false,
-            })
-            .await
-            .unwrap();
+        let mut input = create_input(IssueFields {
+            description: Some("@sato お願いします @unknown".to_string()),
+            ..Default::default()
+        });
+        input.summary = "@sato の件".to_string();
+        let result = service.create_issue(input).await.unwrap();
 
         create.assert();
         assert_eq!(result.unresolved_mentions, vec![not_found("@unknown")]);
@@ -461,9 +448,10 @@ mod tests {
         });
         let service = service_for(&server);
 
-        let mut input = update_input_with_summary("");
-        input.summary = None;
-        input.description = Some("@開発チーム 確認".to_string());
+        let input = update_input(IssueFields {
+            description: Some("@開発チーム 確認".to_string()),
+            ..Default::default()
+        });
         let result = service.update_issue(input).await.unwrap();
 
         patch.assert();
@@ -509,10 +497,11 @@ mod tests {
             then.status(200).json_body(created_issue_json());
         });
 
-        let mut input = update_input_with_summary("");
-        input.summary = None;
+        let mut input = update_input(IssueFields {
+            notify: vec!["sato".to_string()],
+            ..Default::default()
+        });
         input.comment = Some("確認お願いします".to_string());
-        input.notify = vec!["sato".to_string()];
         service.update_issue(input).await.unwrap();
 
         mock.assert();
@@ -582,22 +571,10 @@ mod tests {
         });
 
         service
-            .create_issue(IssueCreateInput {
-                project: Some("PROJ".parse().unwrap()),
-                issue_type: "タスク".to_string(),
-                summary: "新機能".to_string(),
-                description: None,
-                priority: None,
-                assignee: None,
-                parent: None,
-                start_date: None,
-                due_date: None,
-                fields: vec![],
-                attrs: Default::default(),
-                attachment_paths: vec![],
+            .create_issue(create_input(IssueFields {
                 notify: vec!["佐藤 太郎".to_string(), "yamada".to_string()],
-                no_mention: false,
-            })
+                ..Default::default()
+            }))
             .await
             .unwrap();
 
@@ -620,7 +597,7 @@ mod tests {
         });
 
         let mut input = update_input_with_summary("新件名");
-        input.notify = vec!["sato".to_string(), "@me".to_string()];
+        input.fields.notify = vec!["sato".to_string(), "@me".to_string()];
         service.update_issue(input).await.unwrap();
 
         mock.assert();
@@ -637,9 +614,10 @@ mod tests {
             then.status(200).json_body(created_issue_json());
         });
 
-        let mut input = update_input_with_summary("");
-        input.summary = None;
-        input.notify = vec!["sato".to_string()];
+        let input = update_input(IssueFields {
+            notify: vec!["sato".to_string()],
+            ..Default::default()
+        });
         let err = service.update_issue(input).await.unwrap_err();
 
         assert_eq!(err.kind, ErrorKind::InvalidRequest);

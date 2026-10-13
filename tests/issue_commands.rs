@@ -1346,7 +1346,8 @@ fn issue_create_rejects_invalid_due_date() {
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("期限日の書式が不正です"));
+    assert!(stderr.contains("--due-date"));
+    assert!(stderr.contains("日付の書式が不正です: 2026-9-30"));
 }
 
 #[test]

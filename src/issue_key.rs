@@ -93,26 +93,6 @@ fn parse(s: &str) -> Option<IssueKey> {
     })
 }
 
-/// `--parent` のように、課題キーの指定と「空文字でクリア」を両方受け付ける引数。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClearableIssueKey {
-    /// 空文字が指定された(クリア指定)。
-    Clear,
-    Key(IssueKey),
-}
-
-impl FromStr for ClearableIssueKey {
-    type Err = IssueKeyParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s.is_empty() {
-            Ok(ClearableIssueKey::Clear)
-        } else {
-            IssueKey::from_str(s).map(ClearableIssueKey::Key)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,24 +162,5 @@ mod tests {
             baloma_err.hint.as_deref(),
             Some("PROJ-123 のような形式で指定してください")
         );
-    }
-
-    #[test]
-    fn clearable_issue_key_accepts_empty_as_clear() {
-        assert_eq!(
-            "".parse::<ClearableIssueKey>().unwrap(),
-            ClearableIssueKey::Clear
-        );
-    }
-
-    #[test]
-    fn clearable_issue_key_accepts_valid_key() {
-        let parsed = "PROJ-1".parse::<ClearableIssueKey>().unwrap();
-        assert_eq!(parsed, ClearableIssueKey::Key("PROJ-1".parse().unwrap()));
-    }
-
-    #[test]
-    fn clearable_issue_key_rejects_invalid_key() {
-        assert!("../x".parse::<ClearableIssueKey>().is_err());
     }
 }

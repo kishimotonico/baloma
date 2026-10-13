@@ -104,6 +104,49 @@ pub struct CustomFieldDef {
     pub items: Vec<Named>,
 }
 
+impl CustomFieldDef {
+    pub fn field_type(&self) -> CustomFieldType {
+        CustomFieldType::from(self.type_id)
+    }
+}
+
+/// カスタム属性の型(Backlog の `typeId`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomFieldType {
+    Text,
+    TextArea,
+    Numeric,
+    Date,
+    SingleList,
+    MultipleList,
+    Checkbox,
+    Radio,
+    /// Backlog が後から増やした型
+    Unknown(u64),
+}
+
+impl From<u64> for CustomFieldType {
+    fn from(type_id: u64) -> Self {
+        match type_id {
+            1 => Self::Text,
+            2 => Self::TextArea,
+            3 => Self::Numeric,
+            4 => Self::Date,
+            5 => Self::SingleList,
+            6 => Self::MultipleList,
+            7 => Self::Checkbox,
+            8 => Self::Radio,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+impl CustomFieldType {
+    pub fn allows_multiple(self) -> bool {
+        matches!(self, Self::MultipleList | Self::Checkbox)
+    }
+}
+
 impl From<models::CustomFieldDefinition> for CustomFieldDef {
     fn from(field: models::CustomFieldDefinition) -> Self {
         Self {

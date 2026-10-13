@@ -1,4 +1,7 @@
 mod api_error;
+mod issue_write;
+
+pub use issue_write::{CustomFieldValues, IssueWrite};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -249,17 +252,17 @@ impl BacklogClient {
         self.dispatch(method, &url, &body).await
     }
 
-    pub async fn create_issue(&self, params: &[Param]) -> Result<Issue, BalomaError> {
-        self.post_form("issues", params).await
+    pub async fn create_issue(&self, issue: &IssueWrite) -> Result<Issue, BalomaError> {
+        self.post_form("issues", &issue.to_params()).await
     }
 
     pub async fn update_issue(
         &self,
         issue_key: &IssueKey,
-        params: &[Param],
+        issue: &IssueWrite,
     ) -> Result<Issue, BalomaError> {
         let path = format!("issues/{issue_key}");
-        self.patch_form(&path, params).await
+        self.patch_form(&path, &issue.to_params()).await
     }
 
     pub async fn add_comment(
@@ -820,15 +823,17 @@ mod tests {
         });
 
         let client = client_for(&server);
-        let params = [
-            Param::new("projectId", "1"),
-            Param::new("summary", "件名"),
-            Param::new("attachmentId[]", "100"),
-            Param::new("attachmentId[]", "100"),
-            Param::new("customField_1", "a"),
-            Param::new("customField_1", "a"),
-        ];
-        let issue = client.create_issue(&params).await.unwrap();
+        let write = IssueWrite {
+            project_id: Some(1),
+            summary: Some("件名".to_string()),
+            custom_fields: vec![CustomFieldValues {
+                id: 1,
+                values: vec!["a".to_string(), "a".to_string()],
+            }],
+            attachment_ids: vec![100, 100],
+            ..Default::default()
+        };
+        let issue = client.create_issue(&write).await.unwrap();
         assert_eq!(issue.issue_key, "PROJ-1");
         mock.assert();
     }
