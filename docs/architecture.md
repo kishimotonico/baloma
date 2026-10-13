@@ -142,6 +142,7 @@ baloma/
 
 - tracing-subscriber の初期化。ログファイル(仕様は [cli-design.md](cli-design.md) のログを参照)を起動時に日付名で開き、14日より古いログを削除する。ファイル向けレイヤーは JSON Lines 形式
 - 短命な CLI なのでプロセス内ローテーションはせず、書き込みも同期で行う。tracing-appender は使わない(non-blocking writer は `process::exit` で flush されない問題があり、ファイルパーミッションも制御できないため)。main は `ExitCode` を返す構成にし、exit 前にデストラクタが走ることを保証する
+- stats が集計の前提にするログ書式(HTTP 応答・失敗のメッセージ、ルートスパンの名前、コマンド名とステータスのフィールド名)は logging の定数で、HTTP ログの記録も logging の関数が担う(client はそれを呼ぶ)
 - ディレクトリは 0700、ファイルは作成時から 0600 で開く(後から chmod しない)
 - 全ログ行にルートスパン(`invocation`)として実行相関 ID とコマンド名を付与する。ID は `RandomState` の乱数シードから作る8桁の16進で、依存クレートを増やさずに実行ごとへ十分ばらける
 - service / resolver の主要関数は `#[tracing::instrument(skip_all)]` で計装し、HTTP ログの行がどの操作から発生したかをスパン文脈で示す。引数の自動記録は使わず、明示したフィールドのみ載せる(シークレットや長文本文の混入を防ぐ)。名前→ID 解決はキャッシュヒットか API 問い合わせかを DEBUG で記録する

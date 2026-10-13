@@ -2,6 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use jiff::civil::Date;
 use jiff::{ToSpan, Zoned};
@@ -22,16 +23,7 @@ pub fn init(verbose: bool, log_dir: Option<&Path>, filter: Option<&str>) {
             let env_filter = filter
                 .and_then(|filter| EnvFilter::try_new(filter).ok())
                 .unwrap_or_else(|| EnvFilter::new("info"));
-            Some(
-                fmt::layer()
-                    .json()
-                    .flatten_event(true)
-                    .with_span_list(true)
-                    .with_current_span(false)
-                    .with_ansi(false)
-                    .with_writer(Mutex::new(file))
-                    .with_filter(env_filter),
-            )
+            Some(json_file_layer(file).with_filter(env_filter))
         }
         Err(e) => {
             eprintln!("警告: ログファイルを使えないため、ログを記録しません: {e}");
@@ -51,10 +43,58 @@ pub fn init(verbose: bool, log_dir: Option<&Path>, filter: Option<&str>) {
         .try_init();
 }
 
+/// ログファイルの書式(JSON Lines。イベントのフィールドは行の直下、スパンは `spans` の配列)。
+/// stats がこの書式と下の定数・記録関数を前提に集計する。
+fn json_file_layer<S>(file: File) -> impl tracing_subscriber::Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fmt::layer()
+        .json()
+        .flatten_event(true)
+        .with_span_list(true)
+        .with_current_span(false)
+        .with_ansi(false)
+        .with_writer(Mutex::new(file))
+}
+
+/// ルートスパンの名前
+pub(crate) const INVOCATION_SPAN: &str = "invocation";
+/// ルートスパンのコマンド名のフィールド(`invocation_span` と同じ名前)
+pub(crate) const COMMAND_FIELD: &str = "command";
+/// HTTP 応答のログのメッセージ
+pub(crate) const HTTP_REQUEST_MESSAGE: &str = "HTTP request";
+/// HTTP リクエスト自体の失敗のログのメッセージ
+pub(crate) const HTTP_REQUEST_FAILED_MESSAGE: &str = "HTTP request failed";
+/// HTTP 応答のログのステータスのフィールド(`log_http_response` と同じ名前)
+pub(crate) const STATUS_FIELD: &str = "status";
+
 /// 全ログ行に付与するルートスパン。複数プロセスが同じ日付ファイルへ
 /// 追記しても、実行単位でログ行を追えるようにする。
 pub fn invocation_span(command: &str) -> tracing::Span {
-    tracing::info_span!("invocation", id = %invocation_id(), command = command)
+    tracing::info_span!(INVOCATION_SPAN, id = %invocation_id(), command = command)
+}
+
+pub(crate) fn log_http_response(method: &str, path: &str, status: u16, elapsed: Duration) {
+    tracing::info!(
+        method = method,
+        path = path,
+        status = status,
+        elapsed_ms = elapsed.as_millis() as u64,
+        "{}",
+        HTTP_REQUEST_MESSAGE
+    );
+}
+
+pub(crate) fn log_http_failure(method: &str, path: &str, elapsed: Duration, error: &str) {
+    tracing::warn!(
+        method = method,
+        path = path,
+        elapsed_ms = elapsed.as_millis() as u64,
+        error = %error,
+        "{}",
+        HTTP_REQUEST_FAILED_MESSAGE
+    );
 }
 
 fn invocation_id() -> String {
@@ -148,6 +188,22 @@ pub(crate) fn parse_log_date(file_name: &str) -> Option<Date> {
     date_part.parse().ok()
 }
 
+/// `invocation_span("api")` の中で `emit` が出したログを、本番と同じ書式で `path` へ書く。
+/// グローバルの subscriber を差し替えると同じテストバイナリの他のテストに影響するので、
+/// `emit` の間だけ有効な subscriber を使う。
+#[cfg(test)]
+pub(crate) fn write_test_log(path: &Path, emit: impl FnOnce()) {
+    let file_layer =
+        json_file_layer(open_log_file(path).unwrap()).with_filter(EnvFilter::new("info"));
+    let subscriber = tracing_subscriber::registry().with(file_layer);
+    tracing::subscriber::with_default(subscriber, || {
+        let span = invocation_span("api");
+        let _guard = span.enter();
+        log_startup();
+        emit();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,57 +291,34 @@ mod tests {
         create_log_dir(temp.path()).unwrap();
     }
 
-    /// stats はこの書式を前提に集計するため、フィールド構成を固定する。
-    /// グローバルの subscriber を差し替えると同じテストバイナリの他のテストに
-    /// 影響するので、このテストの間だけ有効な subscriber を使う。
     #[test]
-    fn json_file_log_includes_invocation_span_and_flattened_http_fields() {
-        use std::sync::Mutex;
-
-        use tracing_subscriber::{EnvFilter, fmt, prelude::*};
-
+    fn http_log_lines_use_the_published_names() {
         let temp = tempfile::tempdir().unwrap();
         let log_path = temp.path().join("baloma-2026-08-14.log");
-        let file = open_log_file(&log_path).unwrap();
-
-        let file_layer = fmt::layer()
-            .json()
-            .flatten_event(true)
-            .with_span_list(true)
-            .with_current_span(false)
-            .with_ansi(false)
-            .with_writer(Mutex::new(file))
-            .with_filter(EnvFilter::new("info"));
-
-        let subscriber = tracing_subscriber::registry().with(file_layer);
-        tracing::subscriber::with_default(subscriber, || {
-            let span = invocation_span("api");
-            let _guard = span.enter();
-            tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
-            tracing::info!(
-                method = "GET",
-                path = "/api/v2/users",
-                status = 404_u16,
-                elapsed_ms = 42_u64,
-                "HTTP request"
-            );
+        write_test_log(&log_path, || {
+            log_http_response("GET", "/api/v2/users", 404, Duration::from_millis(42));
+            log_http_failure("GET", "/api/v2/users", Duration::from_millis(7), "timeout");
         });
 
         let contents = fs::read_to_string(&log_path).unwrap();
-
-        let http_line = contents
+        let lines: Vec<serde_json::Value> = contents
             .lines()
-            .find(|line| line.contains("\"HTTP request\""))
-            .expect("HTTP リクエスト行が見つかりません");
-        let value: serde_json::Value = serde_json::from_str(http_line).unwrap();
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let [starting, response, failure] = lines.as_slice() else {
+            panic!("ログ行が3行ではありません: {contents}");
+        };
 
-        assert_eq!(value["message"], "HTTP request");
-        assert_eq!(value["method"], "GET");
-        assert_eq!(value["path"], "/api/v2/users");
-        assert_eq!(value["status"], 404);
-        assert_eq!(value["elapsed_ms"], 42);
-        assert_eq!(value["spans"][0]["name"], "invocation");
-        assert_eq!(value["spans"][0]["command"], "api");
-        assert!(value.get("fields").is_none());
+        assert_eq!(starting["message"], "starting");
+        assert_eq!(response["message"], HTTP_REQUEST_MESSAGE);
+        assert_eq!(response["method"], "GET");
+        assert_eq!(response["path"], "/api/v2/users");
+        assert_eq!(response[STATUS_FIELD], 404);
+        assert_eq!(response["elapsed_ms"], 42);
+        assert_eq!(response["spans"][0]["name"], INVOCATION_SPAN);
+        assert_eq!(response["spans"][0][COMMAND_FIELD], "api");
+        assert!(response.get("fields").is_none());
+        assert_eq!(failure["message"], HTTP_REQUEST_FAILED_MESSAGE);
+        assert_eq!(failure["error"], "timeout");
     }
 }

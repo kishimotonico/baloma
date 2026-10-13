@@ -5,10 +5,11 @@ use std::path::Path;
 
 use jiff::{Span, Timestamp, Zoned};
 
-use crate::logging::parse_log_date;
+use crate::logging::{
+    COMMAND_FIELD, HTTP_REQUEST_FAILED_MESSAGE, HTTP_REQUEST_MESSAGE, INVOCATION_SPAN,
+    STATUS_FIELD, parse_log_date,
+};
 
-const HTTP_REQUEST: &str = "HTTP request";
-const HTTP_REQUEST_FAILED: &str = "HTTP request failed";
 const STATUS_ERROR: &str = "error";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +76,7 @@ fn process_line(line: &serde_json::Value, since_ts: Timestamp, result: &mut Stat
     let Some(message) = line_message(line) else {
         return;
     };
-    if message != HTTP_REQUEST && message != HTTP_REQUEST_FAILED {
+    if message != HTTP_REQUEST_MESSAGE && message != HTTP_REQUEST_FAILED_MESSAGE {
         return;
     }
 
@@ -87,7 +88,7 @@ fn process_line(line: &serde_json::Value, since_ts: Timestamp, result: &mut Stat
     }
 
     let command = line_command(line).unwrap_or_else(|| "unknown".to_string());
-    let status = if message == HTTP_REQUEST_FAILED {
+    let status = if message == HTTP_REQUEST_FAILED_MESSAGE {
         STATUS_ERROR.to_string()
     } else {
         line_status(line).unwrap_or_else(|| STATUS_ERROR.to_string())
@@ -110,17 +111,17 @@ fn line_timestamp(line: &serde_json::Value) -> Option<Timestamp> {
 fn line_command(line: &serde_json::Value) -> Option<String> {
     let spans = line.get("spans")?.as_array()?;
     let invocation = spans.first()?;
-    if invocation.get("name")?.as_str()? != "invocation" {
+    if invocation.get("name")?.as_str()? != INVOCATION_SPAN {
         return None;
     }
     invocation
-        .get("command")
+        .get(COMMAND_FIELD)
         .and_then(|value| value.as_str())
         .map(str::to_string)
 }
 
 fn line_status(line: &serde_json::Value) -> Option<String> {
-    line.get("status")
+    line.get(STATUS_FIELD)
         .and_then(|value| value.as_u64())
         .map(|status| status.to_string())
 }
@@ -128,8 +129,29 @@ fn line_status(line: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logging::{log_http_failure, log_http_response, write_test_log};
     use jiff::{ToSpan, Zoned};
     use std::io::Write;
+    use std::time::Duration;
+
+    #[test]
+    fn aggregate_reads_lines_written_by_the_logger() {
+        let temp = tempfile::tempdir().unwrap();
+        let today = Zoned::now().date().to_string();
+        write_test_log(&temp.path().join(format!("baloma-{today}.log")), || {
+            log_http_response("GET", "/api/v2/issues", 200, Duration::from_millis(5));
+            log_http_response("GET", "/api/v2/issues", 429, Duration::from_millis(5));
+            log_http_failure("GET", "/api/v2/issues", Duration::from_millis(5), "timeout");
+        });
+
+        let result = aggregate(temp.path(), 24.hours());
+
+        assert_eq!(result.total_requests, 3);
+        assert_eq!(result.by_command.get("api"), Some(&3));
+        assert_eq!(result.by_status.get("200"), Some(&1));
+        assert_eq!(result.by_status.get("429"), Some(&1));
+        assert_eq!(result.by_status.get(STATUS_ERROR), Some(&1));
+    }
 
     fn write_log(path: &Path, lines: &[&str]) {
         let mut file = fs::File::create(path).unwrap();
@@ -163,10 +185,10 @@ mod tests {
         write_log(
             &log_path,
             &[
-                &http_request_line(&ts, "issue list", 200, HTTP_REQUEST),
-                &http_request_line(&ts, "issue list", 429, HTTP_REQUEST),
-                &http_request_line(&ts, "auth status", 200, HTTP_REQUEST),
-                &http_request_line(&ts, "api", 0, HTTP_REQUEST_FAILED),
+                &http_request_line(&ts, "issue list", 200, HTTP_REQUEST_MESSAGE),
+                &http_request_line(&ts, "issue list", 429, HTTP_REQUEST_MESSAGE),
+                &http_request_line(&ts, "auth status", 200, HTTP_REQUEST_MESSAGE),
+                &http_request_line(&ts, "api", 0, HTTP_REQUEST_FAILED_MESSAGE),
             ],
         );
 
@@ -192,8 +214,8 @@ mod tests {
         write_log(
             &log_path,
             &[
-                &http_request_line(&old_ts, "issue list", 200, HTTP_REQUEST),
-                &http_request_line(&recent_ts, "issue list", 200, HTTP_REQUEST),
+                &http_request_line(&old_ts, "issue list", 200, HTTP_REQUEST_MESSAGE),
+                &http_request_line(&recent_ts, "issue list", 200, HTTP_REQUEST_MESSAGE),
             ],
         );
 
@@ -214,7 +236,7 @@ mod tests {
             &log_path,
             &[
                 "not json",
-                &http_request_line(&ts, "issue list", 200, HTTP_REQUEST),
+                &http_request_line(&ts, "issue list", 200, HTTP_REQUEST_MESSAGE),
                 r#"{"timestamp":"#,
             ],
         );

@@ -12,6 +12,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::error::BalomaError;
 use crate::issue_key::IssueKey;
+use crate::logging;
 use crate::models::{
     Attachment, Category, Comment, CustomFieldDefinition, Issue, IssueType, Priority, Project,
     Resolution, Status, Team, UploadedAttachment, User, Version,
@@ -437,15 +438,11 @@ impl BacklogClient {
                     } else {
                         "リクエストに失敗しました"
                     };
-                    BalomaError::network_error(log_http_failure(
-                        method.as_str(),
-                        path,
-                        started.elapsed(),
-                        prefix,
-                        e,
-                    ))
+                    let message = describe_reqwest_error(prefix, e);
+                    logging::log_http_failure(method.as_str(), path, started.elapsed(), &message);
+                    BalomaError::network_error(message)
                 })?;
-            log_http_response(
+            logging::log_http_response(
                 method.as_str(),
                 path,
                 response.status().as_u16(),
@@ -528,34 +525,6 @@ fn rate_limit_wait_secs(headers: &reqwest::header::HeaderMap) -> u64 {
 fn describe_reqwest_error(prefix: &str, e: reqwest::Error) -> String {
     let e = e.without_url();
     mask_secrets(&format!("{prefix}: {e}"))
-}
-
-fn log_http_failure(
-    method: &str,
-    path: &str,
-    elapsed: Duration,
-    prefix: &str,
-    e: reqwest::Error,
-) -> String {
-    let message = describe_reqwest_error(prefix, e);
-    tracing::warn!(
-        method = method,
-        path = path,
-        elapsed_ms = elapsed.as_millis() as u64,
-        error = %message,
-        "HTTP request failed"
-    );
-    message
-}
-
-fn log_http_response(method: &str, path: &str, status: u16, elapsed: Duration) {
-    tracing::info!(
-        method = method,
-        path = path,
-        status = status,
-        elapsed_ms = elapsed.as_millis() as u64,
-        "HTTP request"
-    );
 }
 
 fn seconds_until(reset_timestamp: u64) -> u64 {
