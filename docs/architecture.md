@@ -24,7 +24,8 @@ baloma/
     │   ├── auth.rs     #   auth login / logout / status
     │   ├── permission.rs #   permission show / edit
     │   ├── permission_edit.rs #   permission edit の対話(inquire の呼び出し)
-    │   └── stats.rs    #   stats コマンド
+    │   ├── stats.rs    #   stats コマンド
+    │   └── hint.rs     #   エラーに CLI のオプション名やコマンド行を使った案内を付け直す
     ├── service/        # アプリケーションサービス層(各操作の本体。Service は1つで、impl を操作の種類ごとに分ける)
     │   ├── mod.rs      #   構築、権限定数、共通のエラー文脈
     │   ├── issue.rs    #   課題の一覧・取得・作成・更新とパラメータの組み立て
@@ -39,7 +40,8 @@ baloma/
     ├── atomic_write.rs # 一時ファイルからの置き換えによる書き込み(設定ファイルと resolver キャッシュ)
     ├── permission.rs   # 権限モデルと実効権限の解決
     ├── permission_edit.rs # permission edit の選択肢・変更内容の組み立て(端末に依存しない部分)
-    ├── client.rs       # Backlog API クライアント
+    ├── client.rs       # Backlog API クライアント(client/api_error.rs: エラーレスポンスの写像)
+    ├── error.rs        # BalomaError と ErrorKind(コード・終了コード)
     ├── secrets.rs      # API キーの保持型とマスク処理
     ├── logging.rs      # ファイルログの初期化と古いログの削除
     ├── stats.rs        # リクエストログの集計
@@ -92,6 +94,11 @@ baloma/
 - CLI からも将来の MCP サーバーからも呼べる、インターフェース非依存の層に保つ
 - 権限制御はこの層の入り口で行う。API を呼ぶ前に対象プロジェクトの実効権限を確かめる
 
+### error
+
+- `BalomaError`(kind・メッセージ・ヒント・API の詳細・details)と、コード文字列と終了コードを1か所で決める `ErrorKind`、汎用のコンストラクタだけを置く。発生元に固有のエラー(名前解決、Backlog のエラーレスポンス、権限拒否、添付、エクスポート)はそれぞれのモジュールで組み立てる
+- service から下の層のメッセージとヒントは、何が足りないか・どうすればよいかを操作の名前で書き、CLI のオプション名やコマンド行を含めない。CLI の語彙で案内したいエラーには機械可読な理由(`Reason`、`--json` には出さない)を持たせ、cli がエラーを受け取ったところでヒントを付け直す(`cli/hint.rs`)
+
 ### resolver
 
 - ユーザーが名前で指定する値(プロジェクトキー、ステータス、種別、優先度、担当者、通知先、カスタム属性)を、API が要求する ID に解決する。検索・作成系 API の `projectId` は数値のみでプロジェクトキーを受け付けないため、その解決もここで行う。メンション変換に使うメンバーとチームの一覧、プロジェクトの書式設定もここで取得する
@@ -118,7 +125,7 @@ baloma/
 
 ### client
 
-- reqwest の薄いラッパー。認証(API キーのクエリパラメータ付与)とエラーレスポンスの型付け
+- reqwest の薄いラッパー。認証(API キーのクエリパラメータ付与)とエラーレスポンスの型付け。Backlog のエラーコードを `ErrorKind` と文言に写す表は1つで、本文にエラーコードがないときは HTTP ステータスを対応するエラーコードに読み替えて同じ表を引く
 - API キーの漏洩防止: キーは `ApiKey` 型(Debug は伏せ字、Display 非実装)で保持し、生の値は URL 組み立て時のみ取り出す。reqwest のエラー文字列は API キー入り URL を含むことがあるため、エラーメッセージへ埋め込む前に必ず `mask_secrets` で `apiKey=` の値を伏せる
 - レートリミット対応: 429 時は `X-RateLimit-Reset` ヘッダを基に待機して1回だけ再試行する。待機の通知は表示の文言や出力先を決めず、構築時に渡されるコールバック(CLI では `Output::note` で stderr)で呼び出し側に委ねる。同時リクエスト数はセマフォで制限する(公式は同時リクエストを避けるよう推奨しており、並行実行はその範囲内で行う)
 - 提供するエンドポイントは課題・コメント・添付ファイル関連の10個前後のみ。それ以外は汎用リクエストメソッド(`api` コマンド用)で叩く
