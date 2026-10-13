@@ -109,22 +109,17 @@ fn attachments_body() -> serde_json::Value {
     ])
 }
 
-fn mock_issue_without_attachments(
-    server: &MockServer,
-    requested_key: &str,
-    response_key: &str,
-    id: u64,
-) {
+fn mock_issue_without_attachments(server: &MockServer, key: &str, id: u64) {
     server.mock(|when, then| {
         when.method(GET)
-            .path(format!("/api/v2/issues/{requested_key}"))
+            .path(format!("/api/v2/issues/{key}"))
             .query_param("apiKey", "test-key");
-        then.status(200).json_body(issue_body_for(response_key, id));
+        then.status(200).json_body(issue_body_for(key, id));
     });
 
     server.mock(|when, then| {
         when.method(GET)
-            .path(format!("/api/v2/issues/{requested_key}/comments"))
+            .path(format!("/api/v2/issues/{key}/comments"))
             .query_param("apiKey", "test-key");
         then.status(200).json_body(json!([]));
     });
@@ -631,13 +626,13 @@ fn export_replace_failure_preserves_previous_output() {
     let home = TestHome::new("export_replace_failure");
     let server = MockServer::start();
     let output_dir = home.0.join("export");
-    let locked_dir = output_dir.join("locked");
-    let issue_dir = locked_dir.join("PROJ-123");
+    let issue_dir = output_dir.join("PROJ-123");
     std::fs::create_dir_all(&issue_dir).unwrap();
     std::fs::write(issue_dir.join("issue.md"), "previous export").unwrap();
-    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // 書き込めないディレクトリは別の親へ rename できないので、退避で失敗する
+    std::fs::set_permissions(&issue_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-    mock_issue_without_attachments(&server, "PROJ-123", "locked/PROJ-123", 1);
+    mock_issue_without_attachments(&server, "PROJ-123", 1);
 
     let output = baloma(&home)
         .args([
@@ -654,7 +649,7 @@ fn export_replace_failure_preserves_previous_output() {
         .output()
         .unwrap();
 
-    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&issue_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     assert!(!output.status.success());
     assert_eq!(
@@ -671,14 +666,13 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
     let home = TestHome::new("export_partial_replace_failure");
     let server = MockServer::start();
     let output_dir = home.0.join("export");
-    let locked_dir = output_dir.join("locked");
-    let pending_dir = locked_dir.join("PROJ-2");
+    let pending_dir = output_dir.join("PROJ-2");
     std::fs::create_dir_all(&pending_dir).unwrap();
     std::fs::write(pending_dir.join("issue.md"), "previous export").unwrap();
-    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(&pending_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-    mock_issue_without_attachments(&server, "PROJ-1", "PROJ-1", 1);
-    mock_issue_without_attachments(&server, "PROJ-2", "locked/PROJ-2", 2);
+    mock_issue_without_attachments(&server, "PROJ-1", 1);
+    mock_issue_without_attachments(&server, "PROJ-2", 2);
 
     let output = baloma(&home)
         .args([
@@ -696,7 +690,7 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
         .output()
         .unwrap();
 
-    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&pending_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     assert!(!output.status.success());
     let stderr: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -706,7 +700,7 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
     );
     assert_eq!(
         stderr["error"]["details"]["pendingIssueKeys"],
-        json!(["locked/PROJ-2"])
+        json!(["PROJ-2"])
     );
     assert!(output_dir.join("PROJ-1/issue.md").is_file());
     assert_eq!(

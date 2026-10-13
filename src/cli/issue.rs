@@ -637,7 +637,7 @@ async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
         .await?;
 
     let meta = serde_json::json!({
-        "count": result.count,
+        "count": result.issues.len(),
         "hasMore": result.has_more,
     });
 
@@ -647,7 +647,7 @@ async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
             if result.has_more {
                 output.note(format!(
                     "注記: {}件を表示しました。さらに課題があります。全件は --all を使ってください",
-                    result.count
+                    result.issues.len()
                 ));
             }
         }
@@ -781,7 +781,7 @@ async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), Balo
         .await?;
 
     let meta = serde_json::json!({
-        "count": result.count,
+        "count": result.comments.len(),
         "hasMore": result.has_more,
     });
 
@@ -791,7 +791,7 @@ async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), Balo
             if result.has_more {
                 output.note(format!(
                     "注記: {}件を表示しました。さらにコメントがあります。全件は --all を使ってください",
-                    result.count
+                    result.comments.len()
                 ));
             }
         }
@@ -828,7 +828,7 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
     let item = comment_added_item(
         &result.comment,
         space_url,
-        &result.issue_key,
+        &result.issue_key.to_string(),
         attach_added_json(&result.attachments),
     );
 
@@ -903,7 +903,7 @@ async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), Baloma
         .await?;
 
     let meta = serde_json::json!({
-        "count": result.count,
+        "count": result.attachments.len(),
     });
 
     match output.format() {
@@ -952,7 +952,7 @@ async fn issue_export(args: ExportArgs, output: &Output) -> Result<(), BalomaErr
     .await?;
 
     let meta = serde_json::json!({
-        "count": result.count,
+        "count": result.exports.len(),
     });
 
     match output.format() {
@@ -986,7 +986,7 @@ async fn attach_download(args: AttachDownloadArgs, output: &Output) -> Result<()
         .await?;
 
     let meta = serde_json::json!({
-        "count": result.count,
+        "count": result.files.len(),
     });
 
     match output.format() {
