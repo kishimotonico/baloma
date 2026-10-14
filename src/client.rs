@@ -554,31 +554,6 @@ fn api_path_outside_error(path: &str) -> BalomaError {
     )
 }
 
-/// Content-Disposition ヘッダからファイル名を取り出す。取れなければ None。
-/// `content_disposition` の `filename_full()` は `filename` と `filename*` が併存すると
-/// RFC 6266 とは逆に `filename` を優先するが、Backlog は `filename*` のみを返すことを
-/// 実機で確認済みなので、この差は問題にならない。
-pub(crate) fn filename_from_content_disposition(header: &str) -> Option<String> {
-    let parsed = content_disposition::parse_content_disposition(header);
-    parsed.filename_full()
-}
-
-/// ダウンロード先のファイル名を安全な最終成分だけにする。
-pub(crate) fn sanitize_download_filename(raw_name: &str, attachment_id: u64) -> String {
-    use std::path::Path;
-
-    let file_name = Path::new(raw_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-
-    if file_name.is_empty() || file_name == ".." {
-        attachment_id.to_string()
-    } else {
-        file_name.to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,7 +781,7 @@ mod tests {
             ..Default::default()
         };
         let issue = client.create_issue(&write).await.unwrap();
-        assert_eq!(issue.issue_key, "PROJ-1");
+        assert_eq!(issue.issue_key.to_string(), "PROJ-1");
         mock.assert();
     }
 
@@ -876,33 +851,6 @@ mod tests {
             .unwrap()
             .as_secs();
         assert_eq!(seconds_until(now), 1);
-    }
-
-    #[test]
-    fn sanitize_download_filename_uses_final_component() {
-        assert_eq!(
-            sanitize_download_filename("../../etc/passwd", 12345),
-            "passwd"
-        );
-    }
-
-    #[test]
-    fn sanitize_download_filename_rejects_dot_dot() {
-        assert_eq!(sanitize_download_filename("..", 12345), "12345");
-    }
-
-    #[test]
-    fn sanitize_download_filename_rejects_empty() {
-        assert_eq!(sanitize_download_filename("", 99), "99");
-    }
-
-    #[test]
-    fn filename_from_content_disposition_parses_rfc5987() {
-        let header = "attachment; filename*=UTF-8''%E7%94%BB%E9%9D%A2%E8%A8%AD%E8%A8%88.txt";
-        assert_eq!(
-            filename_from_content_disposition(header).as_deref(),
-            Some("画面設計.txt")
-        );
     }
 
     #[tokio::test]

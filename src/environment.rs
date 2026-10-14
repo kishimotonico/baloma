@@ -26,8 +26,8 @@ impl Environment {
 pub struct AppPaths {
     /// グローバル設定ファイル。ホームディレクトリが分からなければ `None`
     pub(crate) config_file: Option<PathBuf>,
-    /// resolver キャッシュとエクスポートの既定先の親。分からなければ空(カレントディレクトリ基準)
-    pub(crate) cache_dir: PathBuf,
+    /// resolver キャッシュとエクスポートの既定先の親。ホームディレクトリが分からなければ `None`
+    pub(crate) cache_dir: Option<PathBuf>,
     pub log_dir: Option<PathBuf>,
     pub(crate) home: Option<PathBuf>,
     pub(crate) cwd: Option<PathBuf>,
@@ -41,10 +41,7 @@ impl AppPaths {
             config_file: project
                 .as_ref()
                 .map(|dirs| dirs.config_dir().join("config.toml")),
-            cache_dir: project
-                .as_ref()
-                .map(|dirs| dirs.cache_dir().to_path_buf())
-                .unwrap_or_default(),
+            cache_dir: project.as_ref().map(|dirs| dirs.cache_dir().to_path_buf()),
             log_dir: base.as_ref().map(|base| {
                 base.state_dir()
                     .unwrap_or_else(|| base.data_local_dir())
@@ -57,8 +54,36 @@ impl AppPaths {
     }
 
     /// `issue export` の既定の出力先
-    pub(crate) fn export_dir(&self) -> PathBuf {
-        self.cache_dir.join("export")
+    pub(crate) fn export_dir(&self) -> Option<PathBuf> {
+        self.cache_dir.as_ref().map(|dir| dir.join("export"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(cache_dir: Option<&str>) -> AppPaths {
+        AppPaths {
+            config_file: None,
+            cache_dir: cache_dir.map(PathBuf::from),
+            log_dir: None,
+            home: None,
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn export_dir_is_under_cache_dir() {
+        assert_eq!(
+            paths(Some("/cache")).export_dir(),
+            Some(PathBuf::from("/cache/export"))
+        );
+    }
+
+    #[test]
+    fn export_dir_is_none_without_cache_dir() {
+        assert_eq!(paths(None).export_dir(), None);
     }
 }
 

@@ -2,12 +2,12 @@ use clap::{Args, Subcommand};
 
 use super::open_service;
 
-use crate::environment::Environment;
+use crate::environment::{AppPaths, Environment};
 use crate::error::BalomaError;
 use crate::export::{ExportInput, export_issues};
 use crate::mention::Unresolved;
 use crate::models::{Comment, Issue};
-use crate::output::{Meta, Output, comment_url, json, text};
+use crate::output::{Meta, Output, json, text};
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, AttachmentSelection, Clearable,
     CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date, Hours,
@@ -556,7 +556,7 @@ fn write_issue(output: &Output, issue: &Issue, space_url: &str) -> Result<(), Ba
     output.write(
         Meta::none(),
         || json::IssueJson::new(issue, space_url),
-        || vec![issue.issue_key.clone()],
+        || vec![issue.issue_key.to_string()],
     )
 }
 
@@ -567,11 +567,10 @@ fn write_comment(
     space_url: &str,
     issue_key: &IssueKey,
 ) -> Result<(), BalomaError> {
-    let issue_key = issue_key.to_string();
     output.write(
         Meta::none(),
-        || json::CommentJson::new(comment, space_url, &issue_key),
-        || vec![comment_url(space_url, &issue_key, comment.id)],
+        || json::CommentJson::new(comment, space_url, issue_key),
+        || vec![issue_key.comment_url(space_url, comment.id)],
     )
 }
 
@@ -631,7 +630,7 @@ async fn comment_list(
     output: &Output,
 ) -> Result<(), BalomaError> {
     let service = open_service(env, output)?;
-    let issue_key = args.issue_key.to_string();
+    let issue_key = args.issue_key.clone();
     let result = service
         .list_comments(CommentListInput {
             issue_key: args.issue_key,
@@ -799,13 +798,25 @@ async fn attach_add(
     )
 }
 
+fn export_output_dir(
+    output: Option<std::path::PathBuf>,
+    paths: &AppPaths,
+) -> Result<std::path::PathBuf, BalomaError> {
+    output.or_else(|| paths.export_dir()).ok_or_else(|| {
+        BalomaError::invalid_request(
+            "エクスポートの既定の出力先を決められません",
+            Some("-o で出力先のディレクトリを指定してください".to_string()),
+        )
+    })
+}
+
 async fn issue_export(
     args: ExportArgs,
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
     let service = open_service(env, output)?;
-    let output_dir = args.output.unwrap_or_else(|| env.paths.export_dir());
+    let output_dir = export_output_dir(args.output, &env.paths)?;
 
     let result = export_issues(
         &service,
@@ -868,7 +879,41 @@ async fn attach_download(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use super::export_output_dir;
     use crate::cli::Cli;
+    use crate::environment::AppPaths;
+    use crate::error::ErrorKind;
+
+    fn paths(cache_dir: Option<&str>) -> AppPaths {
+        AppPaths {
+            config_file: None,
+            cache_dir: cache_dir.map(PathBuf::from),
+            log_dir: None,
+            home: None,
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn export_dir_prefers_output_option() {
+        let dir = export_output_dir(Some(PathBuf::from("out")), &paths(None)).unwrap();
+        assert_eq!(dir, PathBuf::from("out"));
+    }
+
+    #[test]
+    fn export_dir_falls_back_to_cache_dir() {
+        let dir = export_output_dir(None, &paths(Some("/cache"))).unwrap();
+        assert_eq!(dir, PathBuf::from("/cache/export"));
+    }
+
+    #[test]
+    fn export_without_any_dir_is_an_error_with_output_hint() {
+        let err = export_output_dir(None, &paths(None)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(err.hint.unwrap().contains("-o"));
+    }
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         crate::cli::parse_from(args).map(|(cli, _)| cli)

@@ -277,15 +277,20 @@ impl CacheData {
 
 #[derive(Debug)]
 struct ResolverCache {
-    path: PathBuf,
+    /// 保存先。`None` ならファイルを使わない
+    path: Option<PathBuf>,
     data: CacheData,
     /// API から取り直した値があり、保存が必要か
     dirty: bool,
 }
 
 impl ResolverCache {
-    fn load(path: PathBuf, api_key: &ApiKey) -> Self {
-        let data = load_from_file(&path, &api_key_fingerprint(api_key));
+    fn load(path: Option<PathBuf>, api_key: &ApiKey) -> Self {
+        let fingerprint = api_key_fingerprint(api_key);
+        let data = match &path {
+            Some(path) => load_from_file(path, &fingerprint),
+            None => CacheData::empty(fingerprint),
+        };
         Self {
             path,
             data,
@@ -295,7 +300,9 @@ impl ResolverCache {
 
     fn save(&mut self) {
         if self.dirty {
-            write_cache_to_disk(&self.path, &self.data);
+            if let Some(path) = &self.path {
+                write_cache_to_disk(path, &self.data);
+            }
             self.dirty = false;
         }
     }
@@ -314,14 +321,15 @@ impl Drop for Resolver {
 }
 
 impl Resolver {
-    /// キャッシュはスペースごとに `cache_dir` 配下のファイルへ保存する
+    /// キャッシュはスペースごとに `cache_dir` 配下のファイルへ保存する。
+    /// `cache_dir` が `None` ならファイルは読み書きせず、プロセス内だけで持つ
     pub(crate) fn new(
         client: BacklogClient,
-        cache_dir: &Path,
+        cache_dir: Option<&Path>,
         space_url: &str,
         api_key: &ApiKey,
     ) -> Self {
-        let path = cache_dir.join(cache_file_name(space_url));
+        let path = cache_dir.map(|dir| dir.join(cache_file_name(space_url)));
         Self {
             client,
             cache: Mutex::new(ResolverCache::load(path, api_key)),
@@ -911,7 +919,12 @@ mod tests {
 
     fn resolver(server: &MockServer, dir: &tempfile::TempDir) -> Resolver {
         let client = BacklogClient::new(&server.base_url(), &test_api_key()).unwrap();
-        Resolver::new(client, dir.path(), &server.base_url(), &test_api_key())
+        Resolver::new(
+            client,
+            Some(dir.path()),
+            &server.base_url(),
+            &test_api_key(),
+        )
     }
 
     fn mock_get<'a>(
@@ -928,7 +941,7 @@ mod tests {
     }
 
     fn saved_cache(dir: &tempfile::TempDir, api_key: &ApiKey) -> CacheData {
-        ResolverCache::load(cache_path(dir), api_key).data
+        ResolverCache::load(Some(cache_path(dir)), api_key).data
     }
 
     #[test]
@@ -944,7 +957,7 @@ mod tests {
     #[test]
     fn cache_is_saved_only_when_dirty() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cache = ResolverCache::load(cache_path(&dir), &test_api_key());
+        let mut cache = ResolverCache::load(Some(cache_path(&dir)), &test_api_key());
         cache.data.myself_id = Some(Cached::now(2));
         cache.save();
         assert!(!cache_path(&dir).exists());
@@ -955,12 +968,37 @@ mod tests {
         assert!(!cache.dirty);
     }
 
+    #[test]
+    fn cache_without_path_is_never_written() {
+        let mut cache = ResolverCache::load(None, &test_api_key());
+        cache.data.myself_id = Some(Cached::now(2));
+        cache.dirty = true;
+        cache.save();
+        assert!(!cache.dirty);
+        assert!(cache.data.myself_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn resolver_without_cache_dir_keeps_values_in_process_only() {
+        let server = MockServer::start();
+        let mock = mock_get(
+            &server,
+            "users/myself",
+            serde_json::json!({ "id": 7, "name": "me" }),
+        );
+        let client = BacklogClient::new(&server.base_url(), &test_api_key()).unwrap();
+        let resolver = Resolver::new(client, None, &server.base_url(), &test_api_key());
+        resolver.resolve_myself_id().await.unwrap();
+        resolver.resolve_myself_id().await.unwrap();
+        mock.assert_calls(1);
+    }
+
     /// API キーやフォーマットのバージョンが違えば、TTL 内でもキャッシュ全体を破棄する
     #[test]
     fn cache_is_discarded_on_api_key_or_version_mismatch() {
         let dir = tempfile::tempdir().unwrap();
         let key_a = ApiKey::new("key-a");
-        let mut cache = ResolverCache::load(cache_path(&dir), &key_a);
+        let mut cache = ResolverCache::load(Some(cache_path(&dir)), &key_a);
         cache.data.myself_id = Some(Cached::now(2));
         cache.dirty = true;
         cache.save();

@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::{comment_url, issue_url};
 use crate::config::{ConfigSource, LoadedConfig};
 use crate::export::ExportedIssue;
+use crate::issue_key::IssueKey;
 use crate::models::{Attachment, AttachmentInfo, Comment, CustomField, Issue, User};
 use crate::permission::{
     LayerPermissions, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget,
@@ -57,7 +57,7 @@ impl IssueSummaryJson {
     pub(crate) fn new(issue: &Issue, space_url: &str) -> Self {
         Self {
             id: issue.id,
-            key: issue.issue_key.clone(),
+            key: issue.issue_key.to_string(),
             summary: issue.summary.clone(),
             issue_type: issue.issue_type.name.clone(),
             status: issue.status.name.clone(),
@@ -67,7 +67,7 @@ impl IssueSummaryJson {
             due_date: issue.due_date.clone(),
             created: issue.created.clone(),
             updated: issue.updated.clone(),
-            url: issue_url(space_url, &issue.issue_key),
+            url: issue.issue_key.url(space_url),
         }
     }
 }
@@ -219,14 +219,14 @@ pub(crate) struct CommentJson {
 }
 
 impl CommentJson {
-    pub(crate) fn new(comment: &Comment, space_url: &str, issue_key: &str) -> Self {
+    pub(crate) fn new(comment: &Comment, space_url: &str, issue_key: &IssueKey) -> Self {
         Self {
             id: comment.id,
             content: comment.content.clone(),
             created_user: (&comment.created_user).into(),
             created: comment.created.clone(),
             updated: comment.updated.clone(),
-            permalink: comment_url(space_url, issue_key, comment.id),
+            permalink: issue_key.comment_url(space_url, comment.id),
             attachments: comment.attachments().map(AttachedFileJson::from).collect(),
         }
     }
@@ -406,7 +406,7 @@ mod tests {
     fn sample_issue() -> Issue {
         Issue {
             id: 42,
-            issue_key: "PROJ-123".to_string(),
+            issue_key: "PROJ-123".parse().unwrap(),
             summary: "ログイン画面のエラー".to_string(),
             description: "本番環境で 500 エラー".to_string(),
             issue_type: IssueType {
@@ -586,7 +586,12 @@ mod tests {
         };
 
         assert_eq!(
-            serde_json::to_value(CommentJson::new(&comment, SPACE, "PROJ-123")).unwrap(),
+            serde_json::to_value(CommentJson::new(
+                &comment,
+                SPACE,
+                &"PROJ-123".parse().unwrap()
+            ))
+            .unwrap(),
             json!({
                 "id": 67890,
                 "content": null,

@@ -3,7 +3,6 @@
 use anstyle::{AnsiColor, Color, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::issue_url;
 use crate::config::{ConfigSource, LoadedConfig};
 use crate::export::ExportedIssue;
 use crate::models::{Attachment, Comment, Issue, User};
@@ -64,7 +63,7 @@ pub(crate) fn issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
     if let Some(due) = &issue.due_date {
         lines.push(format!("due: {due}"));
     }
-    lines.push(format!("url: {}", issue_url(space_url, &issue.issue_key)));
+    lines.push(format!("url: {}", issue.issue_key.url(space_url)));
 
     if !issue.attachments.is_empty() {
         let names: Vec<&str> = issue.attachments.iter().map(|a| a.name.as_str()).collect();
@@ -343,7 +342,7 @@ mod tests {
     fn sample_issue() -> Issue {
         Issue {
             id: 1,
-            issue_key: "PROJ-123".to_string(),
+            issue_key: "PROJ-123".parse().unwrap(),
             summary: "ログイン画面のエラー".to_string(),
             description: "本文".to_string(),
             issue_type: IssueType {

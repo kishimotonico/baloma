@@ -42,7 +42,7 @@ pub(super) fn service_with_cache_dir(server: &MockServer, cache_dir: &Path) -> S
     Service::with_credentials(
         server.base_url(),
         ApiKey::new("test-key"),
-        cache_dir,
+        Some(cache_dir),
         std::sync::Arc::new(|_| {}),
     )
     .unwrap()

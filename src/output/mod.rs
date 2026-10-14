@@ -261,29 +261,9 @@ impl Output {
     }
 }
 
-pub(crate) fn issue_url(space_url: &str, issue_key: &str) -> String {
-    format!("{}/view/{}", space_url.trim_end_matches('/'), issue_key)
-}
-
-pub(crate) fn comment_url(space_url: &str, issue_key: &str, comment_id: u64) -> String {
-    format!("{}#comment-{comment_id}", issue_url(space_url, issue_key))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn urls_strip_trailing_slash_from_space_url() {
-        assert_eq!(
-            issue_url("https://example.backlog.com/", "PROJ-123"),
-            "https://example.backlog.com/view/PROJ-123"
-        );
-        assert_eq!(
-            comment_url("https://example.backlog.com/", "PROJ-123", 45),
-            "https://example.backlog.com/view/PROJ-123#comment-45"
-        );
-    }
 
     #[test]
     fn meta_omits_absent_counts() {

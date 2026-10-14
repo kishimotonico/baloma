@@ -46,7 +46,7 @@ async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let service = Service::with_credentials(
         space_url.clone(),
         api_key.clone(),
-        &env.paths.cache_dir,
+        env.paths.cache_dir.as_deref(),
         output.rate_limit_notice(),
     )?;
     let user = service.current_user().await?;
@@ -95,7 +95,11 @@ fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
 
 async fn status(env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let loaded = config::load(&env.paths, &env.vars)?;
-    let service = Service::from_loaded(&loaded, &env.paths.cache_dir, output.rate_limit_notice())?;
+    let service = Service::from_loaded(
+        &loaded,
+        env.paths.cache_dir.as_deref(),
+        output.rate_limit_notice(),
+    )?;
     let user = service.current_user().await?;
 
     output.write(

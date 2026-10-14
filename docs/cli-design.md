@@ -222,6 +222,8 @@ baloma issue export PROJ-123 --full            # 既定で省略される情報�
     └── 12347_修正案.png
 ```
 
+ホームディレクトリが分からず既定の出力先を決められないときは、`-o` の指定を必須とし、なければエラーにします。
+
 issue.md は次の原則で構成します。
 
 - 構造は YAML front matter と HTML コメントのマーカー行だけで表現し、baloma 自身は Markdown の見出しを書かない。本文・コメントが Markdown で書かれていても、構造とコンテンツが衝突しないようにするため
@@ -388,5 +390,5 @@ Backlog API の数値エラーコード(1〜13)は `not_found` のような文�
 HTTP リクエスト1行の例:
 
 ```json
-{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::client","spans":[{"command":"api","id":"d91eba02-5f3c-4e0b-9c1a-7b2f6a8d3e41","name":"invocation"}]}
+{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::logging","spans":[{"command":"api","id":"d91eba02-5f3c-4e0b-9c1a-7b2f6a8d3e41","name":"invocation"}]}
 ```

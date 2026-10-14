@@ -564,7 +564,7 @@ mod tests {
         fn load(&self, env: &EnvVars) -> Result<LoadedConfig, BalomaError> {
             let paths = AppPaths {
                 config_file: Some(self.global_path()),
-                cache_dir: self.0.path().join("cache"),
+                cache_dir: Some(self.0.path().join("cache")),
                 log_dir: None,
                 home: None,
                 cwd: Some(self.repo()),
@@ -907,7 +907,7 @@ MYAPP = ["api:read"]
         fs::create_dir_all(&nested).unwrap();
         let paths = AppPaths {
             config_file: None,
-            cache_dir: PathBuf::new(),
+            cache_dir: None,
             log_dir: None,
             home: None,
             cwd: Some(nested),
