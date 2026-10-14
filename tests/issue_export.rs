@@ -710,3 +710,43 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
         "previous export"
     );
 }
+
+#[test]
+fn export_output_path_is_file_reports_all_keys_as_pending() {
+    let home = TestHome::new("export_output_path_is_file");
+    let server = MockServer::start();
+    let catch_all = server.mock(|when, then| {
+        when.any_request();
+        then.status(500).json_body(json!({"unexpected": true}));
+    });
+    let output_path = home.0.join("export");
+    std::fs::write(&output_path, "not a directory").unwrap();
+
+    let output = baloma(&home)
+        .args([
+            "--json",
+            "issue",
+            "export",
+            "PROJ-1",
+            "PROJ-2",
+            "-o",
+            output_path.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(stderr["error"]["details"]["replacedIssueKeys"], json!([]));
+    assert_eq!(
+        stderr["error"]["details"]["pendingIssueKeys"],
+        json!(["PROJ-1", "PROJ-2"])
+    );
+    catch_all.assert_calls(0);
+    assert_eq!(
+        std::fs::read_to_string(&output_path).unwrap(),
+        "not a directory"
+    );
+}

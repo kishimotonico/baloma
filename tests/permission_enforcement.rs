@@ -690,3 +690,44 @@ fn commands_are_denied_without_calling_api_when_permission_is_missing() {
 
     catch_all.assert_calls(0);
 }
+
+#[test]
+fn issue_export_permission_denied_reports_all_keys_as_pending() {
+    let home = TestHome::new("issue_export_permission_denied_reports_all_keys_as_pending");
+    home.write_global_config(concat!(
+        "[permissions]\n",
+        "default = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
+        "SECOND = []\n",
+    ));
+    let server = MockServer::start();
+    let catch_all = server.mock(|when, then| {
+        when.any_request();
+        then.status(500).json_body(json!({"unexpected": true}));
+    });
+
+    let output_dir = home.0.join("export");
+    let output = baloma(&home)
+        .args([
+            "--json",
+            "issue",
+            "export",
+            "FIRST-1",
+            "SECOND-1",
+            "-o",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(5));
+    let error = parse_error(&output);
+    assert_eq!(error["error"]["code"], "permission_denied");
+    assert_eq!(error["error"]["details"]["replacedIssueKeys"], json!([]));
+    assert_eq!(
+        error["error"]["details"]["pendingIssueKeys"],
+        json!(["FIRST-1", "SECOND-1"])
+    );
+    catch_all.assert_calls(0);
+}
