@@ -68,6 +68,8 @@ pub(crate) const HTTP_REQUEST_MESSAGE: &str = "HTTP request";
 pub(crate) const HTTP_REQUEST_FAILED_MESSAGE: &str = "HTTP request failed";
 /// HTTP 応答のログのステータスのフィールド(`log_http_response` と同じ名前)
 pub(crate) const STATUS_FIELD: &str = "status";
+/// HTTP のログのスペースのフィールド(`log_http_response` / `log_http_failure` と同じ名前)
+pub(crate) const SPACE_FIELD: &str = "space";
 
 /// 全ログ行に付与するルートスパン。複数プロセスが同じ日付ファイルへ
 /// 追記しても、実行単位でログ行を追えるようにする。
@@ -329,7 +331,7 @@ mod tests {
 
         assert_eq!(starting["message"], "starting");
         assert_eq!(response["message"], HTTP_REQUEST_MESSAGE);
-        assert_eq!(response["space"], "acme.backlog.jp");
+        assert_eq!(response[SPACE_FIELD], "acme.backlog.jp");
         assert_eq!(response["method"], "GET");
         assert_eq!(response["path"], "/api/v2/users");
         assert_eq!(response[STATUS_FIELD], 404);
@@ -338,7 +340,7 @@ mod tests {
         assert_eq!(response["spans"][0][COMMAND_FIELD], "api");
         assert!(response.get("fields").is_none());
         assert_eq!(failure["message"], HTTP_REQUEST_FAILED_MESSAGE);
-        assert_eq!(failure["space"], "acme.backlog.jp");
+        assert_eq!(failure[SPACE_FIELD], "acme.backlog.jp");
         assert_eq!(failure["error"], "timeout");
     }
 }

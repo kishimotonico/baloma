@@ -6,13 +6,11 @@ use std::path::Path;
 use jiff::{Span, Timestamp, Zoned};
 
 use crate::logging::{
-    COMMAND_FIELD, HTTP_REQUEST_FAILED_MESSAGE, HTTP_REQUEST_MESSAGE, INVOCATION_SPAN,
+    COMMAND_FIELD, HTTP_REQUEST_FAILED_MESSAGE, HTTP_REQUEST_MESSAGE, INVOCATION_SPAN, SPACE_FIELD,
     STATUS_FIELD, parse_log_date,
 };
 
 const STATUS_ERROR: &str = "error";
-
-const SPACE_FIELD: &str = "space";
 
 /// スペース1つ分の集計。`space` が `None` はスペースを記録していない古いログ行
 #[derive(Debug, Clone, PartialEq, Eq)]
