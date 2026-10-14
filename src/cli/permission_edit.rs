@@ -259,7 +259,7 @@ async fn fetch_projects(
             ))
         } else {
             match service {
-                Ok(service) => match service.space(Some(host)) {
+                Ok(service) => match service.for_api(Some(host)) {
                     Ok(space) => space.list_projects().await,
                     Err(error) => Err(error),
                 },

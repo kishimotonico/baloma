@@ -52,6 +52,43 @@ pub(super) fn service_with_cache_dir(server: &MockServer, cache_dir: &Path) -> S
     )
 }
 
+/// ホスト `host` として扱う、接続先がモックサーバーのスペース
+pub(super) fn space_for(
+    host: &str,
+    server: &MockServer,
+    cache_dir: &Path,
+    permissions: PermissionLayers,
+) -> SpaceService {
+    let api_key = ApiKey::new("test-key");
+    let client = BacklogClient::new(&crate::test_util::http_base_url(server), &api_key).unwrap();
+    SpaceService::with_client(
+        SpaceHost::parse_input(host).unwrap(),
+        client,
+        &api_key,
+        config::default_done_statuses(),
+        permissions,
+        Some(cache_dir),
+    )
+}
+
+pub(super) fn service_of(spaces: Vec<SpaceService>) -> Service {
+    Service {
+        spaces,
+        default_project: None,
+    }
+}
+
+pub(super) fn projects_json(keys: &[&str]) -> serde_json::Value {
+    let projects: Vec<_> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            json!({"id": i + 1, "projectKey": key, "name": format!("案件{key}"), "textFormattingRule": "markdown"})
+        })
+        .collect();
+    json!(projects)
+}
+
 pub(super) fn issue_json(key: &str, id: u64) -> serde_json::Value {
     json!({
         "id": id,

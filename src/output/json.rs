@@ -236,6 +236,7 @@ impl CommentJson {
 #[derive(Serialize)]
 pub(crate) struct ExportJson {
     key: String,
+    space: String,
     dir: String,
     files: Vec<String>,
 }
@@ -244,6 +245,7 @@ impl From<&ExportedIssue> for ExportJson {
     fn from(exported: &ExportedIssue) -> Self {
         Self {
             key: exported.key.clone(),
+            space: exported.space.to_string(),
             dir: exported.dir.display().to_string(),
             files: exported.files.clone(),
         }

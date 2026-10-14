@@ -5,21 +5,35 @@ use futures::future::try_join_all;
 use jiff::tz::TimeZone;
 
 use super::attachment::{AttachmentNaming, DownloadedAttachment};
-use super::{ATTACHMENT_READ, COMMENT_READ, ISSUE_READ, IssueKey, ProjectKey, SpaceService};
+use super::{
+    ATTACHMENT_READ, COMMENT_READ, ISSUE_READ, IssueKey, ProjectKey, Service, SpaceService,
+};
 use crate::error::BalomaError;
-use crate::export::{self, Staging};
+use crate::export::{self, Replacement, Staging};
 use crate::models::{Comment, Issue};
+use crate::space::SpaceHost;
+
+/// 出力先の決め方
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExportDestination {
+    /// 指定したディレクトリの下に `<課題キー>/` を作る
+    Dir(PathBuf),
+    /// 指定したディレクトリの下にスペースごとのディレクトリを作り、その下に `<課題キー>/` を作る
+    PerSpace(PathBuf),
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ExportInput {
     pub issue_keys: Vec<IssueKey>,
-    pub output_dir: PathBuf,
+    pub space: Option<SpaceHost>,
+    pub destination: ExportDestination,
     pub no_attachments: bool,
     pub full: bool,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ExportedIssue {
+    pub space: SpaceHost,
     pub key: String,
     pub dir: PathBuf,
     pub files: Vec<String>,
@@ -37,7 +51,14 @@ struct IssueSnapshot {
     attachments: Vec<DownloadedAttachment>,
 }
 
-impl SpaceService {
+/// エクスポートする課題1件と、その対象スペース・出力先
+struct ExportTarget<'a> {
+    issue_key: IssueKey,
+    space: &'a SpaceService,
+    output_dir: PathBuf,
+}
+
+impl Service {
     /// 課題ごとに `<出力先>/<課題キー>/` へ書き出す。全件取得できたときだけ出力先を置き換える。
     pub(crate) async fn export_issues(
         &self,
@@ -46,19 +67,34 @@ impl SpaceService {
         // 同じ課題キーが重複指定されると、置換時に2回目の rename が失敗して
         // 「全件成功時のみ置換」の保証が崩れるため、先に取り除く
         let keys = dedupe_keys(&input.issue_keys);
+        let targets = self.export_targets(&keys, &input).await?;
 
-        let (staging, exported) = self.prepare_export(&keys, &input).await.map_err(|err| {
-            let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
-            export::not_replaced(&key_strings, err)
+        let (stagings, exported) = self.prepare_export(&targets, &input).await.map_err(|err| {
+            let keys: Vec<String> = targets
+                .iter()
+                .map(|target| target.issue_key.to_string())
+                .collect();
+            export::not_replaced(&keys, err)
         })?;
 
-        let key_strings: Vec<String> = exported.iter().map(|e| e.key.clone()).collect();
-        staging.replace(&key_strings).await?;
+        let replacements = stagings
+            .into_iter()
+            .map(|(output_dir, staging)| Replacement {
+                staging,
+                keys: targets
+                    .iter()
+                    .filter(|target| target.output_dir == output_dir)
+                    .map(|target| target.issue_key.to_string())
+                    .collect(),
+            })
+            .collect();
+        export::replace_all(replacements).await?;
 
         let exports = exported
             .into_iter()
-            .map(|mut exported| {
-                exported.dir = input.output_dir.join(&exported.key);
+            .zip(&targets)
+            .map(|(mut exported, target)| {
+                exported.dir = target.output_dir.join(&exported.key);
                 if let Ok(abs) = exported.dir.canonicalize() {
                     exported.dir = abs;
                 }
@@ -68,44 +104,98 @@ impl SpaceService {
         Ok(ExportResult { exports })
     }
 
+    /// すべての課題の対象スペースと出力先を決める。API を呼ぶのはスペースの探索だけ。
+    async fn export_targets(
+        &self,
+        keys: &[IssueKey],
+        input: &ExportInput,
+    ) -> Result<Vec<ExportTarget<'_>>, BalomaError> {
+        let mut projects: Vec<ProjectKey> =
+            keys.iter().map(|key| key.project_key().clone()).collect();
+        projects.sort_unstable();
+        projects.dedup();
+        let spaces = self.for_projects(&projects, input.space.as_ref()).await?;
+        let space_of: HashMap<&ProjectKey, &SpaceService> = projects.iter().zip(spaces).collect();
+
+        let targets: Vec<ExportTarget> = keys
+            .iter()
+            .map(|key| {
+                let space = space_of[key.project_key()];
+                let output_dir = match &input.destination {
+                    ExportDestination::Dir(dir) => dir.clone(),
+                    ExportDestination::PerSpace(base) => {
+                        base.join(space.host.file_name_component())
+                    }
+                };
+                ExportTarget {
+                    issue_key: key.clone(),
+                    space,
+                    output_dir,
+                }
+            })
+            .collect();
+        Ok(targets)
+    }
+
     /// 置換を始める前の段取り(権限検査、一時領域の作成、全件の取得)。
     /// 出力先は何も置き換わっていない。
     async fn prepare_export(
         &self,
-        keys: &[IssueKey],
+        targets: &[ExportTarget<'_>],
         input: &ExportInput,
-    ) -> Result<(Staging, Vec<ExportedIssue>), BalomaError> {
+    ) -> Result<(Vec<(PathBuf, Staging)>, Vec<ExportedIssue>), BalomaError> {
         // 出力先を作るより前に検査する
-        self.check_export_permissions(keys, !input.no_attachments)?;
+        check_export_permissions(targets, !input.no_attachments)?;
 
-        let staging = Staging::create(&input.output_dir).await?;
-        let exported = try_join_all(
-            keys.iter()
-                .map(|issue_key| self.export_one_issue(issue_key, &staging, input)),
-        )
+        let mut stagings: Vec<(PathBuf, Staging)> = Vec::new();
+        for target in targets {
+            if !stagings.iter().any(|(dir, _)| *dir == target.output_dir) {
+                let staging = Staging::create(&target.output_dir).await?;
+                stagings.push((target.output_dir.clone(), staging));
+            }
+        }
+        let staging_of = |target: &ExportTarget| {
+            stagings
+                .iter()
+                .find(|(dir, _)| *dir == target.output_dir)
+                .map(|(_, staging)| staging)
+        };
+
+        let exported = try_join_all(targets.iter().map(|target| async {
+            let staging = staging_of(target)
+                .ok_or_else(|| BalomaError::internal_error("出力先の一時領域がありません"))?;
+            target
+                .space
+                .export_one_issue(&target.issue_key, staging, input)
+                .await
+        }))
         .await?;
-        Ok((staging, exported))
+        Ok((stagings, exported))
     }
+}
 
-    fn check_export_permissions(
-        &self,
-        issue_keys: &[IssueKey],
-        with_attachments: bool,
-    ) -> Result<(), BalomaError> {
-        let mut required = vec![ISSUE_READ, COMMENT_READ];
-        if with_attachments {
-            required.push(ATTACHMENT_READ);
-        }
-        let mut project_keys: Vec<&ProjectKey> =
-            issue_keys.iter().map(|key| key.project_key()).collect();
-        project_keys.sort_unstable();
-        project_keys.dedup();
-        for project_key in project_keys {
-            self.check_project(project_key, &required)?;
-        }
-        Ok(())
+/// (スペース, プロジェクト)の組すべてについて、エクスポートに必要な権限を確かめる。
+fn check_export_permissions(
+    targets: &[ExportTarget<'_>],
+    with_attachments: bool,
+) -> Result<(), BalomaError> {
+    let mut required = vec![ISSUE_READ, COMMENT_READ];
+    if with_attachments {
+        required.push(ATTACHMENT_READ);
     }
+    let mut pairs: Vec<(&SpaceService, &ProjectKey)> = targets
+        .iter()
+        .map(|target| (target.space, target.issue_key.project_key()))
+        .collect();
+    pairs.sort_unstable_by(|a, b| (&a.0.host, a.1).cmp(&(&b.0.host, b.1)));
+    pairs.dedup_by(|a, b| a.0.host == b.0.host && a.1 == b.1);
+    for (space, project_key) in pairs {
+        space.check_project(project_key, &required)?;
+    }
+    Ok(())
+}
 
+impl SpaceService {
     async fn export_one_issue(
         &self,
         issue_key: &IssueKey,
@@ -143,6 +233,7 @@ impl SpaceService {
         staging.write_issue_md(&key, &issue_md).await?;
 
         Ok(ExportedIssue {
+            space: self.host.clone(),
             key,
             dir: issue_dir,
             files,

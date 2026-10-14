@@ -116,6 +116,14 @@ pub enum Reason {
     },
     /// git 管理外でローカル設定を選んだ
     LocalLayerUnavailable,
+    /// 複数のスペースで対象のプロジェクトが見つかった
+    SpaceAmbiguous,
+    /// 使えるスペースが複数あり、対象を決める手がかりがない
+    SpaceRequired,
+    /// 指定されたスペースが使えるスペースにない
+    SpaceNotFound,
+    /// スペースの探索で、プロジェクト一覧を取得できなかった
+    SpaceListFailed,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

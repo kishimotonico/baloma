@@ -64,18 +64,17 @@ impl Staging {
 
     /// 課題ごとに旧スナップショットを退避してから新しいものを置く。
     /// 配置に失敗したら旧スナップショットを戻す。戻せなかったときだけ退避先を残す。
-    pub(crate) async fn replace(self, keys: &[String]) -> Result<(), BalomaError> {
+    async fn replace(
+        self,
+        keys: &[String],
+        progress: &mut ReplaceProgress,
+    ) -> Result<(), BalomaError> {
         let backup_dir = tempfile::tempdir_in(&self.output_dir).map_err(|e| {
-            replace_error(
-                format!(
-                    "退避用ディレクトリを作成できません: {} ({e})",
-                    self.output_dir.display()
-                ),
-                &[],
-                keys,
-            )
+            progress.error(format!(
+                "退避用ディレクトリを作成できません: {} ({e})",
+                self.output_dir.display()
+            ))
         })?;
-        let mut replaced_keys: Vec<String> = Vec::new();
 
         for (index, key) in keys.iter().enumerate() {
             let dest = self.output_dir.join(key);
@@ -86,20 +85,18 @@ impl Staging {
                 Ok(_) => true,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => false,
                 Err(e) => {
-                    return Err(replace_error(
-                        format!("既存の出力を確認できません: {} ({e})", dest.display()),
-                        &replaced_keys,
-                        keys,
-                    ));
+                    return Err(progress.error(format!(
+                        "既存の出力を確認できません: {} ({e})",
+                        dest.display()
+                    )));
                 }
             };
 
             if has_dest && let Err(e) = tokio::fs::rename(&dest, &backup).await {
-                return Err(replace_error(
-                    format!("既存の出力を退避できません: {} ({e})", dest.display()),
-                    &replaced_keys,
-                    keys,
-                ));
+                return Err(progress.error(format!(
+                    "既存の出力を退避できません: {} ({e})",
+                    dest.display()
+                )));
             }
 
             let src = self.issue_dir(key);
@@ -116,11 +113,46 @@ impl Staging {
                         kept.join(format!("backup-{index}")).display()
                     ));
                 }
-                return Err(replace_error(message, &replaced_keys, keys));
+                return Err(progress.error(message));
             }
-            replaced_keys.push(key.clone());
+            progress.replaced.push(key.clone());
         }
         Ok(())
+    }
+}
+
+/// 1つの出力先への置換の内容。`keys` は出力先の下に置く課題キー
+pub(crate) struct Replacement {
+    pub staging: Staging,
+    pub keys: Vec<String>,
+}
+
+/// 複数の出力先をまとめて置き換える。失敗したときのエラーは、全出力先を通した置換済みと未置換を示す。
+pub(crate) async fn replace_all(replacements: Vec<Replacement>) -> Result<(), BalomaError> {
+    let mut progress = ReplaceProgress {
+        all: replacements
+            .iter()
+            .flat_map(|replacement| replacement.keys.iter().cloned())
+            .collect(),
+        replaced: Vec::new(),
+    };
+    for replacement in replacements {
+        replacement
+            .staging
+            .replace(&replacement.keys, &mut progress)
+            .await?;
+    }
+    Ok(())
+}
+
+struct ReplaceProgress {
+    all: Vec<String>,
+    replaced: Vec<String>,
+}
+
+impl ReplaceProgress {
+    fn error(&self, message: String) -> BalomaError {
+        replace_error(message, &self.replaced, &self.all)
     }
 }
 

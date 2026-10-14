@@ -1,6 +1,7 @@
 mod api;
 mod attachment;
 mod comment;
+mod discovery;
 mod export;
 mod issue;
 mod mention;
@@ -28,7 +29,7 @@ pub(crate) use attachment::{
     AttachmentSelection, DownloadedAttachment,
 };
 pub(crate) use comment::{CommentAddInput, CommentEditInput, CommentListInput};
-pub(crate) use export::{ExportInput, ExportedIssue};
+pub(crate) use export::{ExportDestination, ExportInput, ExportedIssue};
 pub(crate) use issue::{
     CustomFieldAssignment, IssueCreateInput, IssueFields, IssueListInput, IssueUpdateInput,
     StatusFilter,
@@ -140,21 +141,6 @@ impl Service {
         })
     }
 
-    /// 対象スペース。指定があればそのスペース、なければ使えるスペースが1つのときそれ。
-    pub(crate) fn space(
-        &self,
-        requested: Option<&SpaceHost>,
-    ) -> Result<&SpaceService, BalomaError> {
-        match (requested, self.spaces.as_slice()) {
-            (Some(host), spaces) => spaces
-                .iter()
-                .find(|space| space.host == *host)
-                .ok_or_else(|| space_not_found(host, spaces)),
-            (None, [only]) => Ok(only),
-            (None, spaces) => Err(space_required(spaces)),
-        }
-    }
-
     /// `--project` (既に検証済みの `ProjectKey`)が指定されていればそれを使い、
     /// 省略時は設定の `default_project`(未検証の生文字列)をここで検証する。
     /// `--project` は CLI の value_parser で不正値を弾くため API を呼ばずに失敗するが、
@@ -208,6 +194,10 @@ impl SpaceService {
         }
     }
 
+    pub(crate) fn host(&self) -> &SpaceHost {
+        &self.host
+    }
+
     /// 課題の URL の組み立てに使うスペースの URL。
     pub(crate) fn space_url(&self) -> &str {
         &self.base_url
@@ -232,34 +222,4 @@ impl SpaceService {
     fn check_api(&self, required: Permission) -> Result<(), BalomaError> {
         self.permissions.check_api(&self.host, required)
     }
-}
-
-fn host_list(spaces: &[SpaceService]) -> String {
-    spaces
-        .iter()
-        .map(|space| space.host.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn space_required(spaces: &[SpaceService]) -> BalomaError {
-    BalomaError::new(
-        ErrorKind::SpaceRequired,
-        format!(
-            "対象のスペースを決められません: 使えるスペースが複数あります ({})",
-            host_list(spaces)
-        ),
-        Some("対象のスペースを指定してください".to_string()),
-    )
-}
-
-fn space_not_found(host: &SpaceHost, spaces: &[SpaceService]) -> BalomaError {
-    BalomaError::new(
-        ErrorKind::SpaceNotFound,
-        format!(
-            "スペースが見つかりません: {host} (使えるスペース: {})",
-            host_list(spaces)
-        ),
-        Some("認証情報を登録したスペースを指定してください".to_string()),
-    )
 }
