@@ -170,12 +170,10 @@ fn project_in_both_spaces_is_ambiguous_until_space_is_given() {
     let mut hosts = vec![common::host(&a), common::host(&b)];
     hosts.sort();
     assert_eq!(error["details"], json!(hosts));
-    assert!(
-        error["hint"]
-            .as_str()
-            .unwrap()
-            .contains("--space <ホスト> を付けて")
-    );
+    let hint = error["hint"].as_str().unwrap();
+    for host in &hosts {
+        assert!(hint.contains(&format!("--space {host}")), "{hint}");
+    }
     issue_a.assert_calls(0);
     issue_b.assert_calls(0);
 
