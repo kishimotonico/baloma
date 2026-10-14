@@ -186,6 +186,11 @@ pub(crate) fn parse_log_date(file_name: &str) -> Option<Date> {
 /// `emit` の間だけ有効な subscriber を使う。
 #[cfg(test)]
 pub(crate) fn write_test_log(path: &Path, emit: impl FnOnce()) {
+    // Dispatch が1つだけだと、subscriber のない別スレッドが同じ callsite を先に通ったとき
+    // 自スレッドの判定で interest が never に固定され、このテストのログが落ちる
+    static KEEP_ALIVE: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    KEEP_ALIVE.get_or_init(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+
     let file_layer =
         json_file_layer(open_log_file(path).unwrap()).with_filter(EnvFilter::new("info"));
     let subscriber = tracing_subscriber::registry().with(file_layer);
