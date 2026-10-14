@@ -219,9 +219,13 @@ async fn fetch_projects(
     env: &Environment,
     output: &Output,
 ) -> Result<Vec<Project>, BalomaError> {
-    Service::from_loaded(loaded, &env.paths.cache_dir, output.rate_limit_notice())?
-        .list_projects()
-        .await
+    Service::from_loaded(
+        loaded,
+        env.paths.cache_dir.as_deref(),
+        output.rate_limit_notice(),
+    )?
+    .list_projects()
+    .await
 }
 
 enum Selected {

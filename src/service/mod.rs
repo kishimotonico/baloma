@@ -133,10 +133,10 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    /// `cache_dir` は resolver キャッシュの置き場所。
+    /// `cache_dir` は resolver キャッシュの置き場所。`None` ならファイルに保存しない。
     pub(crate) fn from_loaded(
         loaded: &LoadedConfig,
-        cache_dir: &Path,
+        cache_dir: Option<&Path>,
         notice: RateLimitNotice,
     ) -> Result<Self, BalomaError> {
         Self::new(loaded.resolve()?, cache_dir, notice)
@@ -146,7 +146,7 @@ impl Service {
     pub(crate) fn with_credentials(
         space_url: String,
         api_key: ApiKey,
-        cache_dir: &Path,
+        cache_dir: Option<&Path>,
         notice: RateLimitNotice,
     ) -> Result<Self, BalomaError> {
         let resolved = ResolvedConfig {
@@ -161,7 +161,7 @@ impl Service {
 
     fn new(
         resolved: ResolvedConfig,
-        cache_dir: &Path,
+        cache_dir: Option<&Path>,
         notice: RateLimitNotice,
     ) -> Result<Self, BalomaError> {
         let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?
