@@ -61,7 +61,7 @@ gh CLI のホストの扱いと同じく、スペースはホストごとに `cr
 
 - `auth login` は URL と API キーを聞き、`credentials.toml` だけを書く。登録済みのホストなら API キーを上書きする。権限は聞かず、最後に「権限を絞るには `baloma permission edit`」と案内する。新しいスペースは組み込みの初期値の権限で始まる
 - `auth logout` はスペースが複数あれば消すものを選ばせ、`credentials.toml` からその項目を消す。設定ファイルの権限は残るので、再び login したり環境変数で同じホストを使ったりすれば、同じ権限が当たる
-- `auth status` は使えるスペースごとに、ホスト・API キーの出どころ(ファイルか環境変数か)・ユーザーを表示する。`--json` では `data` がスペースごとの配列で、`{"space", "apiKeySource"("file" か "env"), "user", "error"}` を持つ。ユーザーを取得できたスペースは `error` が `null`、できなかったスペースは `user` が `null` で `error` に `{"code", "message"}` が入る
+- `auth status` は使えるスペースごとに、ホスト・API キーの出どころ(ファイルか環境変数か)・ユーザーを表示する。`--json` では `data` がスペースごとの配列で、`{"space", "apiKeySource"("file" か "env"), "user", "error"}` を持つ。ユーザーを取得できたスペースは `error` が `null`、できなかったスペースは `user` が `null` で `error` に `{"code", "message"}` が入る。失敗したスペースがあっても全スペースの結果を出し、最初に失敗したスペースのエラーで終了する
 - `auth` のコマンドは `credentials.toml` と環境変数だけを読み、設定ファイルは読まない。設定ファイルに誤りがあっても login と logout はできる
 - `auth login` に渡す URL は `https://Acme.backlog.jp/` のような形でもよく、正規化したホストで登録する。`http://` の URL はエラー
 
