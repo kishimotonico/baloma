@@ -47,6 +47,7 @@ fn write_sample_logs(log_dir: &std::path::Path) {
             "spans": [{"name": "invocation", "id": "a1b2c3d4", "command": "issue list"}],
             "target": "baloma::client",
             "message": "HTTP request",
+            "space": "acme.backlog.jp",
             "method": "GET",
             "path": "/api/v2/issues",
             "status": 200,
@@ -59,6 +60,7 @@ fn write_sample_logs(log_dir: &std::path::Path) {
             "spans": [{"name": "invocation", "id": "a1b2c3d4", "command": "issue list"}],
             "target": "baloma::client",
             "message": "HTTP request failed",
+            "space": "acme.backlog.jp",
             "method": "GET",
             "path": "/api/v2/issues",
             "elapsed_ms": 50,
@@ -75,6 +77,19 @@ fn write_sample_logs(log_dir: &std::path::Path) {
             "path": "/api/v2/users/myself",
             "status": 429,
             "elapsed_ms": 30,
+        })
+        .to_string(),
+        json!({
+            "timestamp": ts,
+            "level": "INFO",
+            "spans": [{"name": "invocation", "id": "c9d0e1f2", "command": "issue list"}],
+            "target": "baloma::client",
+            "message": "HTTP request",
+            "space": "example.backlog.com",
+            "method": "GET",
+            "path": "/api/v2/issues",
+            "status": 200,
+            "elapsed_ms": 40,
         })
         .to_string(),
     ];
@@ -94,12 +109,30 @@ fn stats_text_output() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("総リクエスト数: 3"));
-    assert!(stdout.contains("issue list: 2"));
-    assert!(stdout.contains("auth status: 1"));
-    assert!(stdout.contains("200: 1"));
-    assert!(stdout.contains("429 (レートリミット): 1"));
-    assert!(stdout.contains("error: 1"));
+    let expected = "\
+スペース: acme.backlog.jp
+総リクエスト数: 2
+コマンド別:
+  issue list: 2
+HTTPステータス別:
+  200: 1
+  error: 1
+
+スペース: example.backlog.com
+総リクエスト数: 1
+コマンド別:
+  issue list: 1
+HTTPステータス別:
+  200: 1
+
+スペース: 不明
+総リクエスト数: 1
+コマンド別:
+  auth status: 1
+HTTPステータス別:
+  429 (レートリミット): 1
+";
+    assert_eq!(stdout, expected);
 }
 
 #[test]
@@ -116,12 +149,31 @@ fn stats_json_output() {
     );
     let parsed: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).unwrap();
-    assert_eq!(parsed["data"]["totalRequests"], 3);
-    assert_eq!(parsed["data"]["byCommand"]["issue list"], 2);
-    assert_eq!(parsed["data"]["byCommand"]["auth status"], 1);
-    assert_eq!(parsed["data"]["byStatus"]["200"], 1);
-    assert_eq!(parsed["data"]["byStatus"]["429"], 1);
-    assert_eq!(parsed["data"]["byStatus"]["error"], 1);
+    assert_eq!(
+        parsed["data"],
+        json!({
+            "spaces": [
+                {
+                    "space": "acme.backlog.jp",
+                    "totalRequests": 2,
+                    "byCommand": {"issue list": 2},
+                    "byStatus": {"200": 1, "error": 1},
+                },
+                {
+                    "space": "example.backlog.com",
+                    "totalRequests": 1,
+                    "byCommand": {"issue list": 1},
+                    "byStatus": {"200": 1},
+                },
+                {
+                    "space": null,
+                    "totalRequests": 1,
+                    "byCommand": {"auth status": 1},
+                    "byStatus": {"429": 1},
+                },
+            ]
+        })
+    );
 }
 
 #[test]
