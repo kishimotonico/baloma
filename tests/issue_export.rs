@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use httpmock::prelude::*;
 use serde_json::json;
 
@@ -28,6 +30,7 @@ fn baloma(home: &TestHome) -> std::process::Command {
         .env("XDG_STATE_HOME", home.0.join("state"))
         .env("APPDATA", home.0.join("roaming"))
         .env("LOCALAPPDATA", home.0.join("local"))
+        .env("SSL_CERT_FILE", common::ca_cert_path())
         .env_remove("BALOMA_DEFAULT_PROJECT");
     cmd
 }
@@ -130,7 +133,7 @@ fn mock_issue_without_attachments(server: &MockServer, key: &str, id: u64) {
 #[test]
 fn export_full_issue_with_attachments() {
     let home = TestHome::new("export_full");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("export");
 
     let issue_mock = server.mock(|when, then| {
@@ -233,7 +236,7 @@ fn export_full_issue_with_attachments() {
 #[test]
 fn export_no_attachments_skips_attachment_api() {
     let home = TestHome::new("export_no_attachments");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("export");
 
     server.mock(|when, then| {
@@ -283,7 +286,7 @@ fn export_no_attachments_skips_attachment_api() {
 #[test]
 fn export_download_failure_preserves_previous_output() {
     let home = TestHome::new("export_download_failure");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("export");
     let issue_dir = output_dir.join("PROJ-123");
     std::fs::create_dir_all(&issue_dir).unwrap();
@@ -350,7 +353,7 @@ fn export_download_failure_preserves_previous_output() {
 #[test]
 fn export_json_manifest_format() {
     let home = TestHome::new("export_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("export");
 
     server.mock(|when, then| {
@@ -406,7 +409,7 @@ fn export_replaces_previous_output_completely() {
     let output_dir = home.0.join("export");
 
     // 1回目: 添付2件
-    let server1 = MockServer::start();
+    let server1 = common::start_mock_server();
 
     server1.mock(|when, then| {
         when.method(GET)
@@ -476,7 +479,7 @@ fn export_replaces_previous_output_completely() {
     assert!(att2.exists());
 
     // 2回目: 添付1件のみ(前回の残骸が残らないこと)
-    let server2 = MockServer::start();
+    let server2 = common::start_mock_server();
 
     server2.mock(|when, then| {
         when.method(GET)
@@ -548,7 +551,7 @@ fn export_replaces_previous_output_completely() {
 #[test]
 fn export_replaces_existing_file_with_snapshot_directory() {
     let home = TestHome::new("export_existing_file");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("export");
     std::fs::create_dir_all(&output_dir).unwrap();
 
@@ -626,7 +629,7 @@ fn export_replace_failure_preserves_previous_output() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = TestHome::new("export_replace_failure");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("export");
     let issue_dir = output_dir.join("PROJ-123");
     std::fs::create_dir_all(&issue_dir).unwrap();
@@ -666,7 +669,7 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = TestHome::new("export_partial_replace_failure");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("export");
     let pending_dir = output_dir.join("PROJ-2");
     std::fs::create_dir_all(&pending_dir).unwrap();
@@ -714,7 +717,7 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
 #[test]
 fn export_output_path_is_file_reports_all_keys_as_pending() {
     let home = TestHome::new("export_output_path_is_file");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));

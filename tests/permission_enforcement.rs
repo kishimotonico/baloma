@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use httpmock::prelude::*;
 use serde_json::{Value, json};
 
@@ -38,6 +40,7 @@ fn baloma(home: &TestHome) -> std::process::Command {
         .env("XDG_STATE_HOME", home.0.join("state"))
         .env("APPDATA", home.0.join("roaming"))
         .env("LOCALAPPDATA", home.0.join("local"))
+        .env("SSL_CERT_FILE", common::ca_cert_path())
         .env_remove("BALOMA_DEFAULT_PROJECT");
     cmd
 }
@@ -88,7 +91,7 @@ fn issue_update_denied_when_local_config_is_read_only() {
         "read_only",
         "[permissions]\ndefault = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
     );
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -123,7 +126,7 @@ fn comment_add_with_attach_denied_without_attachment_write() {
         "[permissions]\n",
         "default = [\"issue:read\", \"issue:write\", \"comment:read\", \"comment:write\", \"attachment:read\"]\n",
     ));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -171,7 +174,7 @@ fn issue_export_fetches_nothing_when_one_of_multiple_projects_is_denied() {
         "default = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
         "SECOND = []\n",
     ));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -213,7 +216,7 @@ fn issue_export_no_attachments_does_not_require_attachment_read() {
         "[permissions]\n",
         "default = [\"issue:read\", \"comment:read\"]\n",
     ));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     server.mock(|when, then| {
         when.method(GET)
@@ -273,7 +276,7 @@ fn issue_export_no_attachments_does_not_require_attachment_read() {
 #[test]
 fn api_post_denied_by_builtin_default_while_get_is_allowed() {
     let home = TestHome::new("api_post_denied_by_builtin_default_while_get_is_allowed");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let users_mock = server.mock(|when, then| {
         when.method(GET)
@@ -335,7 +338,7 @@ fn effective_permissions_are_intersection_of_global_and_local_default() {
         "intersection",
         "[permissions]\ndefault = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
     );
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -373,7 +376,7 @@ fn issue_create_with_parent_in_other_project_succeeds_with_write_only() {
         "default = []\n",
         "TARGET = [\"issue:write\"]\n",
     ));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     server.mock(|when, then| {
         when.method(GET)
@@ -450,7 +453,7 @@ fn issue_update_with_parent_in_other_project_succeeds_with_write_only() {
         "default = []\n",
         "TARGET = [\"issue:write\"]\n",
     ));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let parent_mock = server.mock(|when, then| {
         when.method(GET)
@@ -502,7 +505,7 @@ fn issue_attach_add_succeeds_with_attachment_write_only() {
         "default = []\n",
         "PROJ = [\"attachment:write\"]\n",
     ));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let file_path = home.0.join("upload.txt");
     std::fs::write(&file_path, b"hello").unwrap();
@@ -563,7 +566,7 @@ fn issue_attach_add_succeeds_with_attachment_write_only() {
 fn commands_are_denied_without_calling_api_when_permission_is_missing() {
     let home = TestHome::new("commands_are_denied_without_calling_api_when_permission_is_missing");
     let repo = LocalRepo::new(&home, "deny_all", "[permissions]\ndefault = []\n");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -699,7 +702,7 @@ fn issue_export_permission_denied_reports_all_keys_as_pending() {
         "default = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
         "SECOND = []\n",
     ));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));

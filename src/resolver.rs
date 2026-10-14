@@ -847,6 +847,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_util::http_base_url;
 
     #[test]
     fn not_found_puts_candidates_in_hint() {
@@ -918,11 +919,11 @@ mod tests {
     }
 
     fn resolver(server: &MockServer, dir: &tempfile::TempDir) -> Resolver {
-        let client = BacklogClient::new(&server.base_url(), &test_api_key()).unwrap();
+        let client = BacklogClient::new(&http_base_url(server), &test_api_key()).unwrap();
         Resolver::new(
             client,
             Some(dir.path()),
-            &server.base_url(),
+            &http_base_url(server),
             &test_api_key(),
         )
     }
@@ -986,8 +987,8 @@ mod tests {
             "users/myself",
             serde_json::json!({ "id": 7, "name": "me" }),
         );
-        let client = BacklogClient::new(&server.base_url(), &test_api_key()).unwrap();
-        let resolver = Resolver::new(client, None, &server.base_url(), &test_api_key());
+        let client = BacklogClient::new(&http_base_url(&server), &test_api_key()).unwrap();
+        let resolver = Resolver::new(client, None, &http_base_url(&server), &test_api_key());
         resolver.resolve_myself_id().await.unwrap();
         resolver.resolve_myself_id().await.unwrap();
         mock.assert_calls(1);

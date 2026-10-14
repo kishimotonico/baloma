@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use httpmock::prelude::*;
 use serde_json::json;
 
@@ -38,6 +40,7 @@ fn baloma(home: &TestHome) -> std::process::Command {
         .env("XDG_STATE_HOME", home.0.join("state"))
         .env("APPDATA", home.0.join("roaming"))
         .env("LOCALAPPDATA", home.0.join("local"))
+        .env("SSL_CERT_FILE", common::ca_cert_path())
         .env_remove("BALOMA_DEFAULT_PROJECT");
     cmd
 }
@@ -49,7 +52,7 @@ fn baloma(home: &TestHome) -> std::process::Command {
 fn numeric_project_id_is_rejected_before_any_api_call() {
     let home = TestHome::new("numeric_project_id_is_rejected_before_any_api_call");
     home.write_global_config(concat!("[permissions]\n", "MYAPP = []\n",));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -74,7 +77,7 @@ fn numeric_project_id_is_rejected_before_any_api_call() {
 #[test]
 fn hyphenated_project_key_is_rejected_before_any_api_call() {
     let home = TestHome::new("hyphenated_project_key_is_rejected_before_any_api_call");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -104,7 +107,7 @@ fn numeric_default_project_is_rejected_before_any_api_call() {
         "[permissions]\n",
         "MYAPP = []\n",
     ));
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -135,7 +138,7 @@ fn numeric_default_project_is_rejected_before_any_api_call() {
 #[test]
 fn numeric_default_project_via_env_is_rejected_before_any_api_call() {
     let home = TestHome::new("numeric_default_project_via_env_is_rejected_before_any_api_call");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -161,7 +164,7 @@ fn numeric_default_project_via_env_is_rejected_before_any_api_call() {
 #[test]
 fn lowercase_project_is_uppercased_and_reaches_the_api() {
     let home = TestHome::new("lowercase_project_is_uppercased_and_reaches_the_api");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let project_mock = server.mock(|when, then| {
         when.method(GET)

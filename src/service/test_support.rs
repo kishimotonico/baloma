@@ -40,7 +40,7 @@ pub(super) fn service_for(server: &MockServer) -> TestService {
 
 pub(super) fn service_with_cache_dir(server: &MockServer, cache_dir: &Path) -> Service {
     Service::with_credentials(
-        server.base_url(),
+        crate::test_util::http_base_url(server),
         ApiKey::new("test-key"),
         Some(cache_dir),
         std::sync::Arc::new(|_| {}),
