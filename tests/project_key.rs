@@ -34,7 +34,9 @@ impl Drop for TestHome {
 
 fn baloma(home: &TestHome) -> std::process::Command {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    cmd.env("HOME", &home.0)
+    // 開発者の手元の .baloma.toml を読まないよう、ホームの中で実行する
+    cmd.current_dir(&home.0)
+        .env("HOME", &home.0)
         .env("XDG_CONFIG_HOME", home.0.join("config"))
         .env("XDG_CACHE_HOME", home.0.join("cache"))
         .env("XDG_STATE_HOME", home.0.join("state"))
@@ -45,14 +47,22 @@ fn baloma(home: &TestHome) -> std::process::Command {
     cmd
 }
 
-/// `[permissions] MYAPP = []` で MYAPP を全拒否していても、MYAPP のプロジェクト ID が
-/// `123` のとき `--project 123` で個別設定を迂回できてはいけない。ProjectKey が
-/// 数値だけの入力を CLI の value_parser 段階で拒否するため、API を一度も呼ばずに失敗する。
+/// モックサーバーのスペースで MYAPP を全拒否する設定
+fn deny_myapp(server: &httpmock::MockServer) -> String {
+    format!(
+        "[spaces.\"{}\"]\nprojects.MYAPP.permissions = []\n",
+        common::host(server)
+    )
+}
+
+/// MYAPP を全拒否していても、MYAPP のプロジェクト ID が `123` のとき `--project 123` で
+/// 個別設定を迂回できてはいけない。ProjectKey が数値だけの入力を CLI の value_parser
+/// 段階で拒否するため、API を一度も呼ばずに失敗する。
 #[test]
 fn numeric_project_id_is_rejected_before_any_api_call() {
     let home = TestHome::new("numeric_project_id_is_rejected_before_any_api_call");
-    home.write_global_config(concat!("[permissions]\n", "MYAPP = []\n",));
     let server = common::start_mock_server();
+    home.write_global_config(&deny_myapp(&server));
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -102,12 +112,11 @@ fn hyphenated_project_key_is_rejected_before_any_api_call() {
 #[test]
 fn numeric_default_project_is_rejected_before_any_api_call() {
     let home = TestHome::new("numeric_default_project_is_rejected_before_any_api_call");
-    home.write_global_config(concat!(
-        "default_project = \"123\"\n",
-        "[permissions]\n",
-        "MYAPP = []\n",
-    ));
     let server = common::start_mock_server();
+    home.write_global_config(&format!(
+        "default_project = \"123\"\n{}",
+        deny_myapp(&server)
+    ));
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -129,7 +138,7 @@ fn numeric_default_project_is_rejected_before_any_api_call() {
         error["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("default_project")
+            .contains("default_project の値が不正です")
     );
     catch_all.assert_calls(0);
 }

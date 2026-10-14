@@ -9,8 +9,11 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::client::RateLimitNotice;
+use crate::config::ConfigSource;
 use crate::error::{ApiSubError, BalomaError};
+use crate::models::User;
 use crate::service::ApiResponse;
+use crate::space::SpaceHost;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -22,6 +25,13 @@ impl OutputFormat {
     pub(crate) fn from_json_flag(json: bool) -> Self {
         if json { Self::Json } else { Self::Text }
     }
+}
+
+/// `auth status` の1スペース分。ユーザーを取得できなかったときはそのエラー。
+pub(crate) struct SpaceStatus {
+    pub host: SpaceHost,
+    pub source: ConfigSource,
+    pub user: Result<User, BalomaError>,
 }
 
 /// `--json` の `meta`。一覧系は件数を、ページングするものは続きの有無も入れる

@@ -24,7 +24,9 @@ impl Drop for TestHome {
 
 fn baloma(home: &TestHome) -> std::process::Command {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    cmd.env("HOME", &home.0)
+    // 開発者の手元の .baloma.toml を読まないよう、ホームの中で実行する
+    cmd.current_dir(&home.0)
+        .env("HOME", &home.0)
         .env("XDG_CONFIG_HOME", home.0.join("config"))
         .env("XDG_CACHE_HOME", home.0.join("cache"))
         .env("XDG_STATE_HOME", home.0.join("state"))

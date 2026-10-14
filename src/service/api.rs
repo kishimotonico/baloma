@@ -1,4 +1,4 @@
-use super::{API_READ, API_WRITE, Service};
+use super::{API_READ, API_WRITE, SpaceService};
 use crate::client::{API_PATH_HINT, ApiMethod, Param};
 use crate::error::BalomaError;
 
@@ -15,7 +15,7 @@ pub(crate) struct ApiResponse {
     pub body: Vec<u8>,
 }
 
-impl Service {
+impl SpaceService {
     #[tracing::instrument(skip_all)]
     pub(crate) async fn api_request(
         &self,
@@ -26,7 +26,7 @@ impl Service {
         } else {
             API_WRITE
         };
-        self.permissions().check_api(required)?;
+        self.check_api(required)?;
 
         let path = input.path.trim().to_string();
         validate_api_path(&path)?;

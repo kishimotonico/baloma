@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-const GLOBAL_CONFIG: &str = "[permissions]\ndefault = [\"issue:read\"]\n";
+const GLOBAL_CONFIG: &str = "permissions = [\"issue:read\"]\n";
 
 struct Edit {
     output: std::process::Output,

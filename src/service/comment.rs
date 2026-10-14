@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use super::attachment::validate_attachment_files;
 use super::attachment::{AttachmentOperation, not_registered};
 use super::{
-    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, Service,
+    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, SpaceService,
     fetch_first, with_issue_context,
 };
 use crate::client::{CommentQuery, CommentWrite};
@@ -87,15 +87,14 @@ pub(crate) struct CommentAddResult {
     pub unresolved_mentions: Vec<Unresolved>,
 }
 
-impl Service {
+impl SpaceService {
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub(crate) async fn list_comments(
         &self,
         input: CommentListInput,
     ) -> Result<CommentListResult, BalomaError> {
         let issue_key = &input.issue_key;
-        self.permissions()
-            .check_project(issue_key.project_key(), &[COMMENT_READ])?;
+        self.check_project(issue_key.project_key(), &[COMMENT_READ])?;
 
         let count = match input.limit {
             Limit::All => {
@@ -180,8 +179,7 @@ impl Service {
         if !input.attachment_paths.is_empty() {
             required.push(ATTACHMENT_WRITE);
         }
-        self.permissions()
-            .check_project(issue_key.project_key(), &required)?;
+        self.check_project(issue_key.project_key(), &required)?;
         validate_attachment_files(&input.attachment_paths).await?;
         let notified_user_ids = self
             .resolve_notify_ids(issue_key.project_key(), &input.notify)
@@ -246,8 +244,7 @@ impl Service {
         input: CommentEditInput,
     ) -> Result<CommentEditResult, BalomaError> {
         let issue_key = input.issue_key.clone();
-        self.permissions()
-            .check_project(issue_key.project_key(), &[COMMENT_WRITE])?;
+        self.check_project(issue_key.project_key(), &[COMMENT_WRITE])?;
         if input.content.is_none() && input.notify.is_empty() {
             return Err(BalomaError::invalid_request(
                 "コメント本文も通知先も指定されていません",

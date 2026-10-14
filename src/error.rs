@@ -16,6 +16,12 @@ pub enum ErrorKind {
     ConfigInvalid,
     NetworkError,
     ProjectRequired,
+    /// 複数のスペースで対象のプロジェクトが見つかり、対象スペースを決められない。
+    SpaceAmbiguous,
+    /// 使えるスペースが複数あり、対象スペースを決める手がかりがない。
+    SpaceRequired,
+    /// 指定されたスペースが使えるスペースにない。
+    SpaceNotFound,
     NotFound,
     InvalidRequest,
     LicenceError,
@@ -53,6 +59,9 @@ impl ErrorKind {
             Self::ConfigInvalid => ("config_invalid", 2),
             Self::NetworkError => ("network_error", 7),
             Self::ProjectRequired => ("project_required", 2),
+            Self::SpaceAmbiguous => ("space_ambiguous", 2),
+            Self::SpaceRequired => ("space_required", 2),
+            Self::SpaceNotFound => ("space_not_found", 2),
             Self::NotFound => ("not_found", 4),
             Self::InvalidRequest => ("invalid_request", 2),
             Self::LicenceError => ("licence_error", 5),
@@ -238,6 +247,9 @@ mod tests {
         let cases = [
             (ErrorKind::InternalError, "internal_error", 1),
             (ErrorKind::BacklogInternalError, "internal_error", 7),
+            (ErrorKind::SpaceAmbiguous, "space_ambiguous", 2),
+            (ErrorKind::SpaceRequired, "space_required", 2),
+            (ErrorKind::SpaceNotFound, "space_not_found", 2),
             (ErrorKind::Cancelled, "cancelled", 1),
             (ErrorKind::Interrupted, "interrupted", 130),
             (ErrorKind::TerminalRequired, "terminal_required", 5),
