@@ -66,10 +66,14 @@ impl Staging {
     /// 配置に失敗したら旧スナップショットを戻す。戻せなかったときだけ退避先を残す。
     pub(crate) async fn replace(self, keys: &[String]) -> Result<(), BalomaError> {
         let backup_dir = tempfile::tempdir_in(&self.output_dir).map_err(|e| {
-            BalomaError::internal_error(format!(
-                "退避用ディレクトリを作成できません: {} ({e})",
-                self.output_dir.display()
-            ))
+            replace_error(
+                format!(
+                    "退避用ディレクトリを作成できません: {} ({e})",
+                    self.output_dir.display()
+                ),
+                &[],
+                keys,
+            )
         })?;
         let mut replaced_keys: Vec<String> = Vec::new();
 

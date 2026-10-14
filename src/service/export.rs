@@ -47,22 +47,10 @@ impl Service {
         // 「全件成功時のみ置換」の保証が崩れるため、先に取り除く
         let keys = dedupe_keys(&input.issue_keys);
 
-        // 出力先を作るより前に検査する
-        self.check_export_permissions(&keys, !input.no_attachments)?;
-
-        let staging = Staging::create(&input.output_dir).await?;
-        let exported = match try_join_all(
-            keys.iter()
-                .map(|issue_key| self.export_one_issue(issue_key, &staging, &input)),
-        )
-        .await
-        {
-            Ok(exported) => exported,
-            Err(err) => {
-                let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
-                return Err(export::fetch_failed(&key_strings, err));
-            }
-        };
+        let (staging, exported) = self.prepare_export(&keys, &input).await.map_err(|err| {
+            let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
+            export::fetch_failed(&key_strings, err)
+        })?;
 
         let key_strings: Vec<String> = exported.iter().map(|e| e.key.clone()).collect();
         staging.replace(&key_strings).await?;
@@ -78,6 +66,25 @@ impl Service {
             })
             .collect();
         Ok(ExportResult { exports })
+    }
+
+    /// 置換を始める前の段取り(権限検査、一時領域の作成、全件の取得)。
+    /// 出力先は何も置き換わっていない。
+    async fn prepare_export(
+        &self,
+        keys: &[IssueKey],
+        input: &ExportInput,
+    ) -> Result<(Staging, Vec<ExportedIssue>), BalomaError> {
+        // 出力先を作るより前に検査する
+        self.check_export_permissions(keys, !input.no_attachments)?;
+
+        let staging = Staging::create(&input.output_dir).await?;
+        let exported = try_join_all(
+            keys.iter()
+                .map(|issue_key| self.export_one_issue(issue_key, &staging, input)),
+        )
+        .await?;
+        Ok((staging, exported))
     }
 
     fn check_export_permissions(
