@@ -208,57 +208,132 @@ pub(crate) enum TargetChoice {
     Remove,
 }
 
-/// 対象の質問の選択肢。全体の既定に続けて、`space` があればそのスペースの既定と、
-/// その層の個別設定(`keys` はキー順)を並べる。
-pub(crate) fn target_rows(
+/// コマンドラインで指定する編集対象。`default` は既定権限を指す。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetArg {
+    Default,
+    Project(ProjectKey),
+}
+
+/// `TARGET` と `--space` から決まった編集対象。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResolvedTarget {
+    Target(PermissionTarget),
+    /// プロジェクトキーは決まったが、スペースを選ばせる必要がある。
+    NeedSpace(ProjectKey),
+    /// 対象を一覧から選ばせる。
+    Ask,
+}
+
+/// `TARGET` と `--space` から対象を決める。指定のない分は質問に回す。
+pub(crate) fn resolve_target(
+    target: Option<&TargetArg>,
     space: Option<&SpaceHost>,
-    keys: &[ProjectKey],
-    names: &BTreeMap<String, String>,
+    known_hosts: &BTreeSet<SpaceHost>,
+) -> Result<ResolvedTarget, BalomaError> {
+    Ok(match (target, space) {
+        (None, _) => ResolvedTarget::Ask,
+        (Some(TargetArg::Default), None) => ResolvedTarget::Target(PermissionTarget::Common),
+        (Some(TargetArg::Default), Some(host)) => {
+            ResolvedTarget::Target(PermissionTarget::Space(host.clone()))
+        }
+        (Some(TargetArg::Project(key)), Some(host)) => {
+            ResolvedTarget::Target(PermissionTarget::Project(host.clone(), key.clone()))
+        }
+        (Some(TargetArg::Project(key)), None) => {
+            let mut hosts = known_hosts.iter();
+            match (hosts.next(), hosts.next()) {
+                (None, _) => return Err(no_space_error()),
+                (Some(only), None) => {
+                    ResolvedTarget::Target(PermissionTarget::Project(only.clone(), key.clone()))
+                }
+                _ => ResolvedTarget::NeedSpace(key.clone()),
+            }
+        }
+    })
+}
+
+pub(crate) fn no_space_error() -> BalomaError {
+    BalomaError::invalid_request(
+        "権限を編集するスペースがありません",
+        Some(
+            "baloma auth login でスペースを登録するか、--space でスペースを指定してください"
+                .to_string(),
+        ),
+    )
+}
+
+/// 対象の一覧に出すラベル。`show_host` が偽ならスペースの接頭辞を省く。
+pub(crate) fn target_label(target: &PermissionTarget, show_host: bool) -> String {
+    match target {
+        PermissionTarget::Common => target.to_string(),
+        PermissionTarget::Space(_) if show_host => target.to_string(),
+        PermissionTarget::Space(_) => "既定".to_string(),
+        PermissionTarget::Project(..) if show_host => target.to_string(),
+        PermissionTarget::Project(_, key) => key.to_string(),
+    }
+}
+
+/// 対象の質問の選択肢。`show_common` なら全体の既定、続けて `hosts` ごとにスペースの既定と
+/// その層の個別設定(キー順)を並べ、最後に追加(`hosts` があるとき)と削除(個別設定があるとき)を置く。
+/// `names` はスペースごとの「プロジェクトキー → 名前」。
+pub(crate) fn target_rows(
+    hosts: &[SpaceHost],
+    show_common: bool,
+    layers: &PermissionLayers,
+    layer: ConfigLayer,
+    names: &BTreeMap<SpaceHost, BTreeMap<String, String>>,
     styler: Styler,
 ) -> Vec<Row<TargetChoice>> {
-    let mut entries: Vec<(String, Option<&str>, PermissionTarget)> = vec![(
-        PermissionTarget::Common.to_string(),
-        Some("個別設定のないスペースすべて"),
-        PermissionTarget::Common,
-    )];
-    if let Some(host) = space {
-        let target = PermissionTarget::Space(host.clone());
+    let show_host = hosts.len() > 1;
+    let mut entries: Vec<(String, Option<String>, PermissionTarget)> = Vec::new();
+    if show_common {
         entries.push((
-            target.to_string(),
-            Some("個別設定のないプロジェクトすべて"),
-            target,
+            target_label(&PermissionTarget::Common, show_host),
+            Some("個別設定のないスペースすべて".to_string()),
+            PermissionTarget::Common,
         ));
-        entries.extend(keys.iter().map(|key| {
+    }
+    let mut has_projects = false;
+    for host in hosts {
+        let space = PermissionTarget::Space(host.clone());
+        entries.push((
+            target_label(&space, show_host),
+            Some("個別設定のないプロジェクトすべて".to_string()),
+            space,
+        ));
+        for key in layer_project_keys(layers, layer, host) {
+            has_projects = true;
             let target = PermissionTarget::Project(host.clone(), key.clone());
-            (
-                target.to_string(),
-                names.get(key.as_str()).map(String::as_str),
-                target,
-            )
-        }));
+            let name = names
+                .get(host)
+                .and_then(|names| names.get(key.as_str()))
+                .cloned();
+            entries.push((target_label(&target, show_host), name, target));
+        }
     }
     let width = entries
         .iter()
-        .map(|(key, _, _)| key.width())
+        .map(|(label, _, _)| label.width())
         .max()
         .unwrap_or(0);
 
     let mut rows: Vec<Row<TargetChoice>> = entries
         .into_iter()
-        .map(|(key, hint, target)| Row {
-            display: name_with_hint(&key, width, hint, styler),
-            answer: key,
+        .map(|(label, hint, target)| Row {
+            display: name_with_hint(&label, width, hint.as_deref(), styler),
+            answer: target.to_string(),
             value: TargetChoice::Target(target),
         })
         .collect();
-    if space.is_some() {
+    if !hosts.is_empty() {
         rows.push(Row {
             value: TargetChoice::Add,
             display: "+ 個別設定を追加…".to_string(),
             answer: "+ 個別設定を追加…".to_string(),
         });
     }
-    if space.is_some() && !keys.is_empty() {
+    if has_projects {
         rows.push(Row {
             value: TargetChoice::Remove,
             display: "- 個別設定を削除…".to_string(),
@@ -271,8 +346,19 @@ pub(crate) fn target_rows(
 /// 追加・削除の質問で選ぶプロジェクト。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectEntry {
+    pub host: SpaceHost,
     pub key: ProjectKey,
     pub name: Option<String>,
+}
+
+impl ProjectEntry {
+    pub(crate) fn target(&self) -> PermissionTarget {
+        PermissionTarget::Project(self.host.clone(), self.key.clone())
+    }
+
+    pub(crate) fn label(&self, show_host: bool) -> String {
+        target_label(&self.target(), show_host)
+    }
 }
 
 pub(crate) fn project_names(projects: &[Project]) -> BTreeMap<String, String> {
@@ -282,13 +368,18 @@ pub(crate) fn project_names(projects: &[Project]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// プロジェクト一覧から、その層に個別設定がないものを選択肢にする。
-pub(crate) fn addable_projects(projects: &[Project], existing: &[ProjectKey]) -> Vec<ProjectEntry> {
+/// `host` のプロジェクト一覧から、その層に個別設定がないものを選択肢にする。
+pub(crate) fn addable_projects(
+    host: &SpaceHost,
+    projects: &[Project],
+    existing: &[ProjectKey],
+) -> Vec<ProjectEntry> {
     let mut entries: Vec<ProjectEntry> = projects
         .iter()
         .filter_map(|project| {
             let key = ProjectKey::parse_strict(&project.project_key).ok()?;
             (!existing.contains(&key)).then(|| ProjectEntry {
+                host: host.clone(),
                 key,
                 name: Some(project.name.clone()),
             })
@@ -298,17 +389,50 @@ pub(crate) fn addable_projects(projects: &[Project], existing: &[ProjectKey]) ->
     entries
 }
 
-pub(crate) fn project_rows(entries: Vec<ProjectEntry>, styler: Styler) -> Vec<Row<ProjectEntry>> {
+/// 削除の質問の選択肢。`hosts` の、その層の個別設定すべて。
+pub(crate) fn removable_projects(
+    hosts: &[SpaceHost],
+    layers: &PermissionLayers,
+    layer: ConfigLayer,
+    names: &BTreeMap<SpaceHost, BTreeMap<String, String>>,
+) -> Vec<ProjectEntry> {
+    hosts
+        .iter()
+        .flat_map(|host| {
+            layer_project_keys(layers, layer, host)
+                .into_iter()
+                .map(|key| ProjectEntry {
+                    name: names
+                        .get(host)
+                        .and_then(|names| names.get(key.as_str()))
+                        .cloned(),
+                    host: host.clone(),
+                    key,
+                })
+        })
+        .collect()
+}
+
+pub(crate) fn project_rows(
+    entries: Vec<ProjectEntry>,
+    show_host: bool,
+    styler: Styler,
+) -> Vec<Row<ProjectEntry>> {
     let width = entries
         .iter()
-        .map(|entry| entry.key.as_str().width())
+        .map(|entry| entry.label(show_host).width())
         .max()
         .unwrap_or(0);
     entries
         .into_iter()
         .map(|entry| Row {
-            display: name_with_hint(entry.key.as_str(), width, entry.name.as_deref(), styler),
-            answer: entry.key.to_string(),
+            display: name_with_hint(
+                &entry.label(show_host),
+                width,
+                entry.name.as_deref(),
+                styler,
+            ),
+            answer: entry.target().to_string(),
             value: entry,
         })
         .collect()
@@ -768,57 +892,220 @@ mod tests {
     }
 
     #[test]
-    fn target_rows_align_keys_and_attach_names() {
-        let names = BTreeMap::from([("MYAPP".to_string(), "マイアプリ".to_string())]);
-        let space = acme();
-        let rows = target_rows(Some(&space), &[key("MYAPP"), key("OTHER")], &names, PLAIN);
+    fn target_rows_single_space_omit_prefix_and_attach_names() {
+        let l = layers(Some(&[("MYAPP", &["issue:read"]), ("OTHER", &[])]), None);
+        let names = BTreeMap::from([(
+            acme(),
+            BTreeMap::from([("MYAPP".to_string(), "マイアプリ".to_string())]),
+        )]);
+        let rows = target_rows(&[acme()], true, &l, ConfigLayer::Global, &names, PLAIN);
         let displays: Vec<&str> = rows.iter().map(|row| row.display.as_str()).collect();
         assert_eq!(
             displays,
             [
-                "全体の既定              個別設定のないスペースすべて",
-                "acme.backlog.jp: 既定   個別設定のないプロジェクトすべて",
-                "acme.backlog.jp: MYAPP  マイアプリ",
-                "acme.backlog.jp: OTHER",
+                "全体の既定  個別設定のないスペースすべて",
+                "既定        個別設定のないプロジェクトすべて",
+                "MYAPP       マイアプリ",
+                "OTHER",
                 "+ 個別設定を追加…",
                 "- 個別設定を削除…",
             ]
         );
         assert_eq!(rows[2].answer, "acme.backlog.jp: MYAPP");
         assert_eq!(rows[2].value, TargetChoice::Target(project("MYAPP")));
-
-        let empty = target_rows(Some(&space), &[], &BTreeMap::new(), PLAIN);
-        assert_eq!(empty.len(), 3);
-        assert_eq!(empty[2].value, TargetChoice::Add);
     }
 
     #[test]
-    fn target_rows_without_space_offer_only_common() {
-        let rows = target_rows(None, &[], &BTreeMap::new(), PLAIN);
+    fn target_rows_multiple_spaces_keep_prefix_and_order_by_space() {
+        let myco = SpaceHost::parse_config("myco.backlog.com").unwrap();
+        let mut config = config(&[("MYAPP", &["issue:read"])]);
+        config.set_entry(
+            &PermissionTarget::Project(myco.clone(), key("ZED")),
+            perms(&["issue:read"]),
+        );
+        let l = PermissionLayers {
+            global: Some(Layer {
+                path: "config.toml".into(),
+                permissions: config,
+            }),
+            local: None,
+        };
+        let rows = target_rows(
+            &[acme(), myco.clone()],
+            true,
+            &l,
+            ConfigLayer::Global,
+            &BTreeMap::new(),
+            PLAIN,
+        );
+        let answers: Vec<&str> = rows.iter().map(|row| row.answer.as_str()).collect();
+        assert_eq!(
+            answers,
+            [
+                "全体の既定",
+                "acme.backlog.jp: 既定",
+                "acme.backlog.jp: MYAPP",
+                "myco.backlog.com: 既定",
+                "myco.backlog.com: ZED",
+                "+ 個別設定を追加…",
+                "- 個別設定を削除…",
+            ]
+        );
+    }
+
+    #[test]
+    fn target_rows_list_only_the_selected_layers_projects() {
+        let l = layers(
+            Some(&[("GLOBALONLY", &["issue:read"])]),
+            Some(&[("LOCALONLY", &["issue:read"])]),
+        );
+        let rows = target_rows(
+            &[acme()],
+            true,
+            &l,
+            ConfigLayer::Local,
+            &BTreeMap::new(),
+            PLAIN,
+        );
+        let answers: Vec<&str> = rows.iter().map(|row| row.answer.as_str()).collect();
+        assert!(answers.contains(&"acme.backlog.jp: LOCALONLY"));
+        assert!(!answers.contains(&"acme.backlog.jp: GLOBALONLY"));
+    }
+
+    #[test]
+    fn target_rows_include_space_known_only_by_the_caller() {
+        let rows = target_rows(
+            &[acme()],
+            true,
+            &PermissionLayers::default(),
+            ConfigLayer::Global,
+            &BTreeMap::new(),
+            PLAIN,
+        );
+        let values: Vec<&TargetChoice> = rows.iter().map(|row| &row.value).collect();
+        assert_eq!(
+            values,
+            [
+                &TargetChoice::Target(PermissionTarget::Common),
+                &TargetChoice::Target(PermissionTarget::Space(acme())),
+                &TargetChoice::Add,
+            ]
+        );
+    }
+
+    #[test]
+    fn target_rows_without_hosts_offer_only_common_and_without_common_start_at_space() {
+        let l = PermissionLayers::default();
+        let rows = target_rows(&[], true, &l, ConfigLayer::Global, &BTreeMap::new(), PLAIN);
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].value,
             TargetChoice::Target(PermissionTarget::Common)
         );
+
+        let rows = target_rows(
+            &[acme()],
+            false,
+            &l,
+            ConfigLayer::Global,
+            &BTreeMap::new(),
+            PLAIN,
+        );
+        assert_eq!(
+            rows[0].value,
+            TargetChoice::Target(PermissionTarget::Space(acme()))
+        );
+    }
+
+    #[test]
+    fn resolve_target_combines_target_and_space() {
+        let one = BTreeSet::from([acme()]);
+        let myco = SpaceHost::parse_config("myco.backlog.com").unwrap();
+        let two = BTreeSet::from([acme(), myco.clone()]);
+        let none = BTreeSet::new();
+        let myapp = TargetArg::Project(key("MYAPP"));
+
+        let resolve = |target: Option<&TargetArg>, space: Option<&SpaceHost>, hosts| {
+            resolve_target(target, space, hosts).unwrap()
+        };
+        assert_eq!(
+            resolve(Some(&TargetArg::Default), None, &two),
+            ResolvedTarget::Target(PermissionTarget::Common)
+        );
+        assert_eq!(
+            resolve(Some(&TargetArg::Default), Some(&myco), &two),
+            ResolvedTarget::Target(PermissionTarget::Space(myco.clone()))
+        );
+        assert_eq!(
+            resolve(Some(&myapp), Some(&myco), &none),
+            ResolvedTarget::Target(PermissionTarget::Project(myco.clone(), key("MYAPP")))
+        );
+        assert_eq!(
+            resolve(Some(&myapp), None, &one),
+            ResolvedTarget::Target(project("MYAPP"))
+        );
+        assert_eq!(
+            resolve(Some(&myapp), None, &two),
+            ResolvedTarget::NeedSpace(key("MYAPP"))
+        );
+        assert_eq!(resolve(None, Some(&myco), &two), ResolvedTarget::Ask);
+        assert_eq!(
+            resolve_target(Some(&myapp), None, &none)
+                .unwrap_err()
+                .code(),
+            "invalid_request"
+        );
     }
 
     #[test]
     fn project_rows_pad_keys_by_width_and_dim_names() {
-        let entries = vec![
-            ProjectEntry {
-                key: key("A"),
-                name: Some("日本語名".into()),
-            },
-            ProjectEntry {
-                key: key("LONGKEY"),
-                name: Some("x".into()),
-            },
-        ];
-        let rows = project_rows(entries.clone(), PLAIN);
+        let entry = |key_: &str, name: &str| ProjectEntry {
+            host: acme(),
+            key: key(key_),
+            name: Some(name.into()),
+        };
+        let entries = vec![entry("A", "日本語名"), entry("LONGKEY", "x")];
+        let rows = project_rows(entries.clone(), false, PLAIN);
         assert_eq!(rows[0].display, "A        日本語名");
         assert_eq!(rows[1].display, "LONGKEY  x");
-        let colored = project_rows(entries, Styler::new(true));
+        assert_eq!(rows[0].answer, "acme.backlog.jp: A");
+        let colored = project_rows(entries.clone(), false, Styler::new(true));
         assert!(colored[0].display.contains("\u{1b}[2m日本語名\u{1b}[0m"));
+        let prefixed = project_rows(entries, true, PLAIN);
+        assert_eq!(prefixed[0].display, "acme.backlog.jp: A        日本語名");
+    }
+
+    #[test]
+    fn removable_projects_collect_only_the_layers_entries_across_spaces() {
+        let l = layers(
+            Some(&[("G", &["issue:read"])]),
+            Some(&[("L1", &["issue:read"]), ("L2", &[])]),
+        );
+        let names = BTreeMap::from([(
+            acme(),
+            BTreeMap::from([("L1".to_string(), "日本語の名前".to_string())]),
+        )]);
+        let entries = removable_projects(&[acme()], &l, ConfigLayer::Local, &names);
+        let found: Vec<(&str, Option<&str>)> = entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.name.as_deref()))
+            .collect();
+        assert_eq!(found, [("L1", Some("日本語の名前")), ("L2", None)]);
+    }
+
+    #[test]
+    fn japanese_project_name_is_filterable_and_keeps_column_width() {
+        let entries = vec![ProjectEntry {
+            host: acme(),
+            key: key("A"),
+            name: Some("顧客管理".into()),
+        }];
+        let rows = project_rows(entries, true, PLAIN);
+        assert_eq!(rows[0].display, "acme.backlog.jp: A  顧客管理");
+        assert_eq!(
+            score("顧客", "acme.backlog.jp: A", Some("顧客管理")),
+            Some(1)
+        );
     }
 
     #[test]
@@ -843,9 +1130,10 @@ mod tests {
                 text_formatting_rule: crate::models::TextFormattingRule::Markdown,
             },
         ];
-        let entries = addable_projects(&projects, &[key("MYAPP")]);
+        let entries = addable_projects(&acme(), &projects, &[key("MYAPP")]);
         let keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
         assert_eq!(keys, ["ABC", "ZED"]);
+        assert_eq!(entries[0].host, acme());
     }
 
     #[test]
@@ -987,6 +1275,32 @@ mod tests {
         assert!(!denied.contains(&perm("issue:write")));
         assert!(denied.contains(&perm("comment:write")));
         assert!(denied.contains(&perm("api:write")));
+    }
+
+    #[test]
+    fn globally_denied_for_local_space_default_looks_only_at_that_space() {
+        let myco = SpaceHost::parse_config("myco.backlog.com").unwrap();
+        let mut global = config(&[("MYAPP", &["issue:write"])]);
+        global.set_entry(
+            &PermissionTarget::Space(acme()),
+            perms(&["issue:read", "api:read"]),
+        );
+        global.set_entry(
+            &PermissionTarget::Project(myco.clone(), key("OTHER")),
+            perms(&["comment:write"]),
+        );
+        let l = PermissionLayers {
+            global: Some(Layer {
+                path: "config.toml".into(),
+                permissions: global,
+            }),
+            local: None,
+        };
+        let denied = globally_denied(&l, ConfigLayer::Local, &PermissionTarget::Space(acme()));
+        assert!(!denied.contains(&perm("issue:read")));
+        assert!(!denied.contains(&perm("issue:write")));
+        assert!(!denied.contains(&perm("api:read")));
+        assert!(denied.contains(&perm("comment:write")));
     }
 
     #[test]

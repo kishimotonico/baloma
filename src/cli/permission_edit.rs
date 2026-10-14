@@ -9,9 +9,9 @@ use inquire::ui::{Color, RenderConfig, StyleSheet, Styled};
 use inquire::validator::Validation;
 use inquire::{Confirm, MultiSelect, Select};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::permission::{EditArgs, TargetArg};
+use super::permission::EditArgs;
 use crate::config::{self, ConfigLayer};
 use crate::environment::Environment;
 use crate::error::{BalomaError, ErrorKind};
@@ -20,10 +20,11 @@ use crate::output::Output;
 use crate::output::text::permission_table_lines;
 use crate::permission::{Permission, PermissionLayers, PermissionTarget};
 use crate::permission_edit::{
-    Edit, LayerChoice, LayerFile, ProjectEntry, Row, Styler, TargetChoice, addable_projects,
-    apply_edit, change_lines, denied_message, display_path, existing_entry, globally_denied,
-    initial_permissions, layer_heading, layer_project_keys, layer_rows, local_file,
-    permission_rows, project_names, project_rows, score, select_layer, sort_by_score, target_rows,
+    Edit, LayerChoice, LayerFile, ProjectEntry, ResolvedTarget, Row, Styler, TargetChoice,
+    addable_projects, apply_edit, change_lines, denied_message, display_path, existing_entry,
+    globally_denied, initial_permissions, layer_heading, layer_project_keys, layer_rows,
+    local_file, no_space_error, permission_rows, project_names, project_rows, removable_projects,
+    resolve_target, score, select_layer, sort_by_score, target_rows,
 };
 use crate::project_key::ProjectKey;
 use crate::service::Service;
@@ -72,19 +73,20 @@ pub(super) async fn run(
 
     let global_path = config::global_config_file(&env.paths)?;
     let file = choose_layer(&args, layers, global_path, &ui, &paths, output)?;
-    let selected = match args.target {
-        Some(TargetArg::Default) => Selected::Target(PermissionTarget::Common),
-        Some(TargetArg::Project(key)) => {
-            let host = choose_space(&known_hosts, &ui)?;
+    let selected = match resolve_target(args.target.as_ref(), args.space.as_ref(), &known_hosts)? {
+        ResolvedTarget::Target(target) => Selected::Target(target),
+        ResolvedTarget::NeedSpace(key) => {
+            let hosts: Vec<SpaceHost> = known_hosts.iter().cloned().collect();
+            let host = choose_space("編集するスペース", &hosts, &ui)?;
             Selected::Target(PermissionTarget::Project(host, key))
         }
-        None => {
-            let space = if known_hosts.is_empty() {
-                None
-            } else {
-                Some(choose_space(&known_hosts, &ui)?)
+        ResolvedTarget::Ask => {
+            let hosts: Vec<SpaceHost> = match &args.space {
+                Some(host) => vec![host.clone()],
+                None => known_hosts.iter().cloned().collect(),
             };
-            choose_target(&settings, env, file.layer, space.as_ref(), &ui, output).await?
+            let show_common = args.space.is_none();
+            choose_target(&settings, env, file.layer, &hosts, show_common, &ui, output).await?
         }
     };
 
@@ -233,30 +235,50 @@ fn choose_layer(
     }
 }
 
+type ProjectLists = BTreeMap<SpaceHost, Result<Vec<Project>, BalomaError>>;
+
+/// `hosts` のプロジェクト一覧。取得できなかったスペースはエラーのまま持ち、追加を選んだときに返す。
 async fn fetch_projects(
     settings: &config::Settings,
     env: &Environment,
     output: &Output,
-    host: &SpaceHost,
-) -> Result<Vec<Project>, BalomaError> {
-    let services = Service::open(
+    hosts: &[SpaceHost],
+) -> ProjectLists {
+    let service = Service::open(
         settings,
         env.paths.cache_dir.as_deref(),
         output.rate_limit_notice(),
-    )?;
-    services.space(Some(host))?.list_projects().await
+    );
+    let service = &service;
+    futures::future::join_all(hosts.iter().map(|host| async move {
+        let result = if !settings.credentials.hosts().any(|known| known == host) {
+            Err(BalomaError::new(
+                ErrorKind::ConfigMissing,
+                format!("{host} の認証情報がありません"),
+                Some("baloma auth login でスペースを登録してください".to_string()),
+            ))
+        } else {
+            match service {
+                Ok(service) => match service.space(Some(host)) {
+                    Ok(space) => space.list_projects().await,
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error.clone()),
+            }
+        };
+        (host.clone(), result)
+    }))
+    .await
+    .into_iter()
+    .collect()
 }
 
-/// 編集するスペースを決める。複数あれば選ばせる。
-fn choose_space(known_hosts: &BTreeSet<SpaceHost>, ui: &Ui) -> Result<SpaceHost, BalomaError> {
-    let hosts: Vec<SpaceHost> = known_hosts.iter().cloned().collect();
-    match hosts.as_slice() {
-        [] => Err(BalomaError::invalid_request(
-            "権限を編集するスペースがありません",
-            Some("baloma auth login でスペースを登録してください".to_string()),
-        )),
+/// スペースを決める。複数あれば選ばせる。
+fn choose_space(message: &str, hosts: &[SpaceHost], ui: &Ui) -> Result<SpaceHost, BalomaError> {
+    match hosts {
+        [] => Err(no_space_error()),
         [only] => Ok(only.clone()),
-        _ => Select::new("編集するスペース", hosts)
+        _ => Select::new(message, hosts.to_vec())
             .without_filtering()
             .with_page_size(PAGE_SIZE)
             .with_help_message(HELP_SELECT)
@@ -272,28 +294,23 @@ enum Selected {
 }
 
 /// プロジェクト一覧を取得できなくても対象の質問は出し、取得できなかったエラーは
-/// 「個別設定を追加」を選んだときに返す。`space` は個別設定を扱うスペース(なければ全体の既定だけ選べる)。
+/// 「個別設定を追加」を選んだときに返す。`hosts` は一覧に出すスペース。
 async fn choose_target(
     settings: &config::Settings,
     env: &Environment,
     layer: ConfigLayer,
-    space: Option<&SpaceHost>,
+    hosts: &[SpaceHost],
+    show_common: bool,
     ui: &Ui,
     output: &Output,
 ) -> Result<Selected, BalomaError> {
     let layers = &settings.permissions;
-    let projects = match space {
-        Some(host) => fetch_projects(settings, env, output, host).await,
-        None => Ok(Vec::new()),
-    };
-    let keys = space
-        .map(|host| layer_project_keys(layers, layer, host))
-        .unwrap_or_default();
-    let names = projects
-        .as_ref()
-        .map(|p| project_names(p))
-        .unwrap_or_default();
-    let rows = target_rows(space, &keys, &names, ui.styler);
+    let mut lists = fetch_projects(settings, env, output, hosts).await;
+    let names: BTreeMap<SpaceHost, BTreeMap<String, String>> = lists
+        .iter()
+        .filter_map(|(host, list)| Some((host.clone(), project_names(list.as_ref().ok()?))))
+        .collect();
+    let rows = target_rows(hosts, show_common, layers, layer, &names, ui.styler);
     let row = Select::new("編集する対象", rows)
         .without_filtering()
         .with_page_size(PAGE_SIZE)
@@ -306,31 +323,23 @@ async fn choose_target(
     match row.value {
         TargetChoice::Target(target) => Ok(Selected::Target(target)),
         TargetChoice::Add => {
-            let host = space.expect("スペースがあるときだけ選べる");
-            let entries = addable_projects(&projects?, &keys);
+            let host = choose_space("個別設定を追加するスペース", hosts, ui)?;
+            let projects = lists.remove(&host).expect("一覧に出したスペース")?;
+            let existing = layer_project_keys(layers, layer, &host);
+            let entries = addable_projects(&host, &projects, &existing);
             if entries.is_empty() {
                 return Err(BalomaError::invalid_request(
                     "追加できるプロジェクトがありません",
                     None,
                 ));
             }
-            let entry = choose_project("追加する個別設定", entries, ui)?;
-            Ok(Selected::Target(PermissionTarget::Project(
-                host.clone(),
-                entry.key,
-            )))
+            let entry = choose_project("追加する個別設定", entries, false, ui)?;
+            Ok(Selected::Target(entry.target()))
         }
         TargetChoice::Remove => {
-            let host = space.expect("スペースがあるときだけ選べる");
-            let entries = keys
-                .into_iter()
-                .map(|key| ProjectEntry {
-                    name: names.get(key.as_str()).cloned(),
-                    key,
-                })
-                .collect();
-            let entry = choose_project("削除する個別設定", entries, ui)?;
-            Ok(Selected::Remove(host.clone(), entry.key))
+            let entries = removable_projects(hosts, layers, layer, &names);
+            let entry = choose_project("削除する個別設定", entries, hosts.len() > 1, ui)?;
+            Ok(Selected::Remove(entry.host, entry.key))
         }
     }
 }
@@ -338,13 +347,18 @@ async fn choose_target(
 fn choose_project(
     message: &str,
     entries: Vec<ProjectEntry>,
+    show_host: bool,
     ui: &Ui,
 ) -> Result<ProjectEntry, BalomaError> {
-    let row = Select::new(message, project_rows(entries, ui.styler))
+    let row = Select::new(message, project_rows(entries, show_host, ui.styler))
         .with_page_size(PAGE_SIZE)
         .with_help_message(HELP_FILTER)
         .with_scorer(&|input, row: &Row<ProjectEntry>, _, _| {
-            score(input, row.value.key.as_str(), row.value.name.as_deref())
+            score(
+                input,
+                &row.value.label(show_host),
+                row.value.name.as_deref(),
+            )
         })
         .with_sorter(&sort_by_score)
         .with_formatter(&|option| option.value.answer.clone())

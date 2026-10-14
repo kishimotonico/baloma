@@ -505,6 +505,14 @@ impl PermissionLayers {
         targets
     }
 
+    /// `host` ひとつに絞った表示対象。そのスペースの既定と個別設定(全体の既定は含めない)。
+    pub(crate) fn space_targets(&self, host: &SpaceHost) -> Vec<PermissionTarget> {
+        self.targets([host])
+            .into_iter()
+            .filter(|target| target.space() == Some(host))
+            .collect()
+    }
+
     /// プロジェクト `project_key` の実効権限(グローバルとローカルの積集合)。
     pub(crate) fn effective_project_permissions(
         &self,

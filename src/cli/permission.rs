@@ -5,7 +5,9 @@ use crate::config;
 use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::output::{Meta, Output, json, text};
+use crate::permission_edit::TargetArg;
 use crate::project_key::ProjectKey;
+use crate::space::SpaceHost;
 
 #[derive(Args)]
 pub(crate) struct PermissionArgs {
@@ -16,9 +18,16 @@ pub(crate) struct PermissionArgs {
 #[derive(Subcommand)]
 pub(crate) enum PermissionCommand {
     /// 読み込んだ設定ファイルと、対象ごとの権限を表示する
-    Show,
+    Show(ShowArgs),
     /// 権限を対話で編集する(端末でのみ実行できる)
     Edit(EditArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct ShowArgs {
+    /// 1つのスペースに絞る(ホスト名または URL)
+    #[arg(long, value_name = "HOST", value_parser = SpaceHost::parse_input)]
+    pub space: Option<SpaceHost>,
 }
 
 #[derive(Args)]
@@ -27,6 +36,10 @@ pub(crate) struct EditArgs {
     #[arg(value_name = "TARGET", value_parser = parse_target)]
     pub target: Option<TargetArg>,
 
+    /// 編集するスペース(ホスト名または URL。認証していないスペースも指定できる)
+    #[arg(long, value_name = "HOST", value_parser = SpaceHost::parse_input)]
+    pub space: Option<SpaceHost>,
+
     /// グローバル設定を編集する(省略すると選ぶ)
     #[arg(long, conflicts_with = "local")]
     pub global: bool,
@@ -34,13 +47,6 @@ pub(crate) struct EditArgs {
     /// ローカル設定(.baloma.toml)を編集する(省略すると選ぶ)
     #[arg(long)]
     pub local: bool,
-}
-
-/// コマンドラインで指定する編集対象。`default` は全体の既定権限を指す。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TargetArg {
-    Default,
-    Project(ProjectKey),
 }
 
 fn parse_target(value: &str) -> Result<TargetArg, String> {
@@ -59,19 +65,19 @@ pub(super) async fn run(
     output: &Output,
 ) -> Result<(), BalomaError> {
     match args.command {
-        PermissionCommand::Show => show(env, output),
+        PermissionCommand::Show(args) => show(args, env, output),
         PermissionCommand::Edit(args) => permission_edit::run(args, env, output).await,
     }
 }
 
-fn show(env: &Environment, output: &Output) -> Result<(), BalomaError> {
+fn show(args: ShowArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let settings = config::load(&env.paths, &env.vars)?;
     let layers = &settings.permissions;
     let known_hosts: Vec<_> = settings.credentials.hosts().collect();
 
     output.write_styled(
         Meta::none(),
-        || json::PermissionShowJson::new(layers, known_hosts.iter().copied()),
-        || text::permission_show_lines(layers, known_hosts.iter().copied()),
+        || json::PermissionShowJson::new(layers, known_hosts.iter().copied(), args.space.as_ref()),
+        || text::permission_show_lines(layers, known_hosts.iter().copied(), args.space.as_ref()),
     )
 }

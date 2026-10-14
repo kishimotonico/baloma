@@ -205,6 +205,7 @@ pub(crate) fn stats_lines(stats: &StatsResult) -> Vec<String> {
 pub(crate) fn permission_show_lines<'a>(
     layers: &PermissionLayers,
     known_hosts: impl IntoIterator<Item = &'a SpaceHost>,
+    space: Option<&SpaceHost>,
 ) -> Vec<String> {
     let path_label = |path: Option<&std::path::Path>| {
         path.map_or("なし".to_string(), |path| path.display().to_string())
@@ -217,7 +218,11 @@ pub(crate) fn permission_show_lines<'a>(
         format!("ローカル設定: {}", path_label(layers.local_config_path())),
     ];
 
-    for target in layers.targets(known_hosts) {
+    let targets = match space {
+        Some(host) => layers.space_targets(host),
+        None => layers.targets(known_hosts),
+    };
+    for target in targets {
         lines.push(String::new());
         lines.push(target.to_string());
         lines.extend(permission_table_lines(&target, &layers.breakdown(&target)));
@@ -734,7 +739,7 @@ mod tests {
         let layers = permission_layers(&[(project("CLIENT"), &["issue:read"])], None);
         let known = [host("myco.backlog.com")];
 
-        let lines: Vec<String> = permission_show_lines(&layers, &known)
+        let lines: Vec<String> = permission_show_lines(&layers, &known, None)
             .iter()
             .map(|line| anstream::adapter::strip_str(line).to_string())
             .collect();
