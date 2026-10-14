@@ -1,10 +1,10 @@
 use super::{API_READ, API_WRITE, Service};
-use crate::client::{API_PATH_HINT, Param};
+use crate::client::{API_PATH_HINT, ApiMethod, Param};
 use crate::error::BalomaError;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ApiRequestInput {
-    pub method: reqwest::Method,
+    pub method: ApiMethod,
     pub path: String,
     pub params: Vec<Param>,
 }
@@ -21,7 +21,7 @@ impl Service {
         &self,
         input: ApiRequestInput,
     ) -> Result<ApiResponse, BalomaError> {
-        let required = if input.method == reqwest::Method::GET {
+        let required = if input.method == ApiMethod::Get {
             API_READ
         } else {
             API_WRITE
@@ -36,19 +36,8 @@ impl Service {
             .request_raw(input.method, &path, &input.params)
             .await?;
 
-        let is_json = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.contains("application/json"));
-
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| {
-                BalomaError::network_error(format!("レスポンスの読み取りに失敗しました: {e}"))
-            })?
-            .to_vec();
+        let is_json = response.is_json();
+        let body = response.bytes().await?.to_vec();
 
         Ok(ApiResponse { is_json, body })
     }

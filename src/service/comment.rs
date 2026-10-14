@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
+use super::attachment::validate_attachment_files;
 use super::attachment::{AttachmentOperation, not_registered};
-use super::attachment::{attachment_id_params, validate_attachment_files};
 use super::{
     ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, Service,
     fetch_first, with_issue_context,
 };
-use crate::client::Param;
+use crate::client::{CommentQuery, CommentWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
 use crate::models::Comment;
@@ -111,19 +111,18 @@ impl Service {
         let (comments, has_more) = fetch_first(
             count,
             |request_count| {
-                let params = vec![
-                    Param::new("order", "asc"),
-                    Param::new("count", request_count.to_string()),
-                ];
-                async move { self.get_comments(issue_key, &params).await }
+                let query = CommentQuery {
+                    count: request_count,
+                    min_id: None,
+                };
+                async move { self.get_comments(issue_key, query).await }
             },
             |fetched| {
-                let params = vec![
-                    Param::new("order", "asc"),
-                    Param::new("count", "1"),
-                    Param::new("minId", fetched[fetched.len() - 1].id.to_string()),
-                ];
-                async move { Ok(!self.get_comments(issue_key, &params).await?.is_empty()) }
+                let query = CommentQuery {
+                    count: 1,
+                    min_id: Some(fetched[fetched.len() - 1].id),
+                };
+                async move { Ok(!self.get_comments(issue_key, query).await?.is_empty()) }
             },
         )
         .await?;
@@ -134,10 +133,10 @@ impl Service {
     async fn get_comments(
         &self,
         issue_key: &IssueKey,
-        params: &[Param],
+        query: CommentQuery,
     ) -> Result<Vec<Comment>, BalomaError> {
         self.client
-            .get_issue_comments(issue_key, params)
+            .get_issue_comments(issue_key, query)
             .await
             .map_err(|err| with_issue_context(err, issue_key))
     }
@@ -151,15 +150,11 @@ impl Service {
         let mut min_id: Option<u64> = None;
 
         loop {
-            let mut params = vec![
-                Param::new("order", "asc"),
-                Param::new("count", MAX_COUNT.to_string()),
-            ];
-            if let Some(id) = min_id {
-                params.push(Param::new("minId", id.to_string()));
-            }
-
-            let batch = self.get_comments(issue_key, &params).await?;
+            let query = CommentQuery {
+                count: MAX_COUNT,
+                min_id,
+            };
+            let batch = self.get_comments(issue_key, query).await?;
             let Some(last) = batch.last() else {
                 break;
             };
@@ -188,8 +183,8 @@ impl Service {
         self.permissions()
             .check_project(issue_key.project_key(), &required)?;
         validate_attachment_files(&input.attachment_paths).await?;
-        let notify_params = self
-            .notified_user_params(issue_key.project_key(), &input.notify)
+        let notified_user_ids = self
+            .resolve_notify_ids(issue_key.project_key(), &input.notify)
             .await?;
 
         let (content, unresolved_mentions) = self
@@ -198,13 +193,15 @@ impl Service {
 
         let uploaded = self.upload_files(&input.attachment_paths).await?;
 
-        let mut params = vec![Param::new("content", content)];
-        params.extend(attachment_id_params(&uploaded));
-        params.extend(notify_params);
+        let write = CommentWrite {
+            content,
+            attachment_ids: uploaded.iter().map(|a| a.id).collect(),
+            notified_user_ids,
+        };
 
         let comment = self
             .client
-            .add_comment(&issue_key, &params)
+            .add_comment(&issue_key, &write)
             .await
             .map_err(|err| with_issue_context(err, &issue_key))?;
 
@@ -274,10 +271,9 @@ impl Service {
                 let (content, unresolved) = self
                     .convert_mentions(issue_key.project_key(), content, input.no_mention)
                     .await?;
-                let params = vec![Param::new("content", content)];
                 let comment = self
                     .client
-                    .update_comment(&issue_key, input.comment_id, &params)
+                    .update_comment_content(&issue_key, input.comment_id, &content)
                     .await
                     .map_err(|err| with_comment_edit_context(err, &issue_key))?;
                 (comment, unresolved)
@@ -293,17 +289,16 @@ impl Service {
         };
 
         // 自分と既存のお知らせ先を含めると API がエラーにするので除く
-        let params: Vec<Param> = notify_ids
+        let new_notify_ids: Vec<u64> = notify_ids
             .into_iter()
             .filter(|id| Some(*id) != myself)
             .filter(|id| !comment.notifications.iter().any(|n| n.user.id == *id))
-            .map(|id| Param::new("notifiedUserId[]", id.to_string()))
             .collect();
-        let comment = if params.is_empty() {
+        let comment = if new_notify_ids.is_empty() {
             comment
         } else {
             self.client
-                .add_comment_notification(&issue_key, input.comment_id, &params)
+                .add_comment_notification(&issue_key, input.comment_id, &new_notify_ids)
                 .await
                 .map_err(|err| {
                     if body_updated {

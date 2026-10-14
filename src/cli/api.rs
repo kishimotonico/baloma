@@ -2,7 +2,7 @@ use clap::{Args, ValueEnum};
 
 use super::open_service;
 
-use crate::client::Param;
+use crate::client::{ApiMethod, Param};
 use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::output::Output;
@@ -19,13 +19,13 @@ pub(crate) enum HttpMethod {
 }
 
 impl HttpMethod {
-    fn as_method(&self) -> reqwest::Method {
+    fn as_method(&self) -> ApiMethod {
         match self {
-            Self::Get => reqwest::Method::GET,
-            Self::Post => reqwest::Method::POST,
-            Self::Patch => reqwest::Method::PATCH,
-            Self::Put => reqwest::Method::PUT,
-            Self::Delete => reqwest::Method::DELETE,
+            Self::Get => ApiMethod::Get,
+            Self::Post => ApiMethod::Post,
+            Self::Patch => ApiMethod::Patch,
+            Self::Put => ApiMethod::Put,
+            Self::Delete => ApiMethod::Delete,
         }
     }
 }

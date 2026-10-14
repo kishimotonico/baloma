@@ -1,5 +1,4 @@
 use super::{ProjectKey, Service};
-use crate::client::Param;
 use crate::error::BalomaError;
 use crate::mention::{self, MentionKind, MentionTarget, Unresolved};
 use crate::resolver::ProjectMembers;
@@ -34,19 +33,7 @@ impl Service {
         Ok((converted.text, converted.unresolved))
     }
 
-    /// `--notify` の名前を解決し、重複を除いた `notifiedUserId[]` を返す。
-    pub(super) async fn notified_user_params(
-        &self,
-        project_key: &ProjectKey,
-        names: &[String],
-    ) -> Result<Vec<Param>, BalomaError> {
-        let ids = self.resolve_notify_ids(project_key, names).await?;
-        Ok(ids
-            .into_iter()
-            .map(|id| Param::new("notifiedUserId[]", id.to_string()))
-            .collect())
-    }
-
+    /// `--notify` の名前を解決し、重複を除いたユーザー ID を返す。
     pub(super) async fn resolve_notify_ids(
         &self,
         project_key: &ProjectKey,

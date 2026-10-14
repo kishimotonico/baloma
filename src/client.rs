@@ -1,6 +1,10 @@
 mod api_error;
+mod comment;
+mod issue_query;
 mod issue_write;
 
+pub(crate) use comment::{CommentQuery, CommentWrite};
+pub(crate) use issue_query::IssueQuery;
 pub(crate) use issue_write::{CustomFieldValues, IssueWrite};
 
 use std::sync::Arc;
@@ -37,24 +41,58 @@ pub(crate) struct HeldResponse {
 }
 
 impl HeldResponse {
-    pub(crate) fn status(&self) -> StatusCode {
-        self.inner.status()
+    pub(crate) fn is_json(&self) -> bool {
+        self.inner
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("application/json"))
     }
 
-    pub(crate) fn headers(&self) -> &reqwest::header::HeaderMap {
-        self.inner.headers()
+    async fn json<T: DeserializeOwned>(self) -> Result<T, BalomaError> {
+        self.inner.json().await.map_err(|e| {
+            BalomaError::internal_error(describe_reqwest_error("レスポンスの解析に失敗しました", e))
+        })
     }
 
-    pub(crate) async fn json<T: DeserializeOwned>(self) -> Result<T, reqwest::Error> {
-        self.inner.json().await
+    pub(crate) async fn bytes(self) -> Result<bytes::Bytes, BalomaError> {
+        self.inner.bytes().await.map_err(|e| {
+            BalomaError::network_error(describe_reqwest_error(
+                "レスポンスの読み取りに失敗しました",
+                e,
+            ))
+        })
     }
 
-    pub(crate) async fn bytes(self) -> Result<bytes::Bytes, reqwest::Error> {
-        self.inner.bytes().await
+    pub(crate) async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, BalomaError> {
+        self.inner.chunk().await.map_err(|e| {
+            BalomaError::network_error(describe_reqwest_error(
+                "添付ファイルのダウンロードに失敗しました",
+                e,
+            ))
+        })
     }
+}
 
-    pub(crate) async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, reqwest::Error> {
-        self.inner.chunk().await
+/// api コマンドで使える HTTP メソッド
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApiMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl ApiMethod {
+    fn to_reqwest(self) -> Method {
+        match self {
+            Self::Get => Method::GET,
+            Self::Post => Method::POST,
+            Self::Put => Method::PUT,
+            Self::Patch => Method::PATCH,
+            Self::Delete => Method::DELETE,
+        }
     }
 }
 
@@ -201,8 +239,8 @@ impl BacklogClient {
         self.get("resolutions").await
     }
 
-    pub(crate) async fn get_issues(&self, params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
-        self.get_with_query("issues", params).await
+    pub(crate) async fn get_issues(&self, query: &IssueQuery) -> Result<Vec<Issue>, BalomaError> {
+        self.get_with_query("issues", &query.to_params()).await
     }
 
     pub(crate) async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
@@ -213,10 +251,10 @@ impl BacklogClient {
     pub(crate) async fn get_issue_comments(
         &self,
         issue_key: &IssueKey,
-        params: &[Param],
+        query: CommentQuery,
     ) -> Result<Vec<Comment>, BalomaError> {
         let path = format!("issues/{issue_key}/comments");
-        self.get_with_query(&path, params).await
+        self.get_with_query(&path, &query.to_params()).await
     }
 
     pub(crate) async fn get_issue_attachments(
@@ -242,10 +280,11 @@ impl BacklogClient {
     /// (application/x-www-form-urlencoded)に載せる。
     pub(crate) async fn request_raw(
         &self,
-        method: Method,
+        method: ApiMethod,
         path: &str,
         params: &[Param],
     ) -> Result<HeldResponse, BalomaError> {
+        let method = method.to_reqwest();
         let (query, body) = if method == Method::GET {
             (params, Body::None)
         } else {
@@ -272,10 +311,10 @@ impl BacklogClient {
     pub(crate) async fn add_comment(
         &self,
         issue_key: &IssueKey,
-        params: &[Param],
+        comment: &CommentWrite,
     ) -> Result<Comment, BalomaError> {
         let path = format!("issues/{issue_key}/comments");
-        self.post_form(&path, params).await
+        self.post_form(&path, &comment.to_params()).await
     }
 
     pub(crate) async fn get_comment(
@@ -287,24 +326,26 @@ impl BacklogClient {
         self.get(&path).await
     }
 
-    pub(crate) async fn update_comment(
+    pub(crate) async fn update_comment_content(
         &self,
         issue_key: &IssueKey,
         comment_id: u64,
-        params: &[Param],
+        content: &str,
     ) -> Result<Comment, BalomaError> {
         let path = format!("issues/{issue_key}/comments/{comment_id}");
-        self.patch_form(&path, params).await
+        self.patch_form(&path, &comment::content_params(content))
+            .await
     }
 
     pub(crate) async fn add_comment_notification(
         &self,
         issue_key: &IssueKey,
         comment_id: u64,
-        params: &[Param],
+        notified_user_ids: &[u64],
     ) -> Result<Comment, BalomaError> {
         let path = format!("issues/{issue_key}/comments/{comment_id}/notifications");
-        self.post_form(&path, params).await
+        self.post_form(&path, &comment::notified_user_params(notified_user_ids))
+            .await
     }
 
     pub(crate) async fn upload_attachment(
@@ -361,9 +402,7 @@ impl BacklogClient {
     ) -> Result<T, BalomaError> {
         let url = self.build_url(path, query)?;
         let response = self.dispatch(method, &url, &body).await?;
-        response.json::<T>().await.map_err(|e| {
-            BalomaError::internal_error(describe_reqwest_error("レスポンスの解析に失敗しました", e))
-        })
+        response.json::<T>().await
     }
 
     fn build_url(&self, path: &str, params: &[Param]) -> Result<Url, BalomaError> {
@@ -407,7 +446,7 @@ impl BacklogClient {
         body: &Body<'_>,
     ) -> Result<HeldResponse, BalomaError> {
         let response = self.send(&method, url, body).await?;
-        if response.status().is_success() {
+        if response.inner.status().is_success() {
             return Ok(response);
         }
         Err(api_error(response.inner).await)
@@ -739,13 +778,13 @@ mod tests {
         });
 
         let client = client_for(&server);
-        let params = [
-            Param::new("projectId[]", "1"),
-            Param::new("statusId[]", "1"),
-            Param::new("statusId[]", "2"),
-            Param::new("count", "20"),
-        ];
-        let issues = client.get_issues(&params).await.unwrap();
+        let query = IssueQuery {
+            project_id: 1,
+            status_ids: vec![1, 2],
+            count: Some(20),
+            ..Default::default()
+        };
+        let issues = client.get_issues(&query).await.unwrap();
         assert!(issues.is_empty());
         mock.assert();
     }
@@ -875,10 +914,10 @@ mod tests {
             Param::new("statusId[]", "2"),
         ];
         let response = client
-            .request_raw(reqwest::Method::GET, "/issues", &params)
+            .request_raw(ApiMethod::Get, "/issues", &params)
             .await
             .unwrap();
-        assert_eq!(response.status(), 200);
+        assert!(response.is_json());
         mock.assert();
     }
 
@@ -899,10 +938,10 @@ mod tests {
         let client = client_for(&server);
         let params = [Param::new("name", "v1.1.0")];
         let response = client
-            .request_raw(reqwest::Method::POST, "/projects/PROJ/versions", &params)
+            .request_raw(ApiMethod::Post, "/projects/PROJ/versions", &params)
             .await
             .unwrap();
-        assert_eq!(response.status(), 200);
+        assert!(response.is_json());
         mock.assert();
     }
 
@@ -923,10 +962,10 @@ mod tests {
         let client = client_for(&server);
         let params = [Param::new("notify", "false")];
         let response = client
-            .request_raw(reqwest::Method::DELETE, "/issues/PROJ-1", &params)
+            .request_raw(ApiMethod::Delete, "/issues/PROJ-1", &params)
             .await
             .unwrap();
-        assert_eq!(response.status(), 200);
+        assert!(response.is_json());
         mock.assert();
     }
 
@@ -947,7 +986,7 @@ mod tests {
         let client = client_for(&server);
         let params = [Param::new("statusId[]", "1"), Param::new("statusId[]", "2")];
         client
-            .request_raw(reqwest::Method::GET, "/issues", &params)
+            .request_raw(ApiMethod::Get, "/issues", &params)
             .await
             .unwrap();
         mock.assert();
@@ -964,7 +1003,7 @@ mod tests {
             "//evil.example/users",
         ] {
             let err = client
-                .request_raw(reqwest::Method::GET, path, &[])
+                .request_raw(ApiMethod::Get, path, &[])
                 .await
                 .unwrap_err();
             assert_eq!(
@@ -994,22 +1033,66 @@ mod tests {
 
         let client = client_for(&server);
         let response = client
-            .request_raw(
-                reqwest::Method::GET,
-                "/projects/PROJ/files/metadata/設計",
-                &[],
-            )
+            .request_raw(ApiMethod::Get, "/projects/PROJ/files/metadata/設計", &[])
             .await
             .unwrap();
-        assert_eq!(response.status(), 200);
+        assert!(response.is_json());
         mock.assert();
+    }
+
+    #[tokio::test]
+    async fn body_read_failure_does_not_leak_api_key() {
+        use std::io::{Read, Write};
+
+        let secret = "body-read-secret-key";
+        // Content-Length より短い本文を送って接続を閉じ、本文の読み取りを失敗させる
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).unwrap();
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                    .unwrap();
+            }
+        });
+
+        let client = client_with_key(&base_url, secret);
+
+        let response = client
+            .request_raw(ApiMethod::Get, "/space/image", &[])
+            .await
+            .unwrap();
+        let err = response.bytes().await.unwrap_err();
+        assert_eq!(err.code(), "network_error");
+        assert!(
+            err.message
+                .starts_with("レスポンスの読み取りに失敗しました")
+        );
+        assert!(!err.message.contains(secret), "{}", err.message);
+
+        let mut response = client
+            .request_raw(ApiMethod::Get, "/space/image", &[])
+            .await
+            .unwrap();
+        let err = loop {
+            match response.chunk().await {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("本文の読み取りが成功した"),
+                Err(err) => break err,
+            }
+        };
+        assert!(!err.message.contains(secret), "{}", err.message);
+        server.join().unwrap();
     }
 
     #[tokio::test]
     async fn request_raw_does_not_reject_valid_path_before_network() {
         let client = client_for_base("http://127.0.0.1:1");
         let err = client
-            .request_raw(reqwest::Method::GET, "/users", &[])
+            .request_raw(ApiMethod::Get, "/users", &[])
             .await
             .unwrap_err();
         assert_ne!(err.code(), "invalid_request");
