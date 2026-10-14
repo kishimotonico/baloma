@@ -39,6 +39,8 @@ pub(crate) struct SpaceStatus {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Meta {
     #[serde(skip_serializing_if = "Option::is_none")]
+    space: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     has_more: Option<bool>,
@@ -52,7 +54,7 @@ impl Meta {
     pub(crate) fn count(count: usize) -> Self {
         Self {
             count: Some(count),
-            has_more: None,
+            ..Self::default()
         }
     }
 
@@ -60,6 +62,15 @@ impl Meta {
         Self {
             count: Some(count),
             has_more: Some(has_more),
+            ..Self::default()
+        }
+    }
+
+    /// 対象スペースのホストを加える。スペースが定まらない結果には付けない
+    pub(crate) fn in_space(self, space: Option<&SpaceHost>) -> Self {
+        Self {
+            space: space.map(ToString::to_string),
+            ..self
         }
     }
 }
@@ -283,6 +294,12 @@ mod tests {
         assert_eq!(
             value(Meta::page(20, true)),
             serde_json::json!({"count": 20, "hasMore": true})
+        );
+        let host = SpaceHost::parse_input("acme.backlog.jp").unwrap();
+        let meta = Meta::page(20, true).in_space(Some(&host));
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            r#"{"space":"acme.backlog.jp","count":20,"hasMore":true}"#
         );
     }
 }

@@ -244,7 +244,7 @@ async fn fetch_projects(
         env.paths.cache_dir.as_deref(),
         output.rate_limit_notice(),
     )?;
-    services.space(Some(host))?.list_projects().await
+    services.for_api(Some(host))?.list_projects().await
 }
 
 /// 編集するスペースを決める。複数あれば選ばせる。

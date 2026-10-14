@@ -19,7 +19,7 @@ use crate::space::SpaceHost;
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 /// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
 /// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
-const CACHE_FORMAT_VERSION: u32 = 7;
+const CACHE_FORMAT_VERSION: u32 = 8;
 
 /// 名前で指定する値(状態・種別・優先度など)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +255,8 @@ struct CacheData {
     myself_id: Slot<u64>,
     priorities: Slot<Vec<Named>>,
     resolutions: Slot<Vec<Named>>,
+    /// 参加しているプロジェクトのキー一覧(スペースの探索用)
+    project_keys: Slot<Vec<String>>,
     projects: HashMap<String, ProjectCache>,
 }
 
@@ -266,6 +268,7 @@ impl CacheData {
             myself_id: None,
             priorities: None,
             resolutions: None,
+            project_keys: None,
             projects: HashMap::new(),
         }
     }
@@ -400,6 +403,38 @@ impl Resolver {
         }
         tracing::debug!(source, matches = matches.len(), "resolved");
         Ok(matches)
+    }
+
+    /// このスペースのプロジェクトのキー一覧(アーカイブ済みを含む)。`refresh` なら API から取り直す。
+    /// 2つ目の値はキャッシュから返したか
+    #[tracing::instrument(skip_all, fields(refresh))]
+    pub(crate) async fn project_keys(
+        &self,
+        refresh: bool,
+    ) -> Result<(Vec<ProjectKey>, bool), BalomaError> {
+        let (keys, cached) = self
+            .load(
+                refresh,
+                |data| &mut data.project_keys,
+                || async {
+                    let projects = self.client.get_projects().await?;
+                    Ok(projects
+                        .into_iter()
+                        .map(|project| project.project_key)
+                        .collect())
+                },
+            )
+            .await?;
+        let keys: Vec<ProjectKey> = keys
+            .iter()
+            .filter_map(|key| ProjectKey::parse_relaxed(key).ok())
+            .collect();
+        tracing::debug!(
+            count = keys.len(),
+            source = if cached { "cache" } else { "api" },
+            "loaded project keys"
+        );
+        Ok((keys, cached))
     }
 
     async fn project(&self, project: &ProjectKey) -> Result<ProjectInfo, BalomaError> {
@@ -794,7 +829,7 @@ impl ResolverKind {
 }
 
 /// 名前が見つからないときのエラー。有効な候補をヒントに並べる
-fn not_found(kind: ResolverKind, name: &str, candidates: &[String]) -> BalomaError {
+pub(crate) fn not_found(kind: ResolverKind, name: &str, candidates: &[String]) -> BalomaError {
     BalomaError::new(
         ErrorKind::NotFound,
         format!("{}が見つかりません: {name}", kind.label()),
@@ -1316,6 +1351,51 @@ mod tests {
             .unwrap();
         project.assert_calls(1);
         statuses.assert_calls(2);
+    }
+
+    fn projects_body(keys: &[&str]) -> serde_json::Value {
+        let projects: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                json!({"id": i + 1, "projectKey": key, "name": format!("案件{i}"), "textFormattingRule": "markdown"})
+            })
+            .collect();
+        json!(projects)
+    }
+
+    #[tokio::test]
+    async fn project_keys_are_cached_and_refreshable() {
+        let server = MockServer::start();
+        let mut mock = mock_get(&server, "projects", projects_body(&["PROJ", "old_one"]));
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = resolver(&server, &dir);
+
+        let (keys, cached) = resolver.project_keys(false).await.unwrap();
+        assert_eq!(keys, vec![pk("PROJ"), pk("OLD_ONE")]);
+        assert!(!cached);
+        let (_, cached) = resolver.project_keys(false).await.unwrap();
+        assert!(cached);
+        mock.assert_calls(1);
+
+        mock.delete();
+        mock_get(&server, "projects", projects_body(&["NEW"]));
+        let (keys, cached) = resolver.project_keys(true).await.unwrap();
+        assert_eq!(keys, vec![pk("NEW")]);
+        assert!(!cached);
+    }
+
+    #[tokio::test]
+    async fn project_keys_are_read_from_the_saved_cache() {
+        let server = MockServer::start();
+        let mock = mock_get(&server, "projects", projects_body(&["PROJ"]));
+        let dir = tempfile::tempdir().unwrap();
+        resolver(&server, &dir).project_keys(false).await.unwrap();
+
+        let (keys, cached) = resolver(&server, &dir).project_keys(false).await.unwrap();
+        assert_eq!(keys, vec![pk("PROJ")]);
+        assert!(cached);
+        mock.assert_calls(1);
     }
 
     #[tokio::test]
