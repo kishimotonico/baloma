@@ -87,7 +87,14 @@ fn reason_hint(reason: &Reason, err: &BalomaError) -> String {
             "git リポジトリの中で実行するか、--global でグローバル設定を編集してください"
                 .to_string()
         }
-        Reason::SpaceAmbiguous | Reason::SpaceRequired => {
+        Reason::SpaceAmbiguous { hosts } => {
+            let options: Vec<String> = hosts.iter().map(|host| format!("--space {host}")).collect();
+            format!(
+                "{} を付けて対象のスペースを指定してください",
+                options.join(" か ")
+            )
+        }
+        Reason::SpaceRequired => {
             "--space <ホスト> を付けて対象のスペースを指定してください".to_string()
         }
         Reason::SpaceNotFound => {
@@ -153,17 +160,24 @@ mod tests {
 
     #[test]
     fn space_errors_point_to_the_space_option() {
-        for (kind, reason) in [
-            (ErrorKind::SpaceAmbiguous, Reason::SpaceAmbiguous),
-            (ErrorKind::SpaceRequired, Reason::SpaceRequired),
-        ] {
-            let err =
-                BalomaError::new(kind, "msg", Some("neutral".to_string())).with_reason(reason);
-            assert_eq!(
-                hint_of(err),
-                "--space <ホスト> を付けて対象のスペースを指定してください"
-            );
-        }
+        let err = BalomaError::new(ErrorKind::SpaceRequired, "msg", Some("neutral".to_string()))
+            .with_reason(Reason::SpaceRequired);
+        assert_eq!(
+            hint_of(err),
+            "--space <ホスト> を付けて対象のスペースを指定してください"
+        );
+        let err = BalomaError::new(ErrorKind::SpaceAmbiguous, "msg", None).with_reason(
+            Reason::SpaceAmbiguous {
+                hosts: vec![
+                    "acme.backlog.jp".to_string(),
+                    "myco.backlog.com".to_string(),
+                ],
+            },
+        );
+        assert_eq!(
+            hint_of(err),
+            "--space acme.backlog.jp か --space myco.backlog.com を付けて対象のスペースを指定してください"
+        );
         let err = BalomaError::new(ErrorKind::SpaceNotFound, "msg", None)
             .with_reason(Reason::SpaceNotFound);
         assert!(hint_of(err).starts_with("--space には使えるスペースのホストを指定してください"));

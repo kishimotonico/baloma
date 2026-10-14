@@ -343,6 +343,28 @@ pub(crate) fn target_rows(
     rows
 }
 
+/// 対象の質問の絞り込みの得点。対象はラベルと(プロジェクトなら)名前で、追加・削除の行は表示文字列で照合する。
+pub(crate) fn target_score(
+    query: &str,
+    row: &Row<TargetChoice>,
+    show_host: bool,
+    names: &BTreeMap<SpaceHost, BTreeMap<String, String>>,
+) -> Option<i64> {
+    match &row.value {
+        TargetChoice::Target(target) => {
+            let name = match target {
+                PermissionTarget::Project(host, key) => names
+                    .get(host)
+                    .and_then(|names| names.get(key.as_str()))
+                    .map(String::as_str),
+                _ => None,
+            };
+            score(query, &target_label(target, show_host), name)
+        }
+        TargetChoice::Add | TargetChoice::Remove => score(query, &row.answer, None),
+    }
+}
+
 /// 追加・削除の質問で選ぶプロジェクト。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectEntry {
@@ -913,6 +935,26 @@ mod tests {
         );
         assert_eq!(rows[2].answer, "acme.backlog.jp: MYAPP");
         assert_eq!(rows[2].value, TargetChoice::Target(project("MYAPP")));
+    }
+
+    #[test]
+    fn target_score_matches_label_and_project_name() {
+        let l = layers(Some(&[("MYAPP", &["issue:read"])]), None);
+        let names = BTreeMap::from([(
+            acme(),
+            BTreeMap::from([("MYAPP".to_string(), "マイアプリ".to_string())]),
+        )]);
+        let rows = target_rows(&[acme()], true, &l, ConfigLayer::Global, &names, PLAIN);
+        let scores = |query: &str| -> Vec<Option<i64>> {
+            rows.iter()
+                .map(|row| target_score(query, row, false, &names))
+                .collect()
+        };
+        assert_eq!(scores("myapp")[2], Some(3));
+        assert_eq!(scores("マイ")[2], Some(1));
+        assert_eq!(scores("マイ")[1], None);
+        assert_eq!(scores("追加")[3], Some(2));
+        assert_eq!(scores("追加")[4], None);
     }
 
     #[test]

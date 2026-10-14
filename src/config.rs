@@ -132,7 +132,8 @@ pub(crate) fn read_credentials_file(
             path.display()
         ))
     };
-    let file: CredentialsFile = toml::from_str(&content).map_err(|e| invalid(&e))?;
+    let file: CredentialsFile = toml::from_str(&content)
+        .map_err(|e| invalid(&redacted_toml_error(&content, e.message(), e.span())))?;
     file.spaces
         .into_iter()
         .map(|(host, entry)| {
@@ -146,6 +147,25 @@ pub(crate) fn read_credentials_file(
             Ok((host, entry.api_key))
         })
         .collect()
+}
+
+/// TOML のエラーを、ソースの引用なしで「行・桁とエラーの種類」だけにする。API キーを含むファイル用。
+pub(crate) fn redacted_toml_error(
+    content: &str,
+    message: &str,
+    span: Option<std::ops::Range<usize>>,
+) -> String {
+    let Some(start) = span.map(|span| span.start.min(content.len())) else {
+        return message.to_string();
+    };
+    let before = content.get(..start).unwrap_or_default();
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |line| line.chars().count())
+        + 1;
+    format!("{line} 行目 {column} 桁目: {message}")
 }
 
 /// 使えるスペースの認証情報。`auth` のコマンドはこれだけを使い、設定ファイルは読まない。
@@ -680,6 +700,21 @@ api_key = "yyyy"
                 "{content}: {}",
                 error.message
             );
+        }
+    }
+
+    #[test]
+    fn credentials_parse_errors_do_not_quote_the_source() {
+        for content in [
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\" oops\n",
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\"\nurl = \"x\"\n",
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\"\n[spaces.\"acme.backlog.jp\"]\n",
+        ] {
+            let files = Files::new(None, None).with_credentials(content);
+            let error = load_credentials(&files.paths(), &env(&[])).unwrap_err();
+            assert_eq!(error.code(), "config_invalid", "{content}");
+            assert!(!error.message.contains("SECRET"), "{}", error.message);
+            assert!(error.message.contains("行目"), "{}", error.message);
         }
     }
 

@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value, value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
-use super::read_optional_config;
+use super::{read_optional_config, redacted_toml_error};
 use crate::atomic_write;
 use crate::error::BalomaError;
 use crate::permission::{Permission, PermissionTarget};
@@ -20,18 +20,22 @@ pub(crate) fn save_credential(
     host: &SpaceHost,
     api_key: &ApiKey,
 ) -> Result<(), BalomaError> {
-    let mut doc = read_document(path, "認証情報ファイル")?.unwrap_or_default();
+    let mut doc = read_document(path, "認証情報ファイル", true)?.unwrap_or_default();
     let spaces = child_table(doc.as_table_mut(), "spaces", Some(implicit_table))?
         .expect("作成するときは必ず返す");
     let space =
         child_table(spaces, host.as_str(), Some(Table::new))?.expect("作成するときは必ず返す");
-    space.insert("api_key", value(api_key.expose()));
+    let mut new_value = Value::from(api_key.expose());
+    if let Some(old) = space.get("api_key").and_then(Item::as_value) {
+        *new_value.decor_mut() = old.decor().clone();
+    }
+    space.insert("api_key", Item::Value(new_value));
     write_private(&doc, path)
 }
 
 /// `auth logout` の保存。`[spaces."<ホスト>"]` の項目ごと消す。消したかどうかを返す。
 pub(crate) fn remove_credential(path: &Path, host: &SpaceHost) -> Result<bool, BalomaError> {
-    let Some(mut doc) = read_document(path, "認証情報ファイル")? else {
+    let Some(mut doc) = read_document(path, "認証情報ファイル", true)? else {
         return Ok(false);
     };
     let Some(spaces) = child_table(doc.as_table_mut(), "spaces", None)? else {
@@ -77,7 +81,7 @@ pub(crate) fn set_permissions_entry(
     target: &PermissionTarget,
     permissions: &BTreeSet<Permission>,
 ) -> Result<(), BalomaError> {
-    let mut doc = read_document(path, "設定ファイル")?.unwrap_or_default();
+    let mut doc = read_document(path, "設定ファイル", false)?.unwrap_or_default();
     let table = target_table(&mut doc, target, true)?.expect("作成するときは必ず返す");
 
     let mut array = toml_edit::Array::new();
@@ -99,7 +103,7 @@ pub(crate) fn remove_permissions_entry(
     path: &Path,
     target: &PermissionTarget,
 ) -> Result<(), BalomaError> {
-    let Some(mut doc) = read_document(path, "設定ファイル")? else {
+    let Some(mut doc) = read_document(path, "設定ファイル", false)? else {
         return Ok(());
     };
     let Some(table) = target_table(&mut doc, target, false)? else {
@@ -201,12 +205,22 @@ fn child_table<'a>(
 }
 
 /// 既存ファイルを `DocumentMut` として読み込む。ファイルがなければ `None`。
-fn read_document(path: &Path, label: &str) -> Result<Option<DocumentMut>, BalomaError> {
+/// `secret` のときは、エラーにソースの引用を含めない。
+fn read_document(
+    path: &Path,
+    label: &str,
+    secret: bool,
+) -> Result<Option<DocumentMut>, BalomaError> {
     read_optional_config(path, label)?
         .map(|content| {
             content.parse::<DocumentMut>().map_err(|e| {
+                let detail = if secret {
+                    redacted_toml_error(&content, e.message(), e.span())
+                } else {
+                    e.to_string()
+                };
                 BalomaError::config_invalid(format!(
-                    "{label}の形式が不正です ({}): {e}",
+                    "{label}の形式が不正です ({}): {detail}",
                     path.display()
                 ))
             })
@@ -315,6 +329,39 @@ done_statuses = ["完了"]
         assert!(content.starts_with("# メモ\n"));
         assert!(content.contains("api_key = \"xxxx\" # 会社"));
         assert!(content.contains("api_key = \"yyyy\""));
+    }
+
+    #[test]
+    fn save_credential_keeps_comment_of_overwritten_key() {
+        let dir = tempdir();
+        let path = dir.path().join("credentials.toml");
+        fs::write(
+            &path,
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"xxxx\" # 本番\n",
+        )
+        .unwrap();
+
+        save_credential(&path, &acme(), &ApiKey::new("yyyy")).unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("api_key = \"yyyy\" # 本番"), "{content}");
+    }
+
+    #[test]
+    fn credentials_syntax_error_does_not_quote_the_source() {
+        let dir = tempdir();
+        let path = dir.path().join("credentials.toml");
+        fs::write(
+            &path,
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\" oops\n",
+        )
+        .unwrap();
+
+        let error = save_credential(&path, &acme(), &ApiKey::new("new")).unwrap_err();
+
+        assert_eq!(error.code(), "config_invalid");
+        assert!(!error.message.contains("SECRET"), "{}", error.message);
+        assert!(error.message.contains("2 行目"), "{}", error.message);
     }
 
     #[cfg(unix)]

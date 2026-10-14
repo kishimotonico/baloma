@@ -175,10 +175,10 @@ pub(crate) fn stats_lines(stats: &StatsResult) -> Vec<String> {
         if index > 0 {
             lines.push(String::new());
         }
-        lines.push(format!(
-            "スペース: {}",
-            space.space.as_deref().unwrap_or("不明")
-        ));
+        lines.push(match space.space.as_deref() {
+            Some(host) => format!("スペース: {host}"),
+            None => "スペース不明".to_string(),
+        });
         lines.push(format!("総リクエスト数: {}", space.total_requests));
 
         lines.push("コマンド別:".to_string());

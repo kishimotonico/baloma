@@ -24,7 +24,7 @@ use crate::permission_edit::{
     addable_projects, apply_edit, change_lines, denied_message, display_path, existing_entry,
     globally_denied, initial_permissions, layer_heading, layer_project_keys, layer_rows,
     local_file, no_space_error, permission_rows, project_names, project_rows, removable_projects,
-    resolve_target, score, select_layer, sort_by_score, target_rows,
+    resolve_target, score, select_layer, sort_by_score, target_rows, target_score,
 };
 use crate::project_key::ProjectKey;
 use crate::service::Service;
@@ -311,10 +311,14 @@ async fn choose_target(
         .filter_map(|(host, list)| Some((host.clone(), project_names(list.as_ref().ok()?))))
         .collect();
     let rows = target_rows(hosts, show_common, layers, layer, &names, ui.styler);
+    let show_host = hosts.len() > 1;
     let row = Select::new("編集する対象", rows)
-        .without_filtering()
         .with_page_size(PAGE_SIZE)
-        .with_help_message(HELP_SELECT)
+        .with_help_message(HELP_FILTER)
+        .with_scorer(&|input, row: &Row<TargetChoice>, _, _| {
+            target_score(input, row, show_host, &names)
+        })
+        .with_sorter(&sort_by_score)
         .with_formatter(&|option| option.value.answer.clone())
         .with_render_config(ui.render_config)
         .prompt()

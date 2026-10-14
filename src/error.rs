@@ -117,7 +117,9 @@ pub enum Reason {
     /// git 管理外でローカル設定を選んだ
     LocalLayerUnavailable,
     /// 複数のスペースで対象のプロジェクトが見つかった
-    SpaceAmbiguous,
+    SpaceAmbiguous {
+        hosts: Vec<String>,
+    },
     /// 使えるスペースが複数あり、対象を決める手がかりがない
     SpaceRequired,
     /// 指定されたスペースが使えるスペースにない

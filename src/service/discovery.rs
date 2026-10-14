@@ -173,7 +173,9 @@ fn space_ambiguous(project: &ProjectKey, found: &[&SpaceService]) -> BalomaError
         Some("対象のスペースを指定してください".to_string()),
     )
     .with_details(serde_json::json!(hosts))
-    .with_reason(Reason::SpaceAmbiguous)
+    .with_reason(Reason::SpaceAmbiguous {
+        hosts: hosts.iter().map(ToString::to_string).collect(),
+    })
 }
 
 fn project_not_found(project: &ProjectKey, spaces: &[SpaceService]) -> BalomaError {
@@ -265,7 +267,12 @@ mod tests {
 
         let err = service.for_project(&pk("PROJ"), None).await.err().unwrap();
         assert_eq!(err.kind, ErrorKind::SpaceAmbiguous);
-        assert_eq!(err.reason(), Some(&Reason::SpaceAmbiguous));
+        assert_eq!(
+            err.reason(),
+            Some(&Reason::SpaceAmbiguous {
+                hosts: vec!["a.backlog.jp".to_string(), "b.backlog.jp".to_string()]
+            })
+        );
         assert_eq!(
             err.details.as_deref(),
             Some(&json!(["a.backlog.jp", "b.backlog.jp"]))
