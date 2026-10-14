@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::config::{ConfigSource, LoadedConfig};
-use crate::export::ExportedIssue;
+
 use crate::issue_key::IssueKey;
 use crate::models::{Attachment, AttachmentInfo, Comment, CustomField, Issue, User};
 use crate::permission::{
     LayerPermissions, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget,
 };
-use crate::service::{AttachedFile, DownloadedAttachment};
+use crate::service::{AttachedFile, DownloadedAttachment, ExportedIssue};
 use crate::stats::StatsResult;
 
 #[derive(Serialize)]

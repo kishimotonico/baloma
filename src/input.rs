@@ -26,6 +26,41 @@ impl fmt::Display for InputParseError {
 
 impl std::error::Error for InputParseError {}
 
+/// API が1回に返す件数の上限
+pub(crate) const MAX_COUNT: u32 = 100;
+
+/// 一覧で1回に取得する件数(1〜`MAX_COUNT`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Count(u32);
+
+impl Count {
+    pub(crate) const DEFAULT: Self = Self(20);
+
+    pub(crate) fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl FromStr for Count {
+    type Err = InputParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.parse::<u32>() {
+            Ok(count) if (1..=MAX_COUNT).contains(&count) => Ok(Self(count)),
+            _ => Err(InputParseError::new(
+                format!("取得件数が不正です: {s}"),
+                "1〜100 の整数で指定してください",
+            )),
+        }
+    }
+}
+
+impl fmt::Display for Count {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// 値の設定か、空文字によるクリアの指定
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Clearable<T> {

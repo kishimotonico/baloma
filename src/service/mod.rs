@@ -7,16 +7,14 @@ mod mention;
 #[cfg(test)]
 mod test_support;
 
-use std::fmt;
 use std::future::Future;
 use std::path::Path;
-use std::str::FromStr;
 
 use crate::client::{BacklogClient, RateLimitNotice};
 use crate::config::{self, LoadedConfig, ResolvedConfig};
 use crate::error::{BalomaError, ErrorKind, Reason};
-use crate::input::InputParseError;
-pub(crate) use crate::input::{Clearable, Date, Hours};
+use crate::input::MAX_COUNT;
+pub(crate) use crate::input::{Clearable, Count, Date, Hours};
 pub(crate) use crate::issue_key::IssueKey;
 use crate::models::User;
 use crate::permission::{Action, Permission, PermissionLayers, Resource};
@@ -30,13 +28,11 @@ pub(crate) use attachment::{
     AttachmentSelection, DownloadedAttachment,
 };
 pub(crate) use comment::{CommentAddInput, CommentEditInput, CommentListInput};
+pub(crate) use export::{ExportInput, ExportedIssue};
 pub(crate) use issue::{
     CustomFieldAssignment, IssueCreateInput, IssueFields, IssueListInput, IssueUpdateInput,
     StatusFilter,
 };
-
-/// API が1回に返す件数の上限
-const MAX_COUNT: u32 = 100;
 
 /// 先頭 `count` 件を取得し、続きがあるかも調べる。`count + 1` 件を取得して判定し、
 /// 上限まで取得したときは `probe` で続きを別に確かめる。
@@ -59,38 +55,6 @@ where
     };
     fetched.truncate(count as usize);
     Ok((fetched, has_more))
-}
-
-/// 一覧で1回に取得する件数(1〜100。API の上限が 100)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Count(u32);
-
-impl Count {
-    pub(crate) const DEFAULT: Self = Self(20);
-
-    pub(crate) fn get(self) -> u32 {
-        self.0
-    }
-}
-
-impl FromStr for Count {
-    type Err = InputParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.parse::<u32>() {
-            Ok(count) if (1..=MAX_COUNT).contains(&count) => Ok(Self(count)),
-            _ => Err(InputParseError::new(
-                format!("取得件数が不正です: {s}"),
-                "1〜100 の整数で指定してください",
-            )),
-        }
-    }
-}
-
-impl fmt::Display for Count {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
 }
 
 /// 一覧の取得範囲
