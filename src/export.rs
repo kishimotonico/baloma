@@ -147,7 +147,7 @@ fn replace_error(message: String, replaced_keys: &[String], all_keys: &[String])
 }
 
 /// 出力先へ置換する前に失敗したときのエラー。原因のエラーに「置換済みは無い」ことを補う。
-pub(crate) fn fetch_failed(issue_keys: &[String], cause: BalomaError) -> BalomaError {
+pub(crate) fn not_replaced(issue_keys: &[String], cause: BalomaError) -> BalomaError {
     let message = format!(
         "エクスポートに失敗しました(出力先はまだ置き換えていません): {}",
         cause.message

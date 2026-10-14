@@ -49,7 +49,7 @@ impl Service {
 
         let (staging, exported) = self.prepare_export(&keys, &input).await.map_err(|err| {
             let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
-            export::fetch_failed(&key_strings, err)
+            export::not_replaced(&key_strings, err)
         })?;
 
         let key_strings: Vec<String> = exported.iter().map(|e| e.key.clone()).collect();
