@@ -486,3 +486,88 @@ fn export_checks_permissions_of_every_space_before_fetching() {
     issue_b.assert_calls(0);
     assert!(!out.exists());
 }
+
+#[test]
+fn env_credential_rejects_a_different_space_option() {
+    let home = TestHome::new("multi_env_other_space");
+    let a = common::start_mock_server();
+    let users = a.mock(|when, then| {
+        when.method(GET).path("/api/v2/users/myself");
+        then.status(200).json_body(json!({}));
+    });
+
+    let output = baloma(&home)
+        .env("BALOMA_SPACE_URL", format!("https://{}", common::host(&a)))
+        .env("BALOMA_API_KEY", "test-key")
+        .args([
+            "--json",
+            "issue",
+            "view",
+            "PROJ-1",
+            "--space",
+            "other.backlog.jp",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stderr_json(&output)["error"]["code"], "space_not_found");
+    users.assert_calls(0);
+}
+
+/// 片方のスペース(b)だけ課題の書き込みを禁じる設定を置く
+fn deny_issue_write_in(home: &TestHome, denied: &MockServer) {
+    std::fs::write(
+        home.0.join("config").join("baloma").join("config.toml"),
+        format!(
+            "[spaces.\"{}\"]\npermissions = [\"issue:read\"]\n",
+            common::host(denied)
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn discovery_runs_before_the_permission_check() {
+    let home = TestHome::new("multi_discovery_before_permission");
+    let (a, b) = (common::start_mock_server(), common::start_mock_server());
+    home.write_credentials(&[&a, &b]);
+    let list_a = mock_projects(&a, &["OTHER"]);
+    let list_b = mock_projects(&b, &["PROJ"]);
+    let issue_a = mock_issue(&a, "PROJ-1", "Aの課題");
+    let issue_b = mock_issue(&b, "PROJ-1", "Bの課題");
+    deny_issue_write_in(&home, &b);
+
+    let output = baloma(&home)
+        .args(["--json", "issue", "update", "PROJ-1", "--summary", "変更"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(stderr_json(&output)["error"]["code"], "permission_denied");
+    list_a.assert_calls(1);
+    list_b.assert_calls(1);
+    issue_a.assert_calls(0);
+    issue_b.assert_calls(0);
+}
+
+#[test]
+fn explicit_space_option_does_not_lift_the_permission() {
+    let home = TestHome::new("multi_space_option_keeps_permission");
+    let (a, b) = (common::start_mock_server(), common::start_mock_server());
+    home.write_credentials(&[&a, &b]);
+    mock_projects(&a, &["OTHER"]);
+    mock_projects(&b, &["PROJ"]);
+    let issue_b = mock_issue(&b, "PROJ-1", "Bの課題");
+    deny_issue_write_in(&home, &b);
+
+    let output = baloma(&home)
+        .args(["--json", "issue", "update", "PROJ-1", "--summary", "変更"])
+        .args(["--space", &common::host(&b)])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(stderr_json(&output)["error"]["code"], "permission_denied");
+    issue_b.assert_calls(0);
+}
