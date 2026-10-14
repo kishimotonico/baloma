@@ -534,3 +534,27 @@ fn credentials_file_written_by_logout_stays_private() {
         & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+#[test]
+fn broken_credentials_file_does_not_leak_the_api_key() {
+    let home = TestHome::new("auth_status_broken_credentials");
+    home.write_config_file(
+        "credentials.toml",
+        "[spaces.\"acme.backlog.jp\"]\napi_key = \"TOPSECRET\" oops\n",
+    );
+
+    let output = baloma(&home).args(["auth", "status"]).output().unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("2 行目"), "{stderr}");
+    assert!(!stderr.contains("TOPSECRET"), "{stderr}");
+    let log_dir = home.0.join("state/baloma/logs");
+    let mut logged = 0;
+    for entry in std::fs::read_dir(&log_dir).unwrap().flatten() {
+        let content = std::fs::read_to_string(entry.path()).unwrap();
+        assert!(!content.contains("TOPSECRET"), "{content}");
+        logged += 1;
+    }
+    assert!(logged > 0, "ログファイルができているはず");
+}
