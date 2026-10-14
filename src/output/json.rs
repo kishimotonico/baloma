@@ -381,6 +381,14 @@ impl From<&LayerPermissions> for PermissionLayerJson {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StatsJson<'a> {
+    spaces: Vec<SpaceStatsJson<'a>>,
+}
+
+/// `space` はスペースを記録していない古いログ行の集計で `null`
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpaceStatsJson<'a> {
+    space: Option<&'a str>,
     total_requests: u64,
     by_command: &'a BTreeMap<String, u64>,
     by_status: &'a BTreeMap<String, u64>,
@@ -389,9 +397,16 @@ pub(crate) struct StatsJson<'a> {
 impl<'a> From<&'a StatsResult> for StatsJson<'a> {
     fn from(stats: &'a StatsResult) -> Self {
         Self {
-            total_requests: stats.total_requests,
-            by_command: &stats.by_command,
-            by_status: &stats.by_status,
+            spaces: stats
+                .spaces
+                .iter()
+                .map(|s| SpaceStatsJson {
+                    space: s.space.as_deref(),
+                    total_requests: s.total_requests,
+                    by_command: &s.by_command,
+                    by_status: &s.by_status,
+                })
+                .collect(),
         }
     }
 }

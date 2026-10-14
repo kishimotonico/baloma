@@ -166,25 +166,35 @@ pub(crate) fn auth_status_lines(statuses: &[SpaceStatus]) -> Vec<String> {
 
 /// stats コマンドのテキスト表示。
 pub(crate) fn stats_lines(stats: &StatsResult) -> Vec<String> {
-    if stats.total_requests == 0 {
+    if stats.spaces.is_empty() {
         return vec!["集計対象のリクエストログがありません".to_string()];
     }
 
-    let mut lines = vec![format!("総リクエスト数: {}", stats.total_requests)];
+    let mut lines = Vec::new();
+    for (index, space) in stats.spaces.iter().enumerate() {
+        if index > 0 {
+            lines.push(String::new());
+        }
+        lines.push(format!(
+            "スペース: {}",
+            space.space.as_deref().unwrap_or("不明")
+        ));
+        lines.push(format!("総リクエスト数: {}", space.total_requests));
 
-    lines.push("コマンド別:".to_string());
-    for (command, count) in &stats.by_command {
-        lines.push(format!("  {command}: {count}"));
-    }
+        lines.push("コマンド別:".to_string());
+        for (command, count) in &space.by_command {
+            lines.push(format!("  {command}: {count}"));
+        }
 
-    lines.push("HTTPステータス別:".to_string());
-    for (status, count) in &stats.by_status {
-        let label = if status == "429" {
-            "429 (レートリミット)".to_string()
-        } else {
-            status.clone()
-        };
-        lines.push(format!("  {label}: {count}"));
+        lines.push("HTTPステータス別:".to_string());
+        for (status, count) in &space.by_status {
+            let label = if status == "429" {
+                "429 (レートリミット)".to_string()
+            } else {
+                status.clone()
+            };
+            lines.push(format!("  {label}: {count}"));
+        }
     }
 
     lines
