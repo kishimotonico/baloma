@@ -34,10 +34,18 @@ pub(crate) const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定�
 static REQUEST_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_REQUESTS);
 
 /// 同時実行セマフォの permit を本文消費完了まで保持する HTTP レスポンス。
-#[derive(Debug)]
 pub(crate) struct HeldResponse {
     _permit: SemaphorePermit<'static>,
     inner: reqwest::Response,
+}
+
+/// reqwest の Response の Debug は API キー入りの URL を含むので出さない
+impl std::fmt::Debug for HeldResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldResponse")
+            .field("status", &self.inner.status())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HeldResponse {
