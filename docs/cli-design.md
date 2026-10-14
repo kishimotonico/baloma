@@ -222,6 +222,8 @@ baloma issue export PROJ-123 --full            # 既定で省略される情報�
     └── 12347_修正案.png
 ```
 
+ホームディレクトリが分からず既定の出力先を決められないときは、`-o` の指定を必須とし、なければエラーにします。
+
 issue.md は次の原則で構成します。
 
 - 構造は YAML front matter と HTML コメントのマーカー行だけで表現し、baloma 自身は Markdown の見出しを書かない。本文・コメントが Markdown で書かれていても、構造とコンテンツが衝突しないようにするため
@@ -272,7 +274,7 @@ attachments:
 
 成功したエクスポートは完全なスナップショットであることを保証します。一部しか取得できていない結果が完全に見えてしまうと、エージェントはそれを信じて作業してしまうからです。
 
-保証の単位は課題ディレクトリです。各ディレクトリは「前回の完全なスナップショット」か「今回の完全なスナップショット」のどちらかであり、中途半端な状態にはなりません。複数の課題ディレクトリをまとめて原子的に置換することは OS の制約上できないため、コマンド全体の原子性は保証せず、複数課題の指定で途中失敗した場合は、どの課題が今回の内容に置換済みかを stderr と `--json` のエラー出力で明示します。
+保証の単位は課題ディレクトリです。各ディレクトリは「前回の完全なスナップショット」か「今回の完全なスナップショット」のどちらかであり、中途半端な状態にはなりません。複数の課題ディレクトリをまとめて原子的に置換することは OS の制約上できないため、コマンド全体の原子性は保証せず、複数課題の指定で途中失敗した場合は、どの課題が今回の内容に置換済みかを stderr と `--json` のエラー出力で明示します(`error.details` の `replacedIssueKeys` と `pendingIssueKeys`。置換前に失敗したときは課題が1件でも同じ形で、すべて未置換になります)。置換に失敗して旧スナップショットを戻すこともできなかったときは、エラーメッセージに退避先のパスを含めます。
 
 - 取得や書き出しに一部でも失敗したら、その課題を失敗として扱い、成果物を残さない(一時ディレクトリに書き出し、成功時に出力先へ置換する)
 - 出力先に前回の結果がある場合は丸ごと置き換え、古いファイルが混ざらないようにする
@@ -322,7 +324,7 @@ baloma stats --json
 
 ## JSON 出力の構造
 
-`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。一覧系では `meta` に件数情報が入ります。
+`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。
 
 ```json
 {
@@ -330,6 +332,13 @@ baloma stats --json
   "meta": { "count": 20, "hasMore": true }
 }
 ```
+
+`data` の形は Backlog API のレスポンスをそのまま写さず、コマンドをまたいで揃えます。
+
+- 値のない項目もキーは省かず、`null` か空の配列を入れる
+- ユーザー(担当者・作成者など)はどこでも `{"id", "userId", "uniqueId", "name"}`。`userId` と `uniqueId` は持たないアカウントでは `null`
+- 課題の種別・状態・優先度・カテゴリー・マイルストーン・発生バージョン・完了理由は名前で返す。カスタム属性は `{"name", "value"}` の配列で、値は `--field` と同じ表記(リスト系は項目名、複数なら配列)
+- コメントは `comment list` / `add` / `edit` で同じ形(`id`・`content`・`createdUser`・`created`・`updated`・`permalink`・`attachments`)。`attachments` はそのコメントで添付したファイルの `{"id", "name"}`
 
 ## エラー出力
 
@@ -381,5 +390,5 @@ Backlog API の数値エラーコード(1〜13)は `not_found` のような文�
 HTTP リクエスト1行の例:
 
 ```json
-{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::client","spans":[{"command":"api","id":"d91eba02","name":"invocation"}]}
+{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::logging","spans":[{"command":"api","id":"d91eba02-5f3c-4e0b-9c1a-7b2f6a8d3e41","name":"invocation"}]}
 ```

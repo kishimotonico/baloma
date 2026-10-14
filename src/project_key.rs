@@ -1,27 +1,23 @@
 //! Backlog のプロジェクトキー(`MYAPP` 形式)の検証済み型。
 //!
-//! 文法は [`crate::issue_key`] の課題キーのプロジェクトキー部分と、
-//! [`crate::permission`] の `[permissions]` 個別設定キーで別々に実装されていたため、
-//! ここに一本化する。数値 ID での指定は受け付けない(先頭は英字必須)。
-//! Backlog の API は数値のプロジェクト ID もキーとして解決してしまうため、数値を
-//! 素通しすると `[permissions]` の個別設定をプロジェクト ID で迂回できてしまう。
+//! 英字で始まり、英字・数字・`_` からなる。数値のプロジェクト ID は受け付けない
+//! (Backlog の API は数値 ID もキーとして解決するため、`[permissions]` の個別設定を迂回できてしまう)。
 //!
-//! CLI の `--project` や `default_project` は小文字入力を大文字化して受け付ける
-//! ([`ProjectKey::parse_relaxed`])。一方、設定ファイルの `[permissions]` の
-//! 個別設定キーは元の綴りがすでに大文字であることを要求する
-//! ([`ProjectKey::parse_strict`])。
+//! `--project`・`default_project`・課題キーは小文字入力を大文字化して受け付け
+//! ([`ProjectKey::parse_relaxed`])、`[permissions]` の個別設定キーは元の綴りが
+//! 大文字であることを要求する([`ProjectKey::parse_strict`])。
 
 use std::fmt;
 use std::str::FromStr;
 
 /// 検証済み・大文字正規化済みのプロジェクトキー。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ProjectKey(String);
+pub(crate) struct ProjectKey(String);
 
 impl ProjectKey {
     /// 英字で始まり、英字・数字・`_` からなる入力を受け付け、大文字化して保持する。
     /// CLI の `--project` や `default_project` のように、小文字入力も許す場所に使う。
-    pub fn parse_relaxed(s: &str) -> Result<Self, ProjectKeyParseError> {
+    pub(crate) fn parse_relaxed(s: &str) -> Result<Self, ProjectKeyParseError> {
         if !has_valid_grammar(s, false) {
             return Err(ProjectKeyParseError(s.to_string()));
         }
@@ -30,14 +26,14 @@ impl ProjectKey {
 
     /// 大文字化せず、元の綴りがすでに英大文字で始まり英大文字・数字・`_` からなることを
     /// 要求する。設定ファイルの `[permissions]` の個別設定キーに使う。
-    pub fn parse_strict(s: &str) -> Result<Self, ProjectKeyParseError> {
+    pub(crate) fn parse_strict(s: &str) -> Result<Self, ProjectKeyParseError> {
         if !has_valid_grammar(s, true) {
             return Err(ProjectKeyParseError(s.to_string()));
         }
         Ok(Self(s.to_string()))
     }
 
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -76,7 +72,7 @@ impl fmt::Display for ProjectKey {
 /// `std::error::Error` を実装するため、clap の value_parser がそのまま
 /// `FromStr::Err` から推論できる。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectKeyParseError(String);
+pub(crate) struct ProjectKeyParseError(String);
 
 impl fmt::Display for ProjectKeyParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

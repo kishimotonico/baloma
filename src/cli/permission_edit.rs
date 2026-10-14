@@ -11,9 +11,11 @@ use inquire::{Confirm, MultiSelect, Select};
 
 use super::permission::EditArgs;
 use crate::config::{self, ConfigLayer};
-use crate::error::BalomaError;
+use crate::environment::Environment;
+use crate::error::{BalomaError, ErrorKind};
 use crate::models::Project;
-use crate::output::{Output, format_permission_table_lines};
+use crate::output::Output;
+use crate::output::text::permission_table_lines;
 use crate::permission::{Permission, PermissionLayers, PermissionTarget};
 use crate::permission_edit::{
     Edit, LayerChoice, LayerFile, ProjectEntry, Row, Styler, TargetChoice, addable_projects,
@@ -29,54 +31,66 @@ const HELP_FILTER: &str = "文字で絞り込み  ↑↓ 移動  Enter 選択  E
 const HELP_MULTI: &str = "↑↓ 移動  Space 切替  Enter 確定  Esc 中止";
 const PAGE_SIZE: usize = 10;
 
-pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaError> {
+/// エージェントに設定ファイルの書き換えを誘わないよう、hint に設定ファイルのパスや書き換え方は出さない。
+fn terminal_required() -> BalomaError {
+    BalomaError::new(
+        ErrorKind::TerminalRequired,
+        "permission edit は端末から人間のユーザーが実行するコマンドです",
+        Some("権限を変えたい場合は利用者に依頼してください".to_string()),
+    )
+}
+
+pub(super) async fn run(
+    args: EditArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
-        return Err(BalomaError::terminal_required());
+        return Err(terminal_required());
     }
 
-    let loaded = config::load()?;
-    let layers = loaded.permission_layers();
+    let loaded = config::load(&env.paths, &env.vars)?;
+    let layers = &loaded.permissions;
     let ui = Ui::new();
-    let cwd = std::env::current_dir().map_err(|error| {
-        BalomaError::internal_error(format!("カレントディレクトリを取得できません: {error}"))
-    })?;
-    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    let cwd = env
+        .paths
+        .cwd
+        .as_deref()
+        .ok_or_else(|| BalomaError::internal_error("カレントディレクトリを取得できません"))?;
     let paths = PathDisplay {
-        cwd: &cwd,
-        home: home.as_deref(),
+        cwd,
+        home: env.paths.home.as_deref(),
     };
 
-    let file = choose_layer(&args, &layers, &ui, &paths, output)?;
+    let global_path = config::global_config_file(&env.paths)?;
+    let file = choose_layer(&args, layers, global_path, &ui, &paths, output)?;
     let selected = match args.target {
         Some(target) => Selected::Target(target),
-        None => choose_target(&loaded, &layers, file.layer, &ui).await?,
+        None => choose_target(&loaded, env, layers, file.layer, &ui, output).await?,
     };
 
     let edit = match selected {
         Selected::Remove(key) => Edit::Remove(key),
         Selected::Target(target) => {
-            let permissions = choose_permissions(&layers, file.layer, &target, &ui)?;
+            let permissions = choose_permissions(layers, file.layer, &target, &ui)?;
             Edit::Set(target, permissions)
         }
     };
     let target = edit.target();
 
-    let existing = existing_entry(&layers, file.layer, &target);
+    let existing = existing_entry(layers, file.layer, &target);
     let Some(changes) = change_lines(existing, &edit, ui.styler) else {
         output.note_styled_lines(&[String::new(), "変更はありません".to_string()]);
-        return Ok(0);
+        return Ok(());
     };
 
-    let after = apply_edit(&layers, file.layer, &edit);
+    let after = apply_edit(layers, &file, &edit);
     let shown_path = paths.show(&file.path);
     let mut lines = vec![String::new(), ui.styler.bold("変更内容")];
     lines.extend(changes);
     lines.push(String::new());
     lines.push(ui.styler.bold(&format!("保存後に {target} で有効な権限")));
-    lines.extend(format_permission_table_lines(
-        &target,
-        &after.breakdown(&target),
-    ));
+    lines.extend(permission_table_lines(&target, &after.breakdown(&target)));
     if file.is_new {
         lines.push(ui.styler.dim(&format!("{shown_path} を作成します")));
     }
@@ -102,7 +116,7 @@ pub(super) async fn run(args: EditArgs, output: &Output) -> Result<i32, BalomaEr
         }
     }
     output.note(format!("保存しました: {shown_path}"));
-    Ok(0)
+    Ok(())
 }
 
 struct PathDisplay<'a> {
@@ -157,19 +171,15 @@ fn map_inquire(error: InquireError) -> BalomaError {
 fn choose_layer(
     args: &EditArgs,
     layers: &PermissionLayers,
+    global_path: &Path,
     ui: &Ui,
     paths: &PathDisplay<'_>,
     output: &Output,
 ) -> Result<LayerFile, BalomaError> {
-    let global_path = layers
-        .global_config_path()
-        .map(Path::to_path_buf)
-        .or_else(config::config_file_path)
-        .ok_or_else(|| BalomaError::internal_error("設定ディレクトリを解決できません"))?;
     let global = LayerFile {
         layer: ConfigLayer::Global,
         is_new: !global_path.exists(),
-        path: global_path,
+        path: global_path.to_path_buf(),
     };
     let local = local_file(
         layers.local_config_path(),
@@ -204,8 +214,18 @@ fn choose_layer(
     }
 }
 
-async fn fetch_projects(loaded: &config::LoadedConfig) -> Result<Vec<Project>, BalomaError> {
-    Service::from_loaded(loaded)?.list_projects().await
+async fn fetch_projects(
+    loaded: &config::LoadedConfig,
+    env: &Environment,
+    output: &Output,
+) -> Result<Vec<Project>, BalomaError> {
+    Service::from_loaded(
+        loaded,
+        env.paths.cache_dir.as_deref(),
+        output.rate_limit_notice(),
+    )?
+    .list_projects()
+    .await
 }
 
 enum Selected {
@@ -217,11 +237,13 @@ enum Selected {
 /// 「個別設定を追加」を選んだときに返す。
 async fn choose_target(
     loaded: &config::LoadedConfig,
+    env: &Environment,
     layers: &PermissionLayers,
     layer: ConfigLayer,
     ui: &Ui,
+    output: &Output,
 ) -> Result<Selected, BalomaError> {
-    let projects = fetch_projects(loaded).await;
+    let projects = fetch_projects(loaded, env, output).await;
     let keys = layer_project_keys(layers, layer);
     let names = projects
         .as_ref()

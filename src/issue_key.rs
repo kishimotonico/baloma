@@ -12,19 +12,31 @@ const ISSUE_KEY_FORMAT_HINT: &str = "PROJ-123 のような形式で指定して�
 /// 一度パースすれば、以降 client まで再検証なしに持ち回せる。プロジェクトキーは
 /// 大文字に正規化して保持する(小文字入力も受け付ける)。数値 ID での指定は
 /// 仕様上受け付けない。
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct IssueKey {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct IssueKey {
     project_key: ProjectKey,
     number: u64,
 }
 
 impl IssueKey {
     /// この課題が属するプロジェクトのキー(大文字に正規化済み)。
-    pub fn project_key(&self) -> &ProjectKey {
+    pub(crate) fn project_key(&self) -> &ProjectKey {
         &self.project_key
     }
 
-    pub fn number(&self) -> u64 {
+    /// 課題の画面の URL。`space_url` 末尾のスラッシュは取り除く。
+    pub(crate) fn url(&self, space_url: &str) -> String {
+        format!("{}/view/{self}", space_url.trim_end_matches('/'))
+    }
+
+    /// コメントのパーマリンク。
+    pub(crate) fn comment_url(&self, space_url: &str, comment_id: u64) -> String {
+        format!("{}#comment-{comment_id}", self.url(space_url))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn number(&self) -> u64 {
         self.number
     }
 }
@@ -72,6 +84,14 @@ impl FromStr for IssueKey {
     }
 }
 
+impl TryFrom<String> for IssueKey {
+    type Error = IssueKeyParseError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
 /// `<プロジェクトキー>-<番号>` を検証する。プロジェクトキーの文法は
 /// [`ProjectKey::parse_relaxed`] に委ねる(小文字は大文字に正規化)。番号は 1 以上の整数。
 fn parse(s: &str) -> Option<IssueKey> {
@@ -93,26 +113,6 @@ fn parse(s: &str) -> Option<IssueKey> {
     })
 }
 
-/// `--parent` のように、課題キーの指定と「空文字でクリア」を両方受け付ける引数。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClearableIssueKey {
-    /// 空文字が指定された(クリア指定)。
-    Clear,
-    Key(IssueKey),
-}
-
-impl FromStr for ClearableIssueKey {
-    type Err = IssueKeyParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s.is_empty() {
-            Ok(ClearableIssueKey::Clear)
-        } else {
-            IssueKey::from_str(s).map(ClearableIssueKey::Key)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +130,19 @@ mod tests {
         let key: IssueKey = "proj-123".parse().unwrap();
         assert_eq!(key.project_key().as_str(), "PROJ");
         assert_eq!(key.to_string(), "PROJ-123");
+    }
+
+    #[test]
+    fn builds_urls_without_double_slash() {
+        let key: IssueKey = "PROJ-123".parse().unwrap();
+        assert_eq!(
+            key.url("https://example.backlog.com/"),
+            "https://example.backlog.com/view/PROJ-123"
+        );
+        assert_eq!(
+            key.comment_url("https://example.backlog.com/", 45),
+            "https://example.backlog.com/view/PROJ-123#comment-45"
+        );
     }
 
     #[test]
@@ -182,24 +195,5 @@ mod tests {
             baloma_err.hint.as_deref(),
             Some("PROJ-123 のような形式で指定してください")
         );
-    }
-
-    #[test]
-    fn clearable_issue_key_accepts_empty_as_clear() {
-        assert_eq!(
-            "".parse::<ClearableIssueKey>().unwrap(),
-            ClearableIssueKey::Clear
-        );
-    }
-
-    #[test]
-    fn clearable_issue_key_accepts_valid_key() {
-        let parsed = "PROJ-1".parse::<ClearableIssueKey>().unwrap();
-        assert_eq!(parsed, ClearableIssueKey::Key("PROJ-1".parse().unwrap()));
-    }
-
-    #[test]
-    fn clearable_issue_key_rejects_invalid_key() {
-        assert!("../x".parse::<ClearableIssueKey>().is_err());
     }
 }

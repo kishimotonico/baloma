@@ -1,14 +1,16 @@
 use clap::{Args, ValueEnum};
 
-use super::CLI_HELP_TEMPLATE;
+use super::open_service;
 
+use crate::client::{ApiMethod, Param};
+use crate::environment::Environment;
 use crate::error::BalomaError;
-use crate::output::{Output, OutputFormat};
-use crate::service::{ApiParameter, ApiRequestInput, Service};
+use crate::output::Output;
+use crate::service::ApiRequestInput;
 
 #[derive(Debug, Clone, ValueEnum)]
 #[value(rename_all = "UPPERCASE")]
-pub enum HttpMethod {
+pub(crate) enum HttpMethod {
     Get,
     Post,
     Patch,
@@ -17,26 +19,20 @@ pub enum HttpMethod {
 }
 
 impl HttpMethod {
-    fn as_method(&self) -> reqwest::Method {
+    fn as_method(&self) -> ApiMethod {
         match self {
-            Self::Get => reqwest::Method::GET,
-            Self::Post => reqwest::Method::POST,
-            Self::Patch => reqwest::Method::PATCH,
-            Self::Put => reqwest::Method::PUT,
-            Self::Delete => reqwest::Method::DELETE,
+            Self::Get => ApiMethod::Get,
+            Self::Post => ApiMethod::Post,
+            Self::Patch => ApiMethod::Patch,
+            Self::Put => ApiMethod::Put,
+            Self::Delete => ApiMethod::Delete,
         }
     }
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
-pub struct ApiArgs {
+pub(crate) struct ApiArgs {
     /// API のパス(/api/v2/ からの相対パス。例: /users、/projects/PROJ/categories)
-    #[arg(help_heading = "引数")]
     pub path: String,
 
     /// HTTP メソッド(既定 GET)
@@ -54,13 +50,12 @@ pub struct ApiArgs {
     pub params: Vec<String>,
 }
 
-pub async fn run(args: ApiArgs, format: OutputFormat) -> Result<i32, BalomaError> {
-    let output = Output::new(format);
-    api_request(args, &output).await.map(|_| 0)
-}
-
-async fn api_request(args: ApiArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+pub(super) async fn run(
+    args: ApiArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let params = parse_api_params(&args.params)?;
     let response = service
         .api_request(ApiRequestInput {
@@ -69,11 +64,10 @@ async fn api_request(args: ApiArgs, output: &Output) -> Result<(), BalomaError> 
             params,
         })
         .await?;
-    output.write_api_response(&response)?;
-    Ok(())
+    output.write_api_response(&response)
 }
 
-fn parse_api_params(params: &[String]) -> Result<Vec<ApiParameter>, BalomaError> {
+fn parse_api_params(params: &[String]) -> Result<Vec<Param>, BalomaError> {
     let mut result = Vec::with_capacity(params.len());
     for param in params {
         let (key, value) = param.split_once('=').ok_or_else(|| {
@@ -88,22 +82,17 @@ fn parse_api_params(params: &[String]) -> Result<Vec<ApiParameter>, BalomaError>
                 Some("-f \"名前=値\" の形式で指定してください".to_string()),
             ));
         }
-        result.push(ApiParameter {
-            name: key.to_string(),
-            value: value.to_string(),
-        });
+        result.push(Param::new(key, value));
     }
     Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
-
     use crate::cli::Cli;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(args)
+        crate::cli::parse_from(args).map(|(cli, _)| cli)
     }
 
     #[test]
@@ -164,7 +153,7 @@ mod tests {
             panic!("api サブコマンドであるべき");
         };
         let params = super::parse_api_params(&args.params).unwrap();
-        assert_eq!(params[0].name, "name");
+        assert_eq!(params[0].key, "name");
         assert_eq!(params[0].value, "");
     }
 }

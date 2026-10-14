@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use httpmock::prelude::*;
 use serde_json::json;
 
@@ -201,7 +203,7 @@ fn issue_list_has_more_json() {
     let server = MockServer::start();
     project_mocks(&server);
 
-    let issues: Vec<_> = (1..=21)
+    let issues: Vec<_> = (1..=21_u64)
         .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
         .collect();
 
@@ -238,7 +240,7 @@ fn issue_list_has_more_text_note() {
     let server = MockServer::start();
     project_mocks(&server);
 
-    let issues: Vec<_> = (1..=21)
+    let issues: Vec<_> = (1..=21_u64)
         .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
         .collect();
 
@@ -318,10 +320,10 @@ fn issue_list_all_paginates() {
     let server = MockServer::start();
     project_mocks(&server);
 
-    let page1: Vec<_> = (1..=100)
+    let page1: Vec<_> = (1..=100_u64)
         .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
         .collect();
-    let page2: Vec<_> = (101..=137)
+    let page2: Vec<_> = (101..=137_u64)
         .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
         .collect();
 
@@ -369,7 +371,7 @@ fn issue_list_count_100_probes_next_page_and_reports_more() {
     let server = MockServer::start();
     project_mocks(&server);
 
-    let issues: Vec<_> = (1..=100)
+    let issues: Vec<_> = (1..=100_u64)
         .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
         .collect();
     let mock = server.mock(|when, then| {
@@ -423,7 +425,7 @@ fn issue_list_count_100_reports_no_more_at_exact_boundary() {
     let server = MockServer::start();
     project_mocks(&server);
 
-    let issues: Vec<_> = (1..=100)
+    let issues: Vec<_> = (1..=100_u64)
         .map(|i| issue_json(&format!("PROJ-{i}"), &format!("件名{i}"), "未対応", None))
         .collect();
     let mock = server.mock(|when, then| {
@@ -552,8 +554,8 @@ fn comment_list_has_more_and_all_pagination() {
         })
     }
 
-    let batch21: Vec<_> = (1..=21)
-        .map(|i| comment(67880 + i as u64, format!("本文{i}")))
+    let batch21: Vec<_> = (1..=21_u64)
+        .map(|i| comment(67880 + i, format!("本文{i}")))
         .collect();
 
     let has_more_mock = server.mock(|when, then| {
@@ -579,11 +581,11 @@ fn comment_list_has_more_and_all_pagination() {
     assert_eq!(parsed["meta"]["hasMore"], true);
     has_more_mock.assert();
 
-    let page1: Vec<_> = (1..=100)
-        .map(|i| comment(i as u64, format!("本文{i}")))
+    let page1: Vec<_> = (1..=100_u64)
+        .map(|i| comment(i, format!("本文{i}")))
         .collect();
-    let page2: Vec<_> = (101..=150)
-        .map(|i| comment(i as u64, format!("本文{i}")))
+    let page2: Vec<_> = (101..=150_u64)
+        .map(|i| comment(i, format!("本文{i}")))
         .collect();
 
     let page1_mock = server.mock(|when, then| {
@@ -635,7 +637,7 @@ fn comment_list_count_100_probes_boundary_and_reports_more() {
     let home = TestHome::new("comment_list_count_100_probes_boundary_and_reports_more");
     let server = MockServer::start();
 
-    let comments: Vec<_> = (1..=100)
+    let comments: Vec<_> = (1..=100_u64)
         .map(|i| comment_json(i, &format!("本文{i}")))
         .collect();
     let mock = server.mock(|when, then| {
@@ -651,7 +653,7 @@ fn comment_list_count_100_probes_boundary_and_reports_more() {
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
             .query_param("order", "asc")
-            .query_param("count", "2")
+            .query_param("count", "1")
             .query_param("minId", "100");
         then.status(200)
             .json_body(json!([comment_json(101, "本文101")]));
@@ -681,7 +683,7 @@ fn comment_list_count_100_reports_no_more_at_exact_boundary() {
     let home = TestHome::new("comment_list_count_100_reports_no_more_at_exact_boundary");
     let server = MockServer::start();
 
-    let comments: Vec<_> = (1..=100)
+    let comments: Vec<_> = (1..=100_u64)
         .map(|i| comment_json(i, &format!("本文{i}")))
         .collect();
     let mock = server.mock(|when, then| {
@@ -697,10 +699,9 @@ fn comment_list_count_100_reports_no_more_at_exact_boundary() {
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
             .query_param("order", "asc")
-            .query_param("count", "2")
+            .query_param("count", "1")
             .query_param("minId", "100");
-        then.status(200)
-            .json_body(json!([comment_json(100, "本文100")]));
+        then.status(200).json_body(json!([]));
     });
 
     let output = baloma(&home)
@@ -737,6 +738,7 @@ fn project_required_when_no_default() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("プロジェクトが指定されていません"));
+    assert!(stderr.contains("--project を指定するか"));
 }
 
 #[test]
@@ -814,8 +816,8 @@ fn attach_list_json_format() {
 }
 
 #[test]
-fn attach_download_rfc5987_japanese_filename() {
-    let home = TestHome::new("attach_download_rfc5987");
+fn attach_download_japanese_filename() {
+    let home = TestHome::new("attach_download_japanese");
     let server = MockServer::start();
     let output_dir = home.0.join("downloads");
     std::fs::create_dir_all(&output_dir).unwrap();
@@ -826,7 +828,7 @@ fn attach_download_rfc5987_japanese_filename() {
             .query_param("apiKey", "test-key");
         then.status(200).json_body(json!([attachment_json(
             12345,
-            "fallback.txt",
+            "画面設計.txt",
             13,
             "2014-10-28T09:24:43Z"
         ),]));
@@ -836,12 +838,7 @@ fn attach_download_rfc5987_japanese_filename() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/attachments/12345")
             .query_param("apiKey", "test-key");
-        then.status(200)
-            .header(
-                "content-disposition",
-                "attachment; filename*=UTF-8''%E7%94%BB%E9%9D%A2%E8%A8%AD%E8%A8%88.txt",
-            )
-            .body("日本語ファイル本文");
+        then.status(200).body("日本語ファイル本文");
     });
 
     let output = baloma(&home)
@@ -936,9 +933,7 @@ fn attach_download_rejects_existing_file() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/attachments/12345")
             .query_param("apiKey", "test-key");
-        then.status(200)
-            .header("content-disposition", "attachment; filename=\"design.png\"")
-            .body("new content");
+        then.status(200).body("new content");
     });
 
     let output = baloma(&home)
@@ -965,7 +960,7 @@ fn attach_download_rejects_existing_file() {
         std::fs::read_to_string(output_dir.join("design.png")).unwrap(),
         "existing"
     );
-    download_mock.assert();
+    download_mock.assert_calls(0);
 }
 
 #[test]
@@ -995,7 +990,6 @@ fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
             .path("/api/v2/issues/PROJ-123/attachments/12345")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .header("content-disposition", "attachment; filename=\"design.png\"")
             .header("content-length", "100")
             .body("partial");
     });
@@ -1026,9 +1020,7 @@ fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/attachments/12345")
             .query_param("apiKey", "test-key");
-        then.status(200)
-            .header("content-disposition", "attachment; filename=\"design.png\"")
-            .body("complete content");
+        then.status(200).body("complete content");
     });
 
     let second = baloma(&home)
@@ -1249,6 +1241,7 @@ fn issue_update_without_changes_errors() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("変更する属性が指定されていません"));
+    assert!(stderr.contains("--summary、--status、--field など"));
 }
 
 #[test]
@@ -1344,7 +1337,8 @@ fn issue_create_rejects_invalid_due_date() {
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("期限日の書式が不正です"));
+    assert!(stderr.contains("--due-date"));
+    assert!(stderr.contains("日付の書式が不正です: 2026-9-30"));
 }
 
 #[test]
@@ -1546,7 +1540,7 @@ fn issue_comment_edit_text_and_json() {
     let parsed: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&json_output.stdout).trim()).unwrap();
     assert_eq!(parsed["data"]["id"], 456);
-    assert!(parsed["data"].get("attachments").is_none());
+    assert_eq!(parsed["data"]["attachments"], json!([]));
     patch_mock.assert_calls(2);
 }
 

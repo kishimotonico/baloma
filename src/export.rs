@@ -1,215 +1,127 @@
-use std::collections::{HashMap, HashSet};
+//! エクスポートの出力。issue.md の整形と、出力先への配置(一時ディレクトリへの書き出し、
+//! 全件成功したときだけの置換)を受け持つ。課題の取得は service が行う。
+
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use directories::ProjectDirs;
-use futures::future::try_join_all;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
-use crate::error::BalomaError;
-use crate::issue_key::IssueKey;
-use crate::models::{ChangeLogEntry, Comment, Issue, issue_url};
-use crate::project_key::ProjectKey;
-use crate::service::{ATTACHMENT_READ, AttachmentNaming, COMMENT_READ, ISSUE_READ, Service};
+use crate::error::{BalomaError, ErrorKind};
+use crate::models::{ChangeLogEntry, Comment, Issue};
 
-#[derive(Debug, Clone)]
-pub struct ExportInput {
-    pub issue_keys: Vec<IssueKey>,
-    pub output_dir: PathBuf,
-    pub no_attachments: bool,
-    pub full: bool,
+/// 出力先と同じファイルシステムに作る一時ディレクトリ。課題ごとの出力をここに集め、
+/// 全件そろったら [`Staging::replace`] で出力先へ置き換える。
+pub(crate) struct Staging {
+    output_dir: PathBuf,
+    temp_dir: tempfile::TempDir,
 }
 
-#[derive(Debug, Clone)]
-pub struct ExportedIssue {
-    pub key: String,
-    pub dir: PathBuf,
-    pub files: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportResult {
-    pub exports: Vec<ExportedIssue>,
-    pub count: usize,
-}
-
-/// 既定のエクスポート出力先 (`~/.cache/baloma/export/`)
-pub fn default_export_dir() -> PathBuf {
-    ProjectDirs::from("", "", "baloma")
-        .map(|dirs| dirs.cache_dir().join("export"))
-        .unwrap_or_else(|| PathBuf::from("export"))
-}
-
-pub async fn export_issues(
-    service: &Service,
-    input: ExportInput,
-) -> Result<ExportResult, BalomaError> {
-    // 同じ課題キーが重複指定されると、置換時に2回目の rename が失敗して
-    // 「全件成功時のみ置換」の保証が崩れるため、先に取り除く
-    let keys = dedupe_keys(&input.issue_keys);
-
-    // 対象プロジェクトすべての権限を、API 呼び出しや出力先の作成より前にまとめて検査する。
-    // 1つでも足りなければ何も取得しない。
-    let mut required = vec![ISSUE_READ, COMMENT_READ];
-    if !input.no_attachments {
-        required.push(ATTACHMENT_READ);
-    }
-    let mut project_keys: Vec<&ProjectKey> = keys.iter().map(|key| key.project_key()).collect();
-    project_keys.sort_unstable();
-    project_keys.dedup();
-    for project_key in project_keys {
-        service
-            .permissions()
-            .check_project(project_key, &required)?;
-    }
-
-    let output_dir = input.output_dir.clone();
-    tokio::fs::create_dir_all(&output_dir).await.map_err(|e| {
-        BalomaError::internal_error(format!(
-            "出力先ディレクトリを作成できません: {} ({e})",
-            output_dir.display()
-        ))
-    })?;
-
-    // rename で置換するため、出力先と同じファイルシステムに一時ディレクトリを作る
-    let temp_dir = tempfile::tempdir_in(&output_dir).map_err(|e| {
-        BalomaError::internal_error(format!(
-            "一時ディレクトリを作成できません: {} ({e})",
-            output_dir.display()
-        ))
-    })?;
-    let temp_path = temp_dir.path().to_path_buf();
-
-    let space_url = service.space_url().to_string();
-
-    let export_results = match try_join_all(keys.iter().map(|issue_key| {
-        let issue_key = issue_key.clone();
-        let temp_path = temp_path.clone();
-        let space_url = space_url.clone();
-        let no_attachments = input.no_attachments;
-        let full = input.full;
-        async move {
-            export_one_issue(
-                service,
-                &issue_key,
-                &temp_path,
-                &space_url,
-                no_attachments,
-                full,
-            )
-            .await
-        }
-    }))
-    .await
-    {
-        Ok(results) => results,
-        Err(err) => {
-            if keys.len() > 1 {
-                let key_strings: Vec<String> = keys.iter().map(ToString::to_string).collect();
-                return Err(BalomaError::export_fetch_failed(&key_strings, err));
-            }
-            return Err(err);
-        }
-    };
-
-    let backup_dir = tempfile::tempdir_in(&output_dir).map_err(|e| {
-        BalomaError::internal_error(format!(
-            "退避用ディレクトリを作成できません: {} ({e})",
-            output_dir.display()
-        ))
-    })?;
-    if let Err(error) =
-        replace_exports(&output_dir, &temp_path, backup_dir.path(), &export_results).await
-    {
-        return Err(preserve_recovery_backup(error, backup_dir));
-    }
-
-    let count = export_results.len();
-    let exports = export_results
-        .into_iter()
-        .map(|mut exported| {
-            exported.dir = output_dir.join(&exported.key);
-            if let Ok(abs) = exported.dir.canonicalize() {
-                exported.dir = abs;
-            }
-            exported
+impl Staging {
+    pub(crate) async fn create(output_dir: &Path) -> Result<Self, BalomaError> {
+        tokio::fs::create_dir_all(output_dir).await.map_err(|e| {
+            BalomaError::internal_error(format!(
+                "出力先ディレクトリを作成できません: {} ({e})",
+                output_dir.display()
+            ))
+        })?;
+        let temp_dir = tempfile::tempdir_in(output_dir).map_err(|e| {
+            BalomaError::internal_error(format!(
+                "一時ディレクトリを作成できません: {} ({e})",
+                output_dir.display()
+            ))
+        })?;
+        Ok(Self {
+            output_dir: output_dir.to_path_buf(),
+            temp_dir,
         })
-        .collect();
-
-    Ok(ExportResult { exports, count })
-}
-
-fn preserve_recovery_backup(mut error: BalomaError, backup_dir: tempfile::TempDir) -> BalomaError {
-    // 退避が空(退避前の失敗や復元成功後)なら、残しても意味がないので通常どおり削除する
-    let has_backup = std::fs::read_dir(backup_dir.path())
-        .ok()
-        .and_then(|mut entries| entries.next())
-        .is_some();
-    if !has_backup {
-        return error;
     }
 
-    let recovery_path = backup_dir.keep();
-    error.message = format!(
-        "{}。旧スナップショットは {} に退避されています",
-        error.message,
-        recovery_path.display()
-    );
-    error
-}
+    /// 課題1件分の一時ディレクトリ(まだ存在しないことがある)
+    pub(crate) fn issue_dir(&self, key: &str) -> PathBuf {
+        self.temp_dir.path().join(key)
+    }
 
-async fn replace_exports(
-    output_dir: &Path,
-    temp_path: &Path,
-    backup_path: &Path,
-    export_results: &[ExportedIssue],
-) -> Result<(), BalomaError> {
-    let all_keys: Vec<String> = export_results.iter().map(|e| e.key.clone()).collect();
-    let mut replaced_keys: Vec<String> = Vec::new();
+    pub(crate) async fn write_issue_md(&self, key: &str, content: &str) -> Result<(), BalomaError> {
+        let issue_dir = self.issue_dir(key);
+        tokio::fs::create_dir_all(&issue_dir).await.map_err(|e| {
+            BalomaError::internal_error(format!(
+                "ディレクトリを作成できません: {} ({e})",
+                issue_dir.display()
+            ))
+        })?;
+        let path = issue_dir.join("issue.md");
+        tokio::fs::write(&path, content).await.map_err(|e| {
+            BalomaError::internal_error(format!(
+                "issue.md の書き込みに失敗しました: {} ({e})",
+                path.display()
+            ))
+        })
+    }
 
-    for (index, exported) in export_results.iter().enumerate() {
-        let dest = output_dir.join(&exported.key);
-        // 既存のスナップショットを先に退避することで、配置に失敗しても
-        // 前回の成果物を復元できるようにする。
-        let backup = backup_path.join(format!("backup-{index}"));
-        let has_dest = match tokio::fs::symlink_metadata(&dest).await {
-            Ok(_) => true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => {
+    /// 課題ごとに旧スナップショットを退避してから新しいものを置く。
+    /// 配置に失敗したら旧スナップショットを戻す。戻せなかったときだけ退避先を残す。
+    pub(crate) async fn replace(self, keys: &[String]) -> Result<(), BalomaError> {
+        let backup_dir = tempfile::tempdir_in(&self.output_dir).map_err(|e| {
+            replace_error(
+                format!(
+                    "退避用ディレクトリを作成できません: {} ({e})",
+                    self.output_dir.display()
+                ),
+                &[],
+                keys,
+            )
+        })?;
+        let mut replaced_keys: Vec<String> = Vec::new();
+
+        for (index, key) in keys.iter().enumerate() {
+            let dest = self.output_dir.join(key);
+            // 既存のスナップショットを先に退避することで、配置に失敗しても
+            // 前回の成果物を復元できるようにする。
+            let backup = backup_dir.path().join(format!("backup-{index}"));
+            let has_dest = match tokio::fs::symlink_metadata(&dest).await {
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    return Err(replace_error(
+                        format!("既存の出力を確認できません: {} ({e})", dest.display()),
+                        &replaced_keys,
+                        keys,
+                    ));
+                }
+            };
+
+            if has_dest && let Err(e) = tokio::fs::rename(&dest, &backup).await {
                 return Err(replace_error(
-                    format!("既存の出力を確認できません: {} ({e})", dest.display()),
+                    format!("既存の出力を退避できません: {} ({e})", dest.display()),
                     &replaced_keys,
-                    &all_keys,
+                    keys,
                 ));
             }
-        };
 
-        if has_dest && let Err(e) = tokio::fs::rename(&dest, &backup).await {
-            return Err(replace_error(
-                format!("既存の出力を退避できません: {} ({e})", dest.display()),
-                &replaced_keys,
-                &all_keys,
-            ));
-        }
-
-        let src = temp_path.join(&exported.key);
-        if let Err(e) = tokio::fs::rename(&src, &dest).await {
-            if has_dest {
-                let _ = tokio::fs::rename(&backup, &dest).await;
+            let src = self.issue_dir(key);
+            if let Err(e) = tokio::fs::rename(&src, &dest).await {
+                let mut message = format!(
+                    "出力の配置に失敗しました: {} → {} ({e})",
+                    src.display(),
+                    dest.display()
+                );
+                if has_dest && let Err(restore) = tokio::fs::rename(&backup, &dest).await {
+                    let kept = backup_dir.keep();
+                    message.push_str(&format!(
+                        "。旧スナップショットの復元にも失敗しました({restore})。{} に退避されています",
+                        kept.join(format!("backup-{index}")).display()
+                    ));
+                }
+                return Err(replace_error(message, &replaced_keys, keys));
             }
-            let message = format!(
-                "出力の配置に失敗しました: {} → {} ({e})",
-                src.display(),
-                dest.display()
-            );
-            return Err(replace_error(message, &replaced_keys, &all_keys));
+            replaced_keys.push(key.clone());
         }
-        replaced_keys.push(exported.key.clone());
+        Ok(())
     }
-    Ok(())
 }
 
 fn replace_error(message: String, replaced_keys: &[String], all_keys: &[String]) -> BalomaError {
@@ -218,90 +130,48 @@ fn replace_error(message: String, replaced_keys: &[String], all_keys: &[String])
         .filter(|key| !replaced_keys.contains(key))
         .cloned()
         .collect();
-    BalomaError::export_replace_failed(message, replaced_keys, &pending_keys)
+    let message = format!(
+        "{message}(置換済み: {}、未置換: {})",
+        format_key_list(replaced_keys),
+        format_key_list(&pending_keys),
+    );
+    BalomaError::new(
+        ErrorKind::InternalError,
+        message,
+        Some(
+            "未置換の課題を再エクスポートし、置換済みの課題が意図どおりか確認してください"
+                .to_string(),
+        ),
+    )
+    .with_details(progress_details(replaced_keys, &pending_keys))
 }
 
-/// 課題キーの重複を取り除く(順序は維持)。プロジェクトキーは `IssueKey` が
-/// 大文字に正規化済みなので、大文字小文字は意識しなくてよい。
-fn dedupe_keys(keys: &[IssueKey]) -> Vec<IssueKey> {
-    let mut seen = HashSet::new();
-    keys.iter()
-        .filter(|key| seen.insert((*key).clone()))
-        .cloned()
-        .collect()
+/// 出力先へ置換する前に失敗したときのエラー。原因のエラーに「置換済みは無い」ことを補う。
+pub(crate) fn fetch_failed(issue_keys: &[String], cause: BalomaError) -> BalomaError {
+    let message = format!(
+        "エクスポートに失敗しました(出力先はまだ置き換えていません): {}",
+        cause.message
+    );
+    let hint = cause.hint.clone();
+    cause
+        .with_message_and_hint(message, hint)
+        .with_details(progress_details(&[], issue_keys))
 }
 
-async fn export_one_issue(
-    service: &Service,
-    issue_key: &IssueKey,
-    temp_root: &Path,
-    space_url: &str,
-    no_attachments: bool,
-    full: bool,
-) -> Result<ExportedIssue, BalomaError> {
-    let issue = service.get_issue(issue_key).await?;
-    let comments = service.fetch_all_comments(issue_key).await?;
-
-    let issue_dir = temp_root.join(&issue.issue_key);
-    let attachments_dir = issue_dir.join("attachments");
-    tokio::fs::create_dir_all(&issue_dir).await.map_err(|e| {
-        BalomaError::internal_error(format!(
-            "ディレクトリを作成できません: {} ({e})",
-            issue_dir.display()
-        ))
-    })?;
-
-    let mut id_to_rel_path: HashMap<u64, String> = HashMap::new();
-    let mut files = vec!["issue.md".to_string()];
-
-    if !no_attachments {
-        let attachments = service.fetch_issue_attachments(issue_key).await?;
-
-        // 添付が無いときに空の attachments/ を残さない
-        if !attachments.is_empty() {
-            let downloaded = service
-                .download_issue_attachments(
-                    issue_key,
-                    &attachments_dir,
-                    &attachments,
-                    AttachmentNaming::PrefixedWithId,
-                )
-                .await?;
-
-            for file in downloaded {
-                let rel_path = format!("attachments/{}", file.name);
-                id_to_rel_path.insert(file.id, rel_path.clone());
-                files.push(rel_path);
-            }
-            files.sort();
-        }
-    }
-
-    let issue_md = render_issue_md(
-        &issue,
-        &comments,
-        space_url,
-        &id_to_rel_path,
-        no_attachments,
-        full,
-        TimeZone::system(),
-    )?;
-
-    let issue_md_path = issue_dir.join("issue.md");
-    tokio::fs::write(&issue_md_path, issue_md)
-        .await
-        .map_err(|e| {
-            BalomaError::internal_error(format!(
-                "issue.md の書き込みに失敗しました: {} ({e})",
-                issue_md_path.display()
-            ))
-        })?;
-
-    Ok(ExportedIssue {
-        key: issue.issue_key,
-        dir: issue_dir,
-        files,
+/// 置換済みと未置換の課題キー。`--json` の `error.details` に出す
+fn progress_details(replaced_keys: &[String], pending_keys: &[String]) -> serde_json::Value {
+    serde_json::json!({
+        "replacedIssueKeys": replaced_keys,
+        "pendingIssueKeys": pending_keys,
     })
+}
+
+fn format_key_list(keys: &[String]) -> String {
+    if keys.is_empty() {
+        "なし".to_string()
+    } else {
+        keys.join(", ")
+    }
 }
 
 #[derive(Serialize)]
@@ -323,7 +193,7 @@ struct IssueFrontMatter<'a> {
 }
 
 /// 取得済みデータから issue.md の全文を組み立てる。
-pub fn render_issue_md(
+pub(crate) fn render_issue_md(
     issue: &Issue,
     comments: &[Comment],
     space_url: &str,
@@ -376,13 +246,13 @@ fn build_front_matter(
     };
 
     let front = IssueFrontMatter {
-        key: &issue.issue_key,
+        key: &issue.issue_key.to_string(),
         summary: &issue.summary,
         issue_type: &issue.issue_type.name,
         status: &issue.status.name,
         assignee,
         due,
-        url: issue_url(space_url, &issue.issue_key),
+        url: issue.issue_key.url(space_url),
         attachments,
         attachments_excluded: no_attachments,
     };
@@ -394,7 +264,7 @@ fn build_front_matter(
     Ok(format!("---\n{yaml}---"))
 }
 
-pub fn format_due_date(api_datetime: &str) -> String {
+fn format_due_date(api_datetime: &str) -> String {
     api_datetime
         .split('T')
         .next()
@@ -402,7 +272,7 @@ pub fn format_due_date(api_datetime: &str) -> String {
         .to_string()
 }
 
-pub fn format_comment_created(api_datetime: &str, tz: TimeZone) -> Result<String, BalomaError> {
+fn format_comment_created(api_datetime: &str, tz: TimeZone) -> Result<String, BalomaError> {
     let timestamp = Timestamp::from_str(api_datetime).map_err(|e| {
         BalomaError::internal_error(format!("日時の解析に失敗しました: {api_datetime} ({e})"))
     })?;
@@ -417,7 +287,7 @@ fn included_comments(comments: &[Comment], full: bool) -> Vec<&Comment> {
         .collect()
 }
 
-pub fn should_include_comment(comment: &Comment, full: bool) -> bool {
+fn should_include_comment(comment: &Comment, full: bool) -> bool {
     if full {
         return true;
     }
@@ -427,7 +297,7 @@ pub fn should_include_comment(comment: &Comment, full: bool) -> bool {
         .is_some_and(|content| !content.is_empty())
 }
 
-pub fn comment_body(comment: &Comment, full: bool) -> String {
+fn comment_body(comment: &Comment, full: bool) -> String {
     if let Some(content) = &comment.content
         && !content.is_empty()
     {
@@ -441,7 +311,7 @@ pub fn comment_body(comment: &Comment, full: bool) -> String {
     }
 }
 
-pub fn format_change_log(entries: &[ChangeLogEntry]) -> String {
+fn format_change_log(entries: &[ChangeLogEntry]) -> String {
     entries
         .iter()
         .map(|entry| {
@@ -456,7 +326,7 @@ pub fn format_change_log(entries: &[ChangeLogEntry]) -> String {
         .join("\n")
 }
 
-pub fn format_change_value(value: Option<&serde_json::Value>) -> String {
+fn format_change_value(value: Option<&serde_json::Value>) -> String {
     match value {
         None | Some(serde_json::Value::Null) => "-".to_string(),
         Some(serde_json::Value::String(s)) => s.clone(),
@@ -464,7 +334,7 @@ pub fn format_change_value(value: Option<&serde_json::Value>) -> String {
     }
 }
 
-pub fn comment_attachment_paths(
+fn comment_attachment_paths(
     comment: &Comment,
     id_to_rel_path: &HashMap<u64, String>,
 ) -> Vec<String> {
@@ -518,8 +388,7 @@ mod tests {
     fn sample_issue() -> Issue {
         Issue {
             id: 1,
-            project_id: 1,
-            issue_key: "PROJ-123".to_string(),
+            issue_key: "PROJ-123".parse().unwrap(),
             summary: "件名: \"引用\"と改行\n含む".to_string(),
             description: "本文".to_string(),
             issue_type: IssueType {
@@ -528,7 +397,6 @@ mod tests {
             },
             status: Status {
                 id: 1,
-                project_id: 1,
                 name: "処理中".to_string(),
             },
             priority: Priority {
@@ -539,7 +407,6 @@ mod tests {
                 id: 2,
                 user_id: Some("yamada".to_string()),
                 name: "山田太郎".to_string(),
-                mail_address: None,
                 nulab_account: None,
             }),
             category: vec![],
@@ -555,7 +422,6 @@ mod tests {
                 id: 1,
                 user_id: Some("admin".to_string()),
                 name: "admin".to_string(),
-                mail_address: None,
                 nulab_account: None,
             },
             created: "2026-07-23T06:10:15Z".to_string(),
@@ -563,7 +429,6 @@ mod tests {
                 id: 1,
                 user_id: Some("admin".to_string()),
                 name: "admin".to_string(),
-                mail_address: None,
                 nulab_account: None,
             },
             updated: "2026-07-30T08:09:49Z".to_string(),
@@ -574,16 +439,6 @@ mod tests {
 
     fn tokyo() -> TimeZone {
         TimeZone::get("Asia/Tokyo").unwrap()
-    }
-
-    #[test]
-    fn dedupe_keys_ignores_case_and_keeps_order() {
-        let keys: Vec<IssueKey> = vec!["PROJ-1", "proj-1", "PROJ-2"]
-            .into_iter()
-            .map(|s| s.parse().unwrap())
-            .collect();
-        let deduped: Vec<String> = dedupe_keys(&keys).iter().map(ToString::to_string).collect();
-        assert_eq!(deduped, vec!["PROJ-1", "PROJ-2"]);
     }
 
     #[test]
@@ -647,7 +502,6 @@ mod tests {
             id: 2,
             user_id: Some("sato".to_string()),
             name: "佐藤花子".to_string(),
-            mail_address: None,
             nulab_account: None,
         };
         let comment = Comment {
@@ -701,7 +555,6 @@ mod tests {
                 id: 1,
                 user_id: Some("a".to_string()),
                 name: "a".to_string(),
-                mail_address: None,
                 nulab_account: None,
             },
             created: "2026-07-29T10:15:06Z".to_string(),

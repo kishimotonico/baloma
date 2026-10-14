@@ -7,14 +7,14 @@ use crate::models::TextFormattingRule;
 const FRAGMENT_MAX_CHARS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MentionKind {
+pub(crate) enum MentionKind {
     User,
     Team,
 }
 
 /// メンションの宛先。`names` のいずれかで一致し、`<@U{id}>` / `<@T{id}>` に変換される
 #[derive(Debug, Clone)]
-pub struct MentionTarget {
+pub(crate) struct MentionTarget {
     pub kind: MentionKind,
     pub id: u64,
     /// 曖昧のときに候補として見せる名前(ログイン ID、チーム名など)
@@ -24,7 +24,7 @@ pub struct MentionTarget {
 
 /// 変換できなかった `@`。`fragment` は `@` から始まる本文の断片
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unresolved {
+pub(crate) enum Unresolved {
     NotFound {
         fragment: String,
     },
@@ -35,17 +35,21 @@ pub enum Unresolved {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Converted {
+pub(crate) struct Converted {
     pub text: String,
     pub unresolved: Vec<Unresolved>,
 }
 
 /// 変換の対象になりうる `@` が本文にあるか。候補の取得が要るかの判定に使う
-pub fn has_mention_candidates(text: &str, format: TextFormattingRule) -> bool {
+pub(crate) fn has_mention_candidates(text: &str, format: TextFormattingRule) -> bool {
     !mention_positions(text, format).is_empty()
 }
 
-pub fn convert(text: &str, format: TextFormattingRule, targets: &[MentionTarget]) -> Converted {
+pub(crate) fn convert(
+    text: &str,
+    format: TextFormattingRule,
+    targets: &[MentionTarget],
+) -> Converted {
     let keys = build_keys(targets);
     let mut converted = String::with_capacity(text.len());
     let mut unresolved: Vec<Unresolved> = Vec::new();
@@ -270,8 +274,8 @@ fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut ranges = Vec::new();
-    // リンク・画像ごとに、これまでに見た中身の終端(これ以降がリンク先)
-    let mut links: Vec<usize> = Vec::new();
+    // 直前のイベントの終端。リンク・画像の終了時には、中身の終端(これ以降がリンク先)になる
+    let mut previous_end = 0;
     let parser = Parser::new_ext(text, options);
     ranges.extend(
         parser
@@ -280,11 +284,7 @@ fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
             .map(|(_, definition)| definition.span.clone()),
     );
     for (event, range) in parser.into_offset_iter() {
-        if !matches!(event, Event::End(TagEnd::Link | TagEnd::Image))
-            && let Some(content_end) = links.last_mut()
-        {
-            *content_end = (*content_end).max(range.end);
-        }
+        let content_end = std::mem::replace(&mut previous_end, range.end);
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote(_)) | Event::Code(_) => {
                 ranges.push(range);
@@ -293,15 +293,10 @@ fn markdown_excluded(text: &str) -> Vec<Range<usize>> {
                 if matches!(link_type, LinkType::Autolink | LinkType::Email) {
                     ranges.push(range.clone());
                 }
-                links.push(range.start + 1);
+                previous_end = range.start + 1;
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
-                if let Some(content_end) = links.pop() {
-                    ranges.push(content_end..range.end);
-                }
-                if let Some(parent_end) = links.last_mut() {
-                    *parent_end = (*parent_end).max(range.end);
-                }
+                ranges.push(content_end..range.end);
             }
             _ => {}
         }

@@ -1,22 +1,17 @@
 use clap::{Args, Subcommand};
 
-use super::CLI_HELP_TEMPLATE;
+use super::open_service;
 
+use crate::environment::{AppPaths, Environment};
 use crate::error::BalomaError;
-use crate::export::ExportInput;
-use crate::export::{default_export_dir, export_issues};
 use crate::mention::Unresolved;
-use crate::models::{
-    comment_added_item, comment_edited_item, comment_item, issue_detail, issue_list_item,
-};
-use crate::output::{
-    Output, OutputFormat, attach_added_json, attachment_download_json, export_json,
-};
+use crate::models::{Comment, Issue};
+use crate::output::{Meta, Output, json, text};
 use crate::service::{
-    AttachAddInput, AttachmentDownloadInput, AttachmentListInput, ClearableIssueKey,
-    CommentAddInput, CommentEditInput, CommentListInput, CustomFieldAssignment, IssueAttrs,
-    IssueCreateInput, IssueKey, IssueListInput, IssueUpdateInput, ProjectKey, Service,
-    default_count,
+    AttachAddInput, AttachmentDownloadInput, AttachmentListInput, AttachmentSelection, Clearable,
+    CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date,
+    ExportInput, Hours, IssueCreateInput, IssueFields, IssueKey, IssueListInput, IssueUpdateInput,
+    Limit, ProjectKey, StatusFilter,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -31,19 +26,13 @@ macro_rules! long_about_with_name_resolver_note {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    subcommand_help_heading = "サブコマンド",
-    next_help_heading = "オプション"
-)]
-pub struct IssueArgs {
+pub(crate) struct IssueArgs {
     #[command(subcommand)]
     pub command: IssueCommand,
 }
 
 #[derive(Subcommand)]
-pub enum IssueCommand {
+pub(crate) enum IssueCommand {
     /// 課題の一覧・検索(単一プロジェクト内)。既定では完了扱いの課題を除く
     #[command(long_about = long_about_with_name_resolver_note!(
         "課題の一覧・検索(単一プロジェクト内)。既定では完了扱いの課題を除く"
@@ -66,12 +55,7 @@ pub enum IssueCommand {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
-pub struct ListArgs {
+pub(crate) struct ListArgs {
     /// プロジェクトキー(省略時は設定の default_project)
     #[arg(long)]
     pub project: Option<ProjectKey>,
@@ -93,8 +77,8 @@ pub struct ListArgs {
     pub keyword: Option<String>,
 
     /// 取得件数(1〜100、既定 20)
-    #[arg(long, default_value_t = default_count(), value_parser = clap::value_parser!(u32).range(1..=100))]
-    pub count: u32,
+    #[arg(long, default_value_t = Count::DEFAULT)]
+    pub count: Count,
 
     /// 自動ページングで全件取得(`--count` と併用不可)
     #[arg(long, conflicts_with = "count")]
@@ -102,20 +86,13 @@ pub struct ListArgs {
 }
 
 #[derive(Args)]
-#[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
-pub struct ViewArgs {
+pub(crate) struct ViewArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
-pub struct CreateArgs {
+pub(crate) struct CreateArgs {
     /// プロジェクトキー(省略時は設定の default_project)
     #[arg(long)]
     pub project: Option<ProjectKey>,
@@ -128,47 +105,12 @@ pub struct CreateArgs {
     #[arg(long)]
     pub summary: String,
 
-    /// 本文
-    #[arg(long, conflicts_with = "body_file")]
-    pub body: Option<String>,
-
-    /// 本文ファイル
-    #[arg(long, conflicts_with = "body")]
-    pub body_file: Option<std::path::PathBuf>,
-
     /// 優先度名(省略時は「中」)
     #[arg(long)]
     pub priority: Option<String>,
 
-    /// 担当者(`@me`、表示名、またはログイン ID)
-    #[arg(long)]
-    pub assignee: Option<String>,
-
-    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
-    #[arg(long)]
-    pub parent: Option<ClearableIssueKey>,
-
-    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "start-date")]
-    pub start_date: Option<String>,
-
-    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "due-date")]
-    pub due_date: Option<String>,
-
-    /// カスタム属性(`名前=値`、繰り返し指定可)
-    #[arg(long = "field")]
-    pub fields: Vec<String>,
-
     #[command(flatten)]
-    pub attrs: AttrArgs,
-    /// 添付ファイル(繰り返し指定可)
-    #[arg(long)]
-    pub attach: Vec<std::path::PathBuf>,
-
-    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
-    #[arg(long)]
-    pub notify: Vec<String>,
+    pub fields: IssueFieldArgs,
 
     /// 本文の @名前 をメンションに変換しない
     #[arg(long)]
@@ -176,27 +118,13 @@ pub struct CreateArgs {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
-pub struct UpdateArgs {
+pub(crate) struct UpdateArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// 件名
     #[arg(long)]
     pub summary: Option<String>,
-
-    /// 本文
-    #[arg(long, conflicts_with = "body_file")]
-    pub body: Option<String>,
-
-    /// 本文ファイル
-    #[arg(long, conflicts_with = "body")]
-    pub body_file: Option<std::path::PathBuf>,
 
     /// 種別名
     #[arg(long = "type")]
@@ -210,35 +138,12 @@ pub struct UpdateArgs {
     #[arg(long)]
     pub priority: Option<String>,
 
-    /// 担当者(`@me`、表示名、またはログイン ID)
-    #[arg(long)]
-    pub assignee: Option<String>,
-
     /// 完了理由名(空文字でクリア)
     #[arg(long)]
-    pub resolution: Option<String>,
-
-    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
-    #[arg(long)]
-    pub parent: Option<ClearableIssueKey>,
-
-    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "start-date")]
-    pub start_date: Option<String>,
-
-    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
-    #[arg(long = "due-date")]
-    pub due_date: Option<String>,
-
-    /// カスタム属性(`名前=値`、繰り返し指定可)
-    #[arg(long = "field")]
-    pub fields: Vec<String>,
+    pub resolution: Option<Clearable<String>>,
 
     #[command(flatten)]
-    pub attrs: AttrArgs,
-    /// 添付ファイル(繰り返し指定可)
-    #[arg(long)]
-    pub attach: Vec<std::path::PathBuf>,
+    pub fields: IssueFieldArgs,
 
     /// 更新と同時に投稿するコメント
     #[arg(long, conflicts_with = "comment_file")]
@@ -248,18 +153,42 @@ pub struct UpdateArgs {
     #[arg(long, conflicts_with = "comment")]
     pub comment_file: Option<std::path::PathBuf>,
 
-    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
-    #[arg(long)]
-    pub notify: Vec<String>,
-
     /// 本文とコメントの @名前 をメンションに変換しない
     #[arg(long)]
     pub no_mention: bool,
 }
 
 /// create と update で共通の属性オプション
-#[derive(Args, Default)]
-pub struct AttrArgs {
+#[derive(Args)]
+pub(crate) struct IssueFieldArgs {
+    /// 本文
+    #[arg(long, conflicts_with = "body_file")]
+    pub body: Option<String>,
+
+    /// 本文ファイル
+    #[arg(long, conflicts_with = "body")]
+    pub body_file: Option<std::path::PathBuf>,
+
+    /// 担当者(`@me`、表示名、またはログイン ID)
+    #[arg(long)]
+    pub assignee: Option<String>,
+
+    /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
+    #[arg(long)]
+    pub parent: Option<Clearable<IssueKey>>,
+
+    /// 開始日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "start-date")]
+    pub start_date: Option<Clearable<Date>>,
+
+    /// 期限日(`yyyy-MM-dd`)。空文字でクリア
+    #[arg(long = "due-date")]
+    pub due_date: Option<Clearable<Date>>,
+
+    /// カスタム属性(`名前=値`、繰り返し指定可)
+    #[arg(long = "field")]
+    pub fields: Vec<String>,
+
     /// カテゴリー名(繰り返し指定可)。空文字でクリア
     #[arg(long = "category")]
     pub categories: Vec<String>,
@@ -274,70 +203,74 @@ pub struct AttrArgs {
 
     /// 予定時間(小数可)。空文字でクリア
     #[arg(long = "estimated-hours")]
-    pub estimated_hours: Option<String>,
+    pub estimated_hours: Option<Clearable<Hours>>,
 
     /// 実績時間(小数可)。空文字でクリア
     #[arg(long = "actual-hours")]
-    pub actual_hours: Option<String>,
+    pub actual_hours: Option<Clearable<Hours>>,
+
+    /// 添付ファイル(繰り返し指定可)
+    #[arg(long)]
+    pub attach: Vec<std::path::PathBuf>,
+
+    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    #[arg(long)]
+    pub notify: Vec<String>,
 }
 
-impl AttrArgs {
-    fn is_empty(&self) -> bool {
-        self.categories.is_empty()
-            && self.milestones.is_empty()
-            && self.versions.is_empty()
-            && self.estimated_hours.is_none()
-            && self.actual_hours.is_none()
+impl IssueFieldArgs {
+    async fn into_fields(self, no_mention: bool) -> Result<IssueFields, BalomaError> {
+        Ok(IssueFields {
+            description: resolve_body_content(self.body, self.body_file).await?,
+            assignee: self.assignee,
+            parent: self.parent,
+            start_date: self.start_date,
+            due_date: self.due_date,
+            custom_fields: parse_custom_fields(&self.fields)?,
+            categories: list_update(self.categories, "カテゴリー")?,
+            milestones: list_update(self.milestones, "マイルストーン")?,
+            versions: list_update(self.versions, "発生バージョン")?,
+            estimated_hours: self.estimated_hours,
+            actual_hours: self.actual_hours,
+            attachment_paths: self.attach,
+            notify: self.notify,
+            no_mention,
+        })
     }
 }
 
-impl From<AttrArgs> for IssueAttrs {
-    fn from(args: AttrArgs) -> Self {
-        Self {
-            categories: args.categories,
-            milestones: args.milestones,
-            versions: args.versions,
-            estimated_hours: args.estimated_hours,
-            actual_hours: args.actual_hours,
-        }
+/// 名前の繰り返し指定を、空文字1つならクリア、それ以外は名前の一覧にする
+fn list_update(
+    names: Vec<String>,
+    label: &str,
+) -> Result<Option<Clearable<Vec<String>>>, BalomaError> {
+    if names.is_empty() {
+        return Ok(None);
     }
+    if !names.iter().any(String::is_empty) {
+        return Ok(Some(Clearable::Set(names)));
+    }
+    if names.len() > 1 {
+        return Err(BalomaError::invalid_request(
+            format!("{label}に空文字と名前は同時に指定できません"),
+            Some("クリアするときは空文字だけを指定してください".to_string()),
+        ));
+    }
+    Ok(Some(Clearable::Clear))
 }
 
-impl UpdateArgs {
-    fn has_changes(&self) -> bool {
-        self.summary.is_some()
-            || self.body.is_some()
-            || self.body_file.is_some()
-            || self.issue_type.is_some()
-            || self.status.is_some()
-            || self.priority.is_some()
-            || self.assignee.is_some()
-            || self.resolution.is_some()
-            || self.parent.is_some()
-            || self.start_date.is_some()
-            || self.due_date.is_some()
-            || !self.fields.is_empty()
-            || !self.attrs.is_empty()
-            || !self.attach.is_empty()
-            || self.comment.is_some()
-            || self.comment_file.is_some()
-    }
+fn limit(count: Count, all: bool) -> Limit {
+    if all { Limit::All } else { Limit::First(count) }
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    subcommand_help_heading = "サブコマンド",
-    next_help_heading = "オプション"
-)]
-pub struct CommentArgs {
+pub(crate) struct CommentArgs {
     #[command(subcommand)]
     pub command: CommentCommand,
 }
 
 #[derive(Subcommand)]
-pub enum CommentCommand {
+pub(crate) enum CommentCommand {
     /// コメント一覧
     List(CommentListArgs),
     /// コメント追加
@@ -350,14 +283,8 @@ pub enum CommentCommand {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
-pub struct CommentAddArgs {
+pub(crate) struct CommentAddArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// 本文
@@ -382,24 +309,17 @@ pub struct CommentAddArgs {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション",
-    group(
-        clap::ArgGroup::new("edit_content")
-            .required(true)
-            .multiple(true)
-            .args(["body", "body_file", "notify"])
-    )
-)]
-pub struct CommentEditArgs {
+#[command(group(
+    clap::ArgGroup::new("edit_content")
+        .required(true)
+        .multiple(true)
+        .args(["body", "body_file", "notify"])
+))]
+pub(crate) struct CommentEditArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// コメント ID
-    #[arg(help_heading = "引数")]
     pub comment_id: u64,
 
     /// 本文
@@ -420,16 +340,13 @@ pub struct CommentEditArgs {
 }
 
 #[derive(Args)]
-#[command(help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true, next_help_heading = "オプション")]
-pub struct CommentListArgs {
+pub(crate) struct CommentListArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// 取得件数(1〜100、既定 20)
-    #[arg(long, default_value_t = default_count(), value_parser = clap::value_parser!(u32).range(1..=100))]
-    pub count: u32,
+    #[arg(long, default_value_t = Count::DEFAULT)]
+    pub count: Count,
 
     /// 全件取得(`--count` と併用不可)
     #[arg(long, conflicts_with = "count")]
@@ -437,19 +354,13 @@ pub struct CommentListArgs {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    subcommand_help_heading = "サブコマンド",
-    next_help_heading = "オプション"
-)]
-pub struct AttachArgs {
+pub(crate) struct AttachArgs {
     #[command(subcommand)]
     pub command: AttachCommand,
 }
 
 #[derive(Subcommand)]
-pub enum AttachCommand {
+pub(crate) enum AttachCommand {
     /// 添付ファイル一覧
     List(AttachListArgs),
     /// 添付ファイルのダウンロード
@@ -459,37 +370,29 @@ pub enum AttachCommand {
 }
 
 #[derive(Args)]
-#[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
-pub struct AttachAddArgs {
+pub(crate) struct AttachAddArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// 添付するファイル(1つ以上)
-    #[arg(required = true, help_heading = "引数")]
+    #[arg(required = true)]
     pub files: Vec<std::path::PathBuf>,
 }
 
 #[derive(Args)]
-#[command(help_template = CLI_HELP_TEMPLATE, disable_help_flag = true)]
-pub struct AttachListArgs {
+pub(crate) struct AttachListArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 }
 
 #[derive(Args)]
 #[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション",
     // 構造体への #[group] は全フィールドを巻き込み、必須の issue_key だけで
     // グループが満たされてしまうため、対象の引数だけで明示的に定義する
     group = clap::ArgGroup::new("selector").required(true).multiple(true)
 )]
-pub struct AttachDownloadArgs {
+pub(crate) struct AttachDownloadArgs {
     /// 課題キー(例: PROJ-123)
-    #[arg(help_heading = "引数")]
     pub issue_key: IssueKey,
 
     /// すべての添付ファイルをダウンロードする(`--id` / `--name` と併用不可)
@@ -510,14 +413,9 @@ pub struct AttachDownloadArgs {
 }
 
 #[derive(Args)]
-#[command(
-    help_template = CLI_HELP_TEMPLATE,
-    disable_help_flag = true,
-    next_help_heading = "オプション"
-)]
-pub struct ExportArgs {
+pub(crate) struct ExportArgs {
     /// 課題キー(例: PROJ-123、複数指定可)
-    #[arg(required = true, help_heading = "引数")]
+    #[arg(required = true)]
     pub issue_keys: Vec<IssueKey>,
 
     /// 出力先ディレクトリ(既定は ~/.cache/baloma/export/)
@@ -533,52 +431,27 @@ pub struct ExportArgs {
     pub full: bool,
 }
 
-pub(crate) fn command_path(command: &IssueCommand) -> String {
-    match command {
-        IssueCommand::List(_) => "issue list".to_string(),
-        IssueCommand::View(_) => "issue view".to_string(),
-        IssueCommand::Create(_) => "issue create".to_string(),
-        IssueCommand::Update(_) => "issue update".to_string(),
-        IssueCommand::Export(_) => "issue export".to_string(),
-        IssueCommand::Comment(args) => {
-            let subcommand = match args.command {
-                CommentCommand::List(_) => "list",
-                CommentCommand::Add(_) => "add",
-                CommentCommand::Edit(_) => "edit",
-            };
-            format!("issue comment {subcommand}")
-        }
-        IssueCommand::Attach(args) => {
-            let subcommand = match args.command {
-                AttachCommand::List(_) => "list",
-                AttachCommand::Download(_) => "download",
-                AttachCommand::Add(_) => "add",
-            };
-            format!("issue attach {subcommand}")
-        }
-    }
-}
-
-pub async fn run(args: IssueArgs, format: OutputFormat) -> Result<i32, BalomaError> {
-    let output = Output::new(format);
+pub(super) async fn run(
+    args: IssueArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     match args.command {
-        IssueCommand::List(list_args) => list(list_args, &output).await.map(|_| 0),
-        IssueCommand::View(view_args) => view(view_args, &output).await.map(|_| 0),
-        IssueCommand::Create(create_args) => issue_create(create_args, &output).await.map(|_| 0),
-        IssueCommand::Update(update_args) => issue_update(update_args, &output).await.map(|_| 0),
-        IssueCommand::Comment(comment_args) => match comment_args.command {
-            CommentCommand::List(list_args) => comment_list(list_args, &output).await.map(|_| 0),
-            CommentCommand::Add(add_args) => comment_add(add_args, &output).await.map(|_| 0),
-            CommentCommand::Edit(edit_args) => comment_edit(edit_args, &output).await.map(|_| 0),
+        IssueCommand::List(args) => list(args, env, output).await,
+        IssueCommand::View(args) => view(args, env, output).await,
+        IssueCommand::Create(args) => issue_create(args, env, output).await,
+        IssueCommand::Update(args) => issue_update(args, env, output).await,
+        IssueCommand::Comment(comment) => match comment.command {
+            CommentCommand::List(args) => comment_list(args, env, output).await,
+            CommentCommand::Add(args) => comment_add(args, env, output).await,
+            CommentCommand::Edit(args) => comment_edit(args, env, output).await,
         },
-        IssueCommand::Attach(attach_args) => match attach_args.command {
-            AttachCommand::List(list_args) => attach_list(list_args, &output).await.map(|_| 0),
-            AttachCommand::Download(download_args) => {
-                attach_download(download_args, &output).await.map(|_| 0)
-            }
-            AttachCommand::Add(add_args) => attach_add(add_args, &output).await.map(|_| 0),
+        IssueCommand::Attach(attach) => match attach.command {
+            AttachCommand::List(args) => attach_list(args, env, output).await,
+            AttachCommand::Download(args) => attach_download(args, env, output).await,
+            AttachCommand::Add(args) => attach_add(args, env, output).await,
         },
-        IssueCommand::Export(export_args) => issue_export(export_args, &output).await.map(|_| 0),
+        IssueCommand::Export(args) => issue_export(args, env, output).await,
     }
 }
 
@@ -591,7 +464,7 @@ async fn resolve_body_content(
         (None, Some(path)) => {
             let content = tokio::fs::read_to_string(&path)
                 .await
-                .map_err(|e| BalomaError::body_file_read_error(&path, &e))?;
+                .map_err(|e| BalomaError::file_read_error(&path, &e))?;
             Ok(Some(content))
         }
         (None, None) => Ok(None),
@@ -605,9 +478,12 @@ fn parse_custom_fields(fields: &[String]) -> Result<Vec<CustomFieldAssignment>, 
     let mut assignments: Vec<CustomFieldAssignment> = Vec::new();
 
     for field in fields {
-        let (name, value) = field
-            .split_once('=')
-            .ok_or_else(BalomaError::field_format_error)?;
+        let (name, value) = field.split_once('=').ok_or_else(|| {
+            BalomaError::invalid_request(
+                "カスタム属性の書式が不正です",
+                Some(r#"--field "名前=値" の形式で指定してください"#.to_string()),
+            )
+        })?;
 
         if let Some(assignment) = assignments.iter_mut().find(|a| a.name == name) {
             assignment.values.push(value.to_string());
@@ -622,144 +498,121 @@ fn parse_custom_fields(fields: &[String]) -> Result<Vec<CustomFieldAssignment>, 
     Ok(assignments)
 }
 
-async fn list(args: ListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let status = if !args.status.is_empty() {
+        StatusFilter::Names(args.status)
+    } else if args.include_done {
+        StatusFilter::Any
+    } else {
+        StatusFilter::NotDone
+    };
+    let service = open_service(env, output)?;
     let result = service
         .list_issues(IssueListInput {
             project: args.project,
-            statuses: args.status,
+            status,
             assignees: args.assignee,
             keyword: args.keyword,
-            count: args.count,
-            all: args.all,
-            include_done: args.include_done,
+            limit: limit(args.count, args.all),
         })
         .await?;
 
-    let meta = serde_json::json!({
-        "count": result.count,
-        "hasMore": result.has_more,
-    });
-
-    match output.format() {
-        OutputFormat::Text => {
-            output.write_issue_list_text(&result.issues)?;
-            if result.has_more {
-                output.note(format!(
-                    "注記: {}件を表示しました。さらに課題があります。全件は --all を使ってください",
-                    result.count
-                ));
-            }
-        }
-        OutputFormat::Json => {
-            let space_url = service.space_url();
-            let items: Vec<_> = result
+    let space_url = service.space_url();
+    output.write(
+        Meta::page(result.issues.len(), result.has_more),
+        || {
+            result
                 .issues
                 .iter()
-                .map(|issue| issue_list_item(issue, space_url))
-                .collect();
-            output.write_json_data_with_meta(&items, &meta)?;
-        }
+                .map(|issue| json::IssueSummaryJson::new(issue, space_url))
+                .collect::<Vec<_>>()
+        },
+        || text::issue_list_lines(&result.issues),
+    )?;
+    if result.has_more {
+        output.text_note(format!(
+            "注記: {}件を表示しました。さらに課題があります。全件は --all を使ってください",
+            result.issues.len()
+        ));
     }
-
     Ok(())
 }
 
-async fn view(args: ViewArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let issue = service.get_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
-    match output.format() {
-        OutputFormat::Text => output.write_issue_view_text(&issue, space_url)?,
-        OutputFormat::Json => {
-            let detail = issue_detail(&issue, space_url);
-            output.write_json_data(&detail)?;
-        }
-    }
-
-    Ok(())
+    output.write(
+        Meta::none(),
+        || json::IssueJson::new(&issue, space_url),
+        || text::issue_view_lines(&issue, space_url),
+    )
 }
 
-async fn issue_create(args: CreateArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
-    let description = resolve_body_content(args.body, args.body_file).await?;
-    let fields = parse_custom_fields(&args.fields)?;
+/// 作成・更新した課題。テキストでは課題キーだけを出す
+fn write_issue(output: &Output, issue: &Issue, space_url: &str) -> Result<(), BalomaError> {
+    output.write(
+        Meta::none(),
+        || json::IssueJson::new(issue, space_url),
+        || vec![issue.issue_key.to_string()],
+    )
+}
 
-    let result = service
-        .create_issue(IssueCreateInput {
-            project: args.project,
-            issue_type: args.issue_type,
-            summary: args.summary,
-            description,
-            priority: args.priority,
-            assignee: args.assignee,
-            parent: args.parent,
-            start_date: args.start_date,
-            due_date: args.due_date,
-            fields,
-            attrs: args.attrs.into(),
-            attachment_paths: args.attach,
-            notify: args.notify,
-            no_mention: args.no_mention,
-        })
-        .await?;
-    let issue = result.issue;
+/// 追加・編集したコメント。テキストではパーマリンクだけを出す
+fn write_comment(
+    output: &Output,
+    comment: &Comment,
+    space_url: &str,
+    issue_key: &IssueKey,
+) -> Result<(), BalomaError> {
+    output.write(
+        Meta::none(),
+        || json::CommentJson::new(comment, space_url, issue_key),
+        || vec![issue_key.comment_url(space_url, comment.id)],
+    )
+}
 
-    let space_url = service.space_url();
-    match output.format() {
-        OutputFormat::Text => output.write_issue_key_text(&issue.issue_key)?,
-        OutputFormat::Json => {
-            let detail = issue_detail(&issue, space_url);
-            output.write_json_data(&detail)?;
-        }
-    }
+async fn issue_create(
+    args: CreateArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let input = IssueCreateInput {
+        project: args.project,
+        issue_type: args.issue_type,
+        summary: args.summary,
+        priority: args.priority,
+        fields: args.fields.into_fields(args.no_mention).await?,
+    };
+    let service = open_service(env, output)?;
+    let result = service.create_issue(input).await?;
+
+    write_issue(output, &result.issue, service.space_url())?;
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
 
     Ok(())
 }
 
-async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaError> {
-    if !args.has_changes() {
-        return Err(BalomaError::no_changes_specified());
-    }
+async fn issue_update(
+    args: UpdateArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let input = IssueUpdateInput {
+        issue_key: args.issue_key,
+        summary: args.summary,
+        issue_type: args.issue_type,
+        status: args.status,
+        priority: args.priority,
+        resolution: args.resolution,
+        comment: resolve_body_content(args.comment, args.comment_file).await?,
+        fields: args.fields.into_fields(args.no_mention).await?,
+    };
+    let service = open_service(env, output)?;
+    let result = service.update_issue(input).await?;
 
-    let service = Service::from_config()?;
-    let description = resolve_body_content(args.body, args.body_file).await?;
-    let comment = resolve_body_content(args.comment, args.comment_file).await?;
-    let fields = parse_custom_fields(&args.fields)?;
-
-    let result = service
-        .update_issue(IssueUpdateInput {
-            issue_key: args.issue_key,
-            summary: args.summary,
-            description,
-            issue_type: args.issue_type,
-            status: args.status,
-            priority: args.priority,
-            assignee: args.assignee,
-            resolution: args.resolution,
-            parent: args.parent,
-            start_date: args.start_date,
-            due_date: args.due_date,
-            fields,
-            attrs: args.attrs.into(),
-            attachment_paths: args.attach,
-            comment,
-            notify: args.notify,
-            no_mention: args.no_mention,
-        })
-        .await?;
-    let issue = result.issue;
-
-    let space_url = service.space_url();
-    match output.format() {
-        OutputFormat::Text => output.write_issue_key_text(&issue.issue_key)?,
-        OutputFormat::Json => {
-            let detail = issue_detail(&issue, space_url);
-            output.write_json_data(&detail)?;
-        }
-    }
+    write_issue(output, &result.issue, service.space_url())?;
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
     report_unresolved_mentions(
         output,
@@ -770,41 +623,46 @@ async fn issue_update(args: UpdateArgs, output: &Output) -> Result<(), BalomaErr
     Ok(())
 }
 
-async fn comment_list(args: CommentListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+async fn comment_list(
+    args: CommentListArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
+    let issue_key = args.issue_key.clone();
     let result = service
         .list_comments(CommentListInput {
             issue_key: args.issue_key,
-            count: args.count,
-            all: args.all,
+            limit: limit(args.count, args.all),
         })
         .await?;
 
-    let meta = serde_json::json!({
-        "count": result.count,
-        "hasMore": result.has_more,
-    });
-
-    match output.format() {
-        OutputFormat::Text => {
-            output.write_comment_list_text(&result.comments)?;
-            if result.has_more {
-                output.note(format!(
-                    "注記: {}件を表示しました。さらにコメントがあります。全件は --all を使ってください",
-                    result.count
-                ));
-            }
-        }
-        OutputFormat::Json => {
-            let items: Vec<_> = result.comments.iter().map(comment_item).collect();
-            output.write_json_data_with_meta(&items, &meta)?;
-        }
+    let space_url = service.space_url();
+    output.write(
+        Meta::page(result.comments.len(), result.has_more),
+        || {
+            result
+                .comments
+                .iter()
+                .map(|comment| json::CommentJson::new(comment, space_url, &issue_key))
+                .collect::<Vec<_>>()
+        },
+        || text::comment_list_lines(&result.comments),
+    )?;
+    if result.has_more {
+        output.text_note(format!(
+            "注記: {}件を表示しました。さらにコメントがあります。全件は --all を使ってください",
+            result.comments.len()
+        ));
     }
-
     Ok(())
 }
 
-async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), BalomaError> {
+async fn comment_add(
+    args: CommentAddArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     let content = resolve_body_content(args.body, args.body_file).await?;
     let content = content.ok_or_else(|| {
         BalomaError::invalid_request(
@@ -813,7 +671,7 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
         )
     })?;
 
-    let service = Service::from_config()?;
+    let service = open_service(env, output)?;
     let result = service
         .add_comment(CommentAddInput {
             issue_key: args.issue_key,
@@ -824,27 +682,25 @@ async fn comment_add(args: CommentAddArgs, output: &Output) -> Result<(), Baloma
         })
         .await?;
 
-    let space_url = service.space_url();
-    let item = comment_added_item(
+    write_comment(
+        output,
         &result.comment,
-        space_url,
+        service.space_url(),
         &result.issue_key,
-        attach_added_json(&result.attachments),
-    );
-
-    match output.format() {
-        OutputFormat::Text => output.write_comment_added_text(&item.permalink)?,
-        OutputFormat::Json => output.write_json_data(&item)?,
-    }
+    )?;
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue comment edit");
 
     Ok(())
 }
 
-async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), BalomaError> {
+async fn comment_edit(
+    args: CommentEditArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     let content = resolve_body_content(args.body, args.body_file).await?;
 
-    let service = Service::from_config()?;
+    let service = open_service(env, output)?;
     let result = service
         .edit_comment(CommentEditInput {
             issue_key: args.issue_key.clone(),
@@ -855,16 +711,12 @@ async fn comment_edit(args: CommentEditArgs, output: &Output) -> Result<(), Balo
         })
         .await?;
 
-    let item = comment_edited_item(
+    write_comment(
+        output,
         &result.comment,
         service.space_url(),
-        &args.issue_key.to_string(),
-    );
-
-    match output.format() {
-        OutputFormat::Text => output.write_comment_added_text(&item.permalink)?,
-        OutputFormat::Json => output.write_json_data(&item)?,
-    }
+        &args.issue_key,
+    )?;
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue comment edit");
 
     Ok(())
@@ -894,30 +746,37 @@ fn report_unresolved_mentions(output: &Output, unresolved: &[Unresolved], fix_co
     ));
 }
 
-async fn attach_list(args: AttachListArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+async fn attach_list(
+    args: AttachListArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let result = service
         .list_attachments(AttachmentListInput {
             issue_key: args.issue_key,
         })
         .await?;
 
-    let meta = serde_json::json!({
-        "count": result.count,
-    });
-
-    match output.format() {
-        OutputFormat::Text => output.write_attachment_list_text(&result.attachments)?,
-        OutputFormat::Json => {
-            output.write_json_data_with_meta(&result.attachments, &meta)?;
-        }
-    }
-
-    Ok(())
+    output.write(
+        Meta::count(result.attachments.len()),
+        || {
+            result
+                .attachments
+                .iter()
+                .map(json::AttachmentJson::from)
+                .collect::<Vec<_>>()
+        },
+        || text::attachment_list_lines(&result.attachments),
+    )
 }
 
-async fn attach_add(args: AttachAddArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+async fn attach_add(
+    args: AttachAddArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
     let result = service
         .add_attachments(AttachAddInput {
             issue_key: args.issue_key,
@@ -925,89 +784,136 @@ async fn attach_add(args: AttachAddArgs, output: &Output) -> Result<(), BalomaEr
         })
         .await?;
 
-    match output.format() {
-        OutputFormat::Text => output.write_attach_added_text(&result.files)?,
-        OutputFormat::Json => {
-            let data = attach_added_json(&result.files);
-            output.write_json_data(&data)?;
-        }
-    }
-
-    Ok(())
+    output.write(
+        Meta::count(result.files.len()),
+        || {
+            result
+                .files
+                .iter()
+                .map(json::AttachedFileJson::from)
+                .collect::<Vec<_>>()
+        },
+        || text::attached_file_lines(&result.files),
+    )
 }
 
-async fn issue_export(args: ExportArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
-    let output_dir = args.output.unwrap_or_else(default_export_dir);
+fn export_output_dir(
+    output: Option<std::path::PathBuf>,
+    paths: &AppPaths,
+) -> Result<std::path::PathBuf, BalomaError> {
+    output.or_else(|| paths.export_dir()).ok_or_else(|| {
+        BalomaError::invalid_request(
+            "エクスポートの既定の出力先を決められません",
+            Some("-o で出力先のディレクトリを指定してください".to_string()),
+        )
+    })
+}
 
-    let result = export_issues(
-        &service,
-        ExportInput {
+async fn issue_export(
+    args: ExportArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let service = open_service(env, output)?;
+    let output_dir = export_output_dir(args.output, &env.paths)?;
+
+    let result = service
+        .export_issues(ExportInput {
             issue_keys: args.issue_keys,
             output_dir,
             no_attachments: args.no_attachments,
             full: args.full,
-        },
-    )
-    .await?;
+        })
+        .await?;
 
-    let meta = serde_json::json!({
-        "count": result.count,
-    });
-
-    match output.format() {
-        OutputFormat::Text => {
-            let lines: Vec<String> = result
+    output.write(
+        Meta::count(result.exports.len()),
+        || {
+            result
                 .exports
                 .iter()
-                .map(|exported| exported.dir.display().to_string())
-                .collect();
-            output.write_text_lines(&lines)?;
-        }
-        OutputFormat::Json => {
-            let data = export_json(&result.exports);
-            output.write_json_data_with_meta(&data, &meta)?;
-        }
-    }
-
-    Ok(())
+                .map(json::ExportJson::from)
+                .collect::<Vec<_>>()
+        },
+        || text::export_lines(&result.exports),
+    )
 }
 
-async fn attach_download(args: AttachDownloadArgs, output: &Output) -> Result<(), BalomaError> {
-    let service = Service::from_config()?;
+async fn attach_download(
+    args: AttachDownloadArgs,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
+    let selection = if args.all {
+        AttachmentSelection::All
+    } else {
+        AttachmentSelection::Pick {
+            ids: args.ids,
+            names: args.names,
+        }
+    };
+    let service = open_service(env, output)?;
     let result = service
         .download_attachments(AttachmentDownloadInput {
             issue_key: args.issue_key,
-            all: args.all,
-            ids: args.ids,
-            names: args.names,
+            selection,
             output_dir: args.output,
         })
         .await?;
 
-    let meta = serde_json::json!({
-        "count": result.count,
-    });
-
-    match output.format() {
-        OutputFormat::Text => output.write_attachment_download_text(&result.files)?,
-        OutputFormat::Json => {
-            let data = attachment_download_json(&result.files);
-            output.write_json_data_with_meta(&data, &meta)?;
-        }
-    }
-
-    Ok(())
+    output.write(
+        Meta::count(result.files.len()),
+        || {
+            result
+                .files
+                .iter()
+                .map(json::DownloadedFileJson::from)
+                .collect::<Vec<_>>()
+        },
+        || text::downloaded_file_lines(&result.files),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
+    use std::path::PathBuf;
 
+    use super::export_output_dir;
     use crate::cli::Cli;
+    use crate::environment::AppPaths;
+    use crate::error::ErrorKind;
+
+    fn paths(cache_dir: Option<&str>) -> AppPaths {
+        AppPaths {
+            config_file: None,
+            cache_dir: cache_dir.map(PathBuf::from),
+            log_dir: None,
+            home: None,
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn export_dir_prefers_output_option() {
+        let dir = export_output_dir(Some(PathBuf::from("out")), &paths(None)).unwrap();
+        assert_eq!(dir, PathBuf::from("out"));
+    }
+
+    #[test]
+    fn export_dir_falls_back_to_cache_dir() {
+        let dir = export_output_dir(None, &paths(Some("/cache"))).unwrap();
+        assert_eq!(dir, PathBuf::from("/cache/export"));
+    }
+
+    #[test]
+    fn export_without_any_dir_is_an_error_with_output_hint() {
+        let err = export_output_dir(None, &paths(None)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(err.hint.unwrap().contains("-o"));
+    }
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(args)
+        crate::cli::parse_from(args).map(|(cli, _)| cli)
     }
 
     #[test]
@@ -1159,53 +1065,90 @@ mod tests {
         );
     }
 
-    #[test]
-    fn update_without_changes_is_rejected_at_runtime() {
-        // clap では検出できないため、ハンドラで no_changes_specified を返す
-        let args = super::UpdateArgs {
-            issue_key: "PROJ-1".parse().unwrap(),
-            summary: None,
-            body: None,
-            body_file: None,
-            issue_type: None,
-            status: None,
-            priority: None,
-            assignee: None,
-            resolution: None,
-            parent: None,
-            start_date: None,
-            due_date: None,
-            fields: vec![],
-            attrs: super::AttrArgs::default(),
-            attach: vec![],
-            comment: None,
-            comment_file: None,
-            notify: vec!["佐藤 太郎".to_string()],
-            no_mention: false,
+    fn update_args(opts: &[&str]) -> super::UpdateArgs {
+        let mut argv = vec!["baloma", "issue", "update", "PROJ-1"];
+        argv.extend(opts);
+        let cli = parse(&argv).unwrap();
+        let crate::cli::Command::Issue(issue) = cli.command else {
+            panic!("issue であるべき");
         };
-        assert!(!args.has_changes());
+        let super::IssueCommand::Update(update) = issue.command else {
+            panic!("update であるべき");
+        };
+        update
     }
 
     #[test]
-    fn update_attr_options_count_as_changes() {
+    fn date_hours_and_count_formats_are_checked_by_clap() {
         for opts in [
-            ["--category", ""],
-            ["--milestone", "v1"],
-            ["--version", "v1"],
-            ["--estimated-hours", "1.5"],
-            ["--actual-hours", ""],
+            ["--due-date", "2026-9-30"],
+            ["--start-date", "2026-02-30"],
+            ["--estimated-hours", "abc"],
+            ["--actual-hours", "inf"],
+            ["--parent", "100"],
         ] {
             let mut argv = vec!["baloma", "issue", "update", "PROJ-1"];
             argv.extend(opts);
-            let cli = parse(&argv).unwrap();
-            let crate::cli::Command::Issue(issue) = cli.command else {
-                panic!("issue であるべき");
-            };
-            let super::IssueCommand::Update(update) = issue.command else {
-                panic!("update であるべき");
-            };
-            assert!(update.has_changes(), "{opts:?}");
+            assert!(parse(&argv).is_err(), "{opts:?}");
         }
+        for count in ["0", "101", "x"] {
+            assert!(parse(&["baloma", "issue", "list", "--count", count]).is_err());
+        }
+        assert!(
+            parse(&[
+                "baloma", "issue", "comment", "list", "PROJ-1", "--count", "100"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn empty_values_parse_as_clear() {
+        let update = update_args(&[
+            "--due-date",
+            "",
+            "--parent",
+            "",
+            "--estimated-hours",
+            "",
+            "--resolution",
+            "",
+        ]);
+        assert_eq!(update.fields.due_date, Some(super::Clearable::Clear));
+        assert_eq!(update.fields.parent, Some(super::Clearable::Clear));
+        assert_eq!(update.fields.estimated_hours, Some(super::Clearable::Clear));
+        assert_eq!(update.resolution, Some(super::Clearable::Clear));
+    }
+
+    #[tokio::test]
+    async fn list_options_become_clear_or_names() {
+        let fields = update_args(&["--category", "", "--milestone", "v1", "--milestone", "v2"])
+            .fields
+            .into_fields(false)
+            .await
+            .unwrap();
+        assert_eq!(fields.categories, Some(super::Clearable::Clear));
+        assert_eq!(
+            fields.milestones,
+            Some(super::Clearable::Set(vec![
+                "v1".to_string(),
+                "v2".to_string()
+            ]))
+        );
+        assert_eq!(fields.versions, None);
+    }
+
+    #[tokio::test]
+    async fn empty_mixed_with_names_is_rejected() {
+        let err = update_args(&["--version", "", "--version", "v1.2"])
+            .fields
+            .into_fields(false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.message,
+            "発生バージョンに空文字と名前は同時に指定できません"
+        );
     }
 
     #[test]

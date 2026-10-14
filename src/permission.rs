@@ -9,13 +9,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ErrorKind};
 use crate::project_key::ProjectKey;
 
 /// 権限の対象リソース。並び順(issue → comment → attachment → api)は
 /// `Ord` の導出に使うため、宣言順を変えないこと。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Resource {
+pub(crate) enum Resource {
     Issue,
     Comment,
     Attachment,
@@ -51,7 +51,7 @@ impl FromStr for Resource {
 /// 権限の操作。read と write は独立していて、write は read を含まない。
 /// 並び順(read → write)は `Ord` の導出に使うため、宣言順を変えないこと。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Action {
+pub(crate) enum Action {
     Read,
     Write,
 }
@@ -81,21 +81,21 @@ impl FromStr for Action {
 /// `issue:read` のような `リソース:操作` 形式の、一つの許可。
 /// フィールド順(resource → action)が `Ord` の導出結果を決めるため変えないこと。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Permission {
+pub(crate) struct Permission {
     resource: Resource,
     action: Action,
 }
 
 impl Permission {
-    pub const fn new(resource: Resource, action: Action) -> Self {
+    pub(crate) const fn new(resource: Resource, action: Action) -> Self {
         Self { resource, action }
     }
 
-    pub fn resource(&self) -> Resource {
+    pub(crate) fn resource(&self) -> Resource {
         self.resource
     }
 
-    pub fn action(&self) -> Action {
+    pub(crate) fn action(&self) -> Action {
         self.action
     }
 }
@@ -108,7 +108,7 @@ impl fmt::Display for Permission {
 
 /// `Permission::from_str` の失敗。`リソース:操作` 以外の文字列が渡されたときに返る。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PermissionParseError(String);
+pub(crate) struct PermissionParseError(String);
 
 impl fmt::Display for PermissionParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -152,14 +152,14 @@ fn all_resource_action_pairs() -> impl Iterator<Item = Permission> {
 
 /// グローバル設定に既定権限がないときの組み込みの既定権限。
 /// 課題・コメント・添付の読み書きと `api:read` を許し、`api:write` だけを許さない。
-pub fn builtin_default_permissions() -> BTreeSet<Permission> {
+pub(crate) fn builtin_default_permissions() -> BTreeSet<Permission> {
     all_resource_action_pairs()
         .filter(|permission| permission != &Permission::new(Resource::Api, Action::Write))
         .collect()
 }
 
 /// すべての権限。表の行や選択肢の列挙に使う。
-pub fn all_permissions() -> BTreeSet<Permission> {
+pub(crate) fn all_permissions() -> BTreeSet<Permission> {
     all_resource_action_pairs().collect()
 }
 
@@ -168,7 +168,7 @@ const DEFAULT_KEY: &str = "default";
 /// 1つの設定ファイル内の `[permissions]`。既定権限 `default` と、プロジェクトキーごとの
 /// 個別設定(既定権限を丸ごと置き換える)を持つ。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PermissionConfig {
+pub(crate) struct PermissionConfig {
     default: Option<BTreeSet<Permission>>,
     projects: BTreeMap<ProjectKey, BTreeSet<Permission>>,
 }
@@ -183,7 +183,7 @@ impl PermissionConfig {
     /// - 権限文字列は `リソース:操作` の形式で、未知の値は設定エラー
     /// - `api:*` は `default` にだけ書ける。個別設定に書くと設定エラー
     /// - 権限の重複は許容する(`BTreeSet` で吸収)。`[]` は全拒否として扱う
-    pub fn parse(raw: &BTreeMap<String, Vec<String>>) -> Result<Self, BalomaError> {
+    pub(crate) fn parse(raw: &BTreeMap<String, Vec<String>>) -> Result<Self, BalomaError> {
         let mut config = Self::default();
 
         for (key, values) in raw {
@@ -226,27 +226,34 @@ impl PermissionConfig {
         Ok(config)
     }
 
-    pub fn default_permissions(&self) -> Option<&BTreeSet<Permission>> {
+    pub(crate) fn default_permissions(&self) -> Option<&BTreeSet<Permission>> {
         self.default.as_ref()
     }
 
-    pub fn project_permissions(&self, project_key: &ProjectKey) -> Option<&BTreeSet<Permission>> {
+    pub(crate) fn project_permissions(
+        &self,
+        project_key: &ProjectKey,
+    ) -> Option<&BTreeSet<Permission>> {
         self.projects.get(project_key)
     }
 
-    pub fn project_keys(&self) -> impl Iterator<Item = &ProjectKey> {
+    pub(crate) fn project_keys(&self) -> impl Iterator<Item = &ProjectKey> {
         self.projects.keys()
     }
 
     /// `target` の記述。`default` 対象では `default` の記述。
-    pub fn entry(&self, target: &PermissionTarget) -> Option<&BTreeSet<Permission>> {
+    pub(crate) fn entry(&self, target: &PermissionTarget) -> Option<&BTreeSet<Permission>> {
         match target {
             PermissionTarget::Default => self.default.as_ref(),
             PermissionTarget::Project(key) => self.projects.get(key),
         }
     }
 
-    pub fn set_entry(&mut self, target: &PermissionTarget, permissions: BTreeSet<Permission>) {
+    pub(crate) fn set_entry(
+        &mut self,
+        target: &PermissionTarget,
+        permissions: BTreeSet<Permission>,
+    ) {
         match target {
             PermissionTarget::Default => self.default = Some(permissions),
             PermissionTarget::Project(key) => {
@@ -255,21 +262,21 @@ impl PermissionConfig {
         }
     }
 
-    pub fn remove_project(&mut self, key: &ProjectKey) {
+    pub(crate) fn remove_project(&mut self, key: &ProjectKey) {
         self.projects.remove(key);
     }
 }
 
 /// 権限の確認・編集の対象。`default` かプロジェクトキー。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PermissionTarget {
+pub(crate) enum PermissionTarget {
     Default,
     Project(ProjectKey),
 }
 
 impl PermissionTarget {
     /// `[permissions]` のキー(`default` かプロジェクトキー)。
-    pub fn config_key(&self) -> &str {
+    pub(crate) fn config_key(&self) -> &str {
         match self {
             Self::Default => DEFAULT_KEY,
             Self::Project(key) => key.as_str(),
@@ -293,14 +300,14 @@ impl fmt::Display for PermissionTarget {
 
 /// 層の権限が、対象の個別設定・`default`・組み込みの初期値のどれから来たか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayerSource {
+pub(crate) enum LayerSource {
     Project,
     Default,
     Builtin,
 }
 
 impl LayerSource {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Project => "project",
             Self::Default => "default",
@@ -310,7 +317,7 @@ impl LayerSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LayerPermissions {
+pub(crate) struct LayerPermissions {
     pub permissions: BTreeSet<Permission>,
     pub source: LayerSource,
 }
@@ -327,7 +334,7 @@ impl LayerPermissions {
 /// 1つの対象についての層ごとの権限と実効権限。
 /// `local` が `None` のときはローカル層が制限しない。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PermissionBreakdown {
+pub(crate) struct PermissionBreakdown {
     pub global: LayerPermissions,
     pub local: Option<LayerPermissions>,
     pub effective: BTreeSet<Permission>,
@@ -338,59 +345,41 @@ pub struct PermissionBreakdown {
 /// - あるプロジェクトの実効権限は、グローバルとローカルそれぞれで求めた権限の積集合
 /// - api の実効権限は、それぞれの `default` から求めた積集合の `api:*` 部分。個別設定は影響しない
 #[derive(Debug, Clone, Default)]
-pub struct PermissionLayers {
-    global_path: Option<PathBuf>,
-    global: Option<PermissionConfig>,
-    local_path: Option<PathBuf>,
-    local: Option<PermissionConfig>,
+pub(crate) struct PermissionLayers {
+    /// 読み込んだグローバル設定。ファイルがなければ `None`
+    pub global: Option<Layer>,
+    /// 読み込んだローカル設定。`.baloma.toml` が見つからなければ `None`
+    pub local: Option<Layer>,
+}
+
+/// 設定ファイル1つ分の `[permissions]`。
+#[derive(Debug, Clone)]
+pub(crate) struct Layer {
+    pub path: PathBuf,
+    /// `[permissions]` がなければ `None`
+    pub permissions: Option<PermissionConfig>,
 }
 
 impl PermissionLayers {
-    pub fn new(
-        global_path: Option<PathBuf>,
-        global: Option<PermissionConfig>,
-        local_path: Option<PathBuf>,
-        local: Option<PermissionConfig>,
-    ) -> Self {
-        Self {
-            global_path,
-            global,
-            local_path,
-            local,
-        }
+    pub(crate) fn global_config_path(&self) -> Option<&Path> {
+        self.global.as_ref().map(|layer| layer.path.as_path())
     }
 
-    /// 読み込んだグローバル設定ファイルのパス。
-    pub fn global_config_path(&self) -> Option<&Path> {
-        self.global_path.as_deref()
+    pub(crate) fn local_config_path(&self) -> Option<&Path> {
+        self.local.as_ref().map(|layer| layer.path.as_path())
     }
 
-    /// 読み込んだローカル設定ファイルのパス(`.baloma.toml` が見つからなければ `None`)。
-    pub fn local_config_path(&self) -> Option<&Path> {
-        self.local_path.as_deref()
+    pub(crate) fn global_config(&self) -> Option<&PermissionConfig> {
+        self.global.as_ref()?.permissions.as_ref()
     }
 
-    pub fn global_config(&self) -> Option<&PermissionConfig> {
-        self.global.as_ref()
-    }
-
-    pub fn local_config(&self) -> Option<&PermissionConfig> {
-        self.local.as_ref()
-    }
-
-    pub fn with_global_config(mut self, config: PermissionConfig) -> Self {
-        self.global = Some(config);
-        self
-    }
-
-    pub fn with_local_config(mut self, config: PermissionConfig) -> Self {
-        self.local = Some(config);
-        self
+    pub(crate) fn local_config(&self) -> Option<&PermissionConfig> {
+        self.local.as_ref()?.permissions.as_ref()
     }
 
     /// グローバル層での `target` の権限。個別設定 → `default` → 組み込みの初期値の順に解決する。
     fn global_layer(&self, target: &PermissionTarget) -> LayerPermissions {
-        let config = self.global.as_ref();
+        let config = self.global_config();
         if let Some(permissions) = config.and_then(|c| target.individual(c)) {
             return LayerPermissions::new(permissions.clone(), LayerSource::Project);
         }
@@ -403,7 +392,7 @@ impl PermissionLayers {
     /// ローカル層での `target` の権限。個別設定 → `default` の順に解決し、
     /// どちらもなければ制限なし(`None`)。
     fn local_layer(&self, target: &PermissionTarget) -> Option<LayerPermissions> {
-        let config = self.local.as_ref()?;
+        let config = self.local_config()?;
         if let Some(permissions) = target.individual(config) {
             return Some(LayerPermissions::new(
                 permissions.clone(),
@@ -417,7 +406,7 @@ impl PermissionLayers {
 
     /// `target` の層ごとの内訳と実効権限。プロジェクト対象には `api:*` を含めない
     /// (api の権限は `default` にだけある)。
-    pub fn breakdown(&self, target: &PermissionTarget) -> PermissionBreakdown {
+    pub(crate) fn breakdown(&self, target: &PermissionTarget) -> PermissionBreakdown {
         let mut global = self.global_layer(target);
         let mut local = self.local_layer(target);
         if matches!(target, PermissionTarget::Project(_)) {
@@ -444,19 +433,22 @@ impl PermissionLayers {
     }
 
     /// プロジェクト `project_key` の実効権限(グローバルとローカルの積集合)。
-    pub fn effective_project_permissions(&self, project_key: &ProjectKey) -> BTreeSet<Permission> {
+    pub(crate) fn effective_project_permissions(
+        &self,
+        project_key: &ProjectKey,
+    ) -> BTreeSet<Permission> {
         self.breakdown(&PermissionTarget::Project(project_key.clone()))
             .effective
     }
 
     /// 既定権限の実効権限(グローバルの `default` か組み込みの初期値 と、
     /// ローカルの `default` か制限なし の積集合)。
-    pub fn effective_default_permissions(&self) -> BTreeSet<Permission> {
+    pub(crate) fn effective_default_permissions(&self) -> BTreeSet<Permission> {
         self.breakdown(&PermissionTarget::Default).effective
     }
 
     /// 表示対象の一覧。`default` に続けて、個別設定のあるプロジェクトをキー順に並べる。
-    pub fn targets(&self) -> Vec<PermissionTarget> {
+    pub(crate) fn targets(&self) -> Vec<PermissionTarget> {
         std::iter::once(PermissionTarget::Default)
             .chain(
                 self.configured_project_keys()
@@ -467,7 +459,7 @@ impl PermissionLayers {
     }
 
     /// api の実効権限(既定権限の実効権限のうち `api:*` の部分)。
-    pub fn effective_api_permissions(&self) -> BTreeSet<Permission> {
+    pub(crate) fn effective_api_permissions(&self) -> BTreeSet<Permission> {
         self.effective_default_permissions()
             .into_iter()
             .filter(|permission| permission.resource() == Resource::Api)
@@ -475,19 +467,16 @@ impl PermissionLayers {
     }
 
     /// グローバル・ローカルのいずれかで個別設定が書かれているプロジェクトキーの一覧。
-    pub fn configured_project_keys(&self) -> BTreeSet<ProjectKey> {
-        let mut keys = BTreeSet::new();
-        if let Some(config) = &self.global {
-            keys.extend(config.project_keys().cloned());
-        }
-        if let Some(config) = &self.local {
-            keys.extend(config.project_keys().cloned());
-        }
-        keys
+    pub(crate) fn configured_project_keys(&self) -> BTreeSet<ProjectKey> {
+        [self.global_config(), self.local_config()]
+            .into_iter()
+            .flatten()
+            .flat_map(|config| config.project_keys().cloned())
+            .collect()
     }
 
     /// プロジェクト `project_key` に対して `required` の権限をすべて満たすか確かめる。
-    pub fn check_project(
+    pub(crate) fn check_project(
         &self,
         project_key: &ProjectKey,
         required: &[Permission],
@@ -501,22 +490,41 @@ impl PermissionLayers {
         if missing.is_empty() {
             Ok(())
         } else {
-            Err(BalomaError::permission_denied_project(
-                project_key.as_str(),
-                &missing,
-            ))
+            Err(permission_denied(format!(
+                "{project_key} では {} が許可されていません",
+                format_permission_list(&missing)
+            )))
         }
     }
 
     /// api の権限 `required` を満たすか確かめる。
-    pub fn check_api(&self, required: Permission) -> Result<(), BalomaError> {
+    pub(crate) fn check_api(&self, required: Permission) -> Result<(), BalomaError> {
         let effective = self.effective_api_permissions();
         if effective.contains(&required) {
             Ok(())
         } else {
-            Err(BalomaError::permission_denied_api(&[required]))
+            Err(permission_denied(format!(
+                "{required} が許可されていません"
+            )))
         }
     }
+}
+
+/// エージェントに設定ファイルの書き換えを誘わないよう、hint に設定ファイルのパスは出さない(config.md 参照)。
+fn permission_denied(message: String) -> BalomaError {
+    BalomaError::new(
+        ErrorKind::PermissionDenied,
+        message,
+        Some("必要なら利用者に許可を依頼してください".to_string()),
+    )
+}
+
+fn format_permission_list(permissions: &[Permission]) -> String {
+    permissions
+        .iter()
+        .map(Permission::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -667,7 +675,7 @@ mod tests {
             ("INFRA", &["issue:read"]),
         ]))
         .unwrap();
-        let layers = PermissionLayers::new(None, Some(global), None, None);
+        let layers = configs(Some(global), None);
 
         assert_eq!(
             layers.effective_project_permissions(&pk("INFRA")),
@@ -687,7 +695,7 @@ mod tests {
     #[test]
     fn local_without_default_is_unrestricted() {
         let local = PermissionConfig::parse(&map(&[("MYAPP", &["issue:read"])])).unwrap();
-        let layers = PermissionLayers::new(None, None, None, Some(local));
+        let layers = configs(None, Some(local));
 
         // MYAPP is restricted by its individual local setting
         assert_eq!(
@@ -709,7 +717,7 @@ mod tests {
             &["issue:read", "issue:write", "comment:read", "comment:write"],
         )]))
         .unwrap();
-        let layers = PermissionLayers::new(None, Some(global), None, Some(local));
+        let layers = configs(Some(global), Some(local));
 
         assert_eq!(
             layers.effective_project_permissions(&pk("INFRA")),
@@ -721,7 +729,7 @@ mod tests {
     fn effective_api_permissions_ignore_individual_settings() {
         let global =
             PermissionConfig::parse(&map(&[("default", &["api:read", "api:write"])])).unwrap();
-        let layers = PermissionLayers::new(None, Some(global), None, None);
+        let layers = configs(Some(global), None);
 
         // local layer has no config, so it is unrestricted; global default allows both
         assert_eq!(
@@ -733,7 +741,7 @@ mod tests {
     #[test]
     fn check_project_returns_permission_denied_when_missing() {
         let global = PermissionConfig::parse(&map(&[("MYAPP", &["issue:read"])])).unwrap();
-        let layers = PermissionLayers::new(None, Some(global), None, None);
+        let layers = configs(Some(global), None);
 
         let error = layers
             .check_project(&pk("MYAPP"), &[perm("issue:read"), perm("issue:write")])
@@ -769,12 +777,16 @@ mod tests {
         let local_path = PathBuf::from("/repo/.baloma.toml");
         let global = PermissionConfig::parse(&map(&[("MYAPP", &["issue:read"])])).unwrap();
         let local = PermissionConfig::parse(&map(&[("INFRA", &["issue:read"])])).unwrap();
-        let layers = PermissionLayers::new(
-            Some(global_path.clone()),
-            Some(global),
-            Some(local_path.clone()),
-            Some(local),
-        );
+        let layers = PermissionLayers {
+            global: Some(Layer {
+                path: global_path.clone(),
+                permissions: Some(global),
+            }),
+            local: Some(Layer {
+                path: local_path.clone(),
+                permissions: Some(local),
+            }),
+        };
 
         assert_eq!(layers.global_config_path(), Some(global_path.as_path()));
         assert_eq!(layers.local_config_path(), Some(local_path.as_path()));
@@ -792,12 +804,26 @@ mod tests {
         assert!(layers.configured_project_keys().is_empty());
     }
 
+    fn configs(
+        global: Option<PermissionConfig>,
+        local: Option<PermissionConfig>,
+    ) -> PermissionLayers {
+        let layer = |permissions| Layer {
+            path: PathBuf::from("config.toml"),
+            permissions: Some(permissions),
+        };
+        PermissionLayers {
+            global: global.map(layer),
+            local: local.map(layer),
+        }
+    }
+
     fn layers(
         global: Option<&[(&str, &[&str])]>,
         local: Option<&[(&str, &[&str])]>,
     ) -> PermissionLayers {
         let parse = |entries: &[(&str, &[&str])]| PermissionConfig::parse(&map(entries)).unwrap();
-        PermissionLayers::new(None, global.map(parse), None, local.map(parse))
+        configs(global.map(parse), local.map(parse))
     }
 
     fn set(items: &[&str]) -> BTreeSet<Permission> {
