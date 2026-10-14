@@ -11,7 +11,6 @@ use serde::Serialize;
 use crate::error::{BalomaError, ErrorKind};
 use crate::issue_key::IssueKey;
 use crate::models::{ChangeLogEntry, Comment, Issue};
-use crate::output::issue_url;
 use crate::service::Service;
 
 #[derive(Debug, Clone)]
@@ -363,13 +362,13 @@ fn build_front_matter(
     };
 
     let front = IssueFrontMatter {
-        key: &issue.issue_key,
+        key: &issue.issue_key.to_string(),
         summary: &issue.summary,
         issue_type: &issue.issue_type.name,
         status: &issue.status.name,
         assignee,
         due,
-        url: issue_url(space_url, &issue.issue_key),
+        url: issue.issue_key.url(space_url),
         attachments,
         attachments_excluded: no_attachments,
     };
@@ -508,7 +507,7 @@ mod tests {
     fn sample_issue() -> Issue {
         Issue {
             id: 1,
-            issue_key: "PROJ-123".to_string(),
+            issue_key: "PROJ-123".parse().unwrap(),
             summary: "件名: \"引用\"と改行\n含む".to_string(),
             description: "本文".to_string(),
             issue_type: IssueType {

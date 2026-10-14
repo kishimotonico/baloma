@@ -806,7 +806,7 @@ mod tests {
             ..Default::default()
         };
         let issue = client.create_issue(&write).await.unwrap();
-        assert_eq!(issue.issue_key, "PROJ-1");
+        assert_eq!(issue.issue_key.to_string(), "PROJ-1");
         mock.assert();
     }
 

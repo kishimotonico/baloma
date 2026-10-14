@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::issue_key::IssueKey;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct User {
@@ -137,7 +139,7 @@ pub(crate) struct CustomField {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Issue {
     pub id: u64,
-    pub issue_key: String,
+    pub issue_key: IssueKey,
     pub summary: String,
     #[serde(default)]
     pub description: String,

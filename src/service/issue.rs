@@ -1054,7 +1054,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(issue.issue.issue_key, "PROJ-99");
+        assert_eq!(issue.issue.issue_key.to_string(), "PROJ-99");
         mock.assert();
     }
 
