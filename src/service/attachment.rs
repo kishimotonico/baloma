@@ -5,7 +5,7 @@ use futures::future::try_join_all;
 use tokio::io::AsyncWriteExt;
 
 use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, Service, with_issue_context};
-use crate::client::{BacklogClient, HeldResponse, IssueWrite, Param};
+use crate::client::{BacklogClient, HeldResponse, IssueWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::models::{Attachment, UploadedAttachment};
 use crate::resolver::format_candidates;
@@ -354,9 +354,7 @@ async fn save_response(
     let mut file = tokio::fs::File::from_std(std_file);
 
     let mut size = 0u64;
-    while let Some(chunk) = response.chunk().await.map_err(|e| {
-        BalomaError::network_error(format!("添付ファイルのダウンロードに失敗しました: {e}"))
-    })? {
+    while let Some(chunk) = response.chunk().await? {
         size += chunk.len() as u64;
         file.write_all(&chunk).await.map_err(|e| {
             BalomaError::internal_error(format!(
@@ -390,13 +388,6 @@ async fn save_response(
     })?;
 
     Ok(size)
-}
-
-pub(super) fn attachment_id_params(uploaded: &[UploadedAttachment]) -> Vec<Param> {
-    uploaded
-        .iter()
-        .map(|a| Param::new("attachmentId[]", a.id.to_string()))
-        .collect()
 }
 
 /// 更新後の添付のうち、更新前になかったものから、送ったファイルが登録されたことを確かめる

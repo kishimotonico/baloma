@@ -7,7 +7,7 @@ use super::{
     ATTACHMENT_WRITE, COMMENT_WRITE, Clearable, Date, Hours, ISSUE_READ, ISSUE_WRITE, IssueKey,
     Limit, MAX_COUNT, ProjectKey, Service, fetch_first, with_issue_context,
 };
-use crate::client::{CustomFieldValues, IssueWrite, Param};
+use crate::client::{CustomFieldValues, IssueQuery, IssueWrite};
 use crate::error::{BalomaError, Reason};
 use crate::mention::Unresolved;
 use crate::models::Issue;
@@ -171,7 +171,10 @@ impl Service {
             .check_project(&project_key, &[ISSUE_READ])?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
-        let mut params: Vec<Param> = vec![Param::new("projectId[]", project_id.to_string())];
+        let mut query = IssueQuery {
+            project_id,
+            ..Default::default()
+        };
 
         match &input.status {
             StatusFilter::NotDone => {
@@ -185,9 +188,7 @@ impl Service {
                         has_more: false,
                     });
                 }
-                for status_id in status_ids {
-                    params.push(Param::new("statusId[]", status_id.to_string()));
-                }
+                query.status_ids = status_ids;
             }
             StatusFilter::Any => {}
             StatusFilter::Names(names) => {
@@ -196,7 +197,7 @@ impl Service {
                         .resolver
                         .resolve_status_id(&project_key, status_name)
                         .await?;
-                    params.push(Param::new("statusId[]", status_id.to_string()));
+                    query.status_ids.push(status_id);
                 }
             }
         }
@@ -206,16 +207,14 @@ impl Service {
                 .resolver
                 .resolve_user_id(&project_key, assignee, ResolverKind::Assignee)
                 .await?;
-            params.push(Param::new("assigneeId[]", assignee_id.to_string()));
+            query.assignee_ids.push(assignee_id);
         }
 
-        if let Some(keyword) = &input.keyword {
-            params.push(Param::new("keyword", keyword.clone()));
-        }
+        query.keyword = input.keyword.clone();
 
         let count = match input.limit {
             Limit::All => {
-                let issues = self.fetch_all_issues(&params).await?;
+                let issues = self.fetch_all_issues(&query).await?;
                 return Ok(IssueListResult {
                     issues,
                     has_more: false,
@@ -224,21 +223,20 @@ impl Service {
             Limit::First(count) => count.get(),
         };
 
-        let page = |count: u32, offset: u32| {
-            let mut page_params = params.clone();
-            page_params.push(Param::new("count", count.to_string()));
-            page_params.push(Param::new("offset", offset.to_string()));
-            page_params
+        let page = |count: u32, offset: u32| IssueQuery {
+            count: Some(count),
+            offset: Some(offset),
+            ..query.clone()
         };
         let (issues, has_more) = fetch_first(
             count,
             |request_count| {
-                let params = page(request_count, 0);
-                async move { self.client.get_issues(&params).await }
+                let query = page(request_count, 0);
+                async move { self.client.get_issues(&query).await }
             },
             |_| {
-                let params = page(1, count);
-                async move { Ok(!self.client.get_issues(&params).await?.is_empty()) }
+                let query = page(1, count);
+                async move { Ok(!self.client.get_issues(&query).await?.is_empty()) }
             },
         )
         .await?;
@@ -247,17 +245,19 @@ impl Service {
         Ok(IssueListResult { issues, has_more })
     }
 
-    async fn fetch_all_issues(&self, base_params: &[Param]) -> Result<Vec<Issue>, BalomaError> {
+    async fn fetch_all_issues(&self, base: &IssueQuery) -> Result<Vec<Issue>, BalomaError> {
         let mut all = Vec::new();
         let mut offset = 0u32;
         let mut pages = 0u32;
 
         loop {
-            let mut params = base_params.to_vec();
-            params.push(Param::new("count", MAX_COUNT.to_string()));
-            params.push(Param::new("offset", offset.to_string()));
+            let query = IssueQuery {
+                count: Some(MAX_COUNT),
+                offset: Some(offset),
+                ..base.clone()
+            };
 
-            let batch = self.client.get_issues(&params).await?;
+            let batch = self.client.get_issues(&query).await?;
             let batch_len = batch.len();
             all.extend(batch);
             pages += 1;
