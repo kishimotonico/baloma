@@ -44,6 +44,13 @@ impl SpaceHost {
             return Err(invalid("空です"));
         }
 
+        if trimmed.contains('\\') {
+            return Err(invalid("バックスラッシュは含められません"));
+        }
+        if trimmed.starts_with("//") {
+            return Err(invalid("// で始まる形は使えません"));
+        }
+
         let candidate = match trimmed.split_once("://") {
             Some(("https", _)) => trimmed.to_string(),
             Some(("http", _)) => {
@@ -67,11 +74,17 @@ impl SpaceHost {
             return Err(invalid("パスは含められません"));
         }
 
+        if url.port() == Some(0) {
+            return Err(invalid("ポート 0 は使えません"));
+        }
         let name = url
             .host_str()
-            .map(|host| host.trim_end_matches('.'))
+            .map(|host| host.strip_suffix('.').unwrap_or(host))
             .filter(|host| !host.is_empty())
             .ok_or_else(|| invalid("ホスト名がありません"))?;
+        if name.split('.').any(str::is_empty) {
+            return Err(invalid("空のラベルがあります"));
+        }
         // 既定ポート(443)のときは port() が None を返すので、そのまま省ける
         Ok(Self(match url.port() {
             Some(port) => format!("{name}:{port}"),
@@ -157,6 +170,15 @@ mod tests {
             "https://acme.backlog.jp/view/PROJ-1",
             "https://ex ample.backlog.jp",
             "not a url",
+            "acme.backlog.jp:0",
+            "https://acme.backlog.jp:0",
+            ".acme.backlog.jp",
+            "acme..backlog.jp",
+            "acme.backlog.jp..",
+            "https://acme.backlog.jp../",
+            "//acme.backlog.jp",
+            "https:\\\\acme.backlog.jp",
+            "acme.backlog.jp\\view",
         ] {
             assert!(
                 SpaceHost::parse_input(value).is_err(),
@@ -209,6 +231,12 @@ mod tests {
             "acme.backlog.jp/view",
             "user@acme.backlog.jp",
             "",
+            "acme.backlog.jp:0",
+            ".acme.backlog.jp",
+            "acme..backlog.jp",
+            "acme.backlog.jp..",
+            "//acme.backlog.jp",
+            "acme.backlog.jp\\view",
         ] {
             let error = SpaceHost::parse_config(value).unwrap_err();
             assert_eq!(error.code(), "config_invalid", "{value}");
