@@ -132,7 +132,8 @@ baloma/
 - API キーの漏洩防止: キーは `ApiKey` 型(Debug は伏せ字、Display 非実装)で保持し、生の値は URL 組み立て時のみ取り出す。reqwest のエラー文字列は API キー入り URL を含むことがあるため、エラーメッセージへ埋め込む前に必ず `mask_secrets` で `apiKey=` の値を伏せる
 - レートリミット対応: 429 時は `X-RateLimit-Reset` ヘッダを基に待機して1回だけ再試行する。待機の通知は表示の文言や出力先を決めず、構築時に渡されるコールバック(CLI では `Output::note` で stderr)で呼び出し側に委ねる。同時リクエスト数はセマフォで制限する(公式は同時リクエストを避けるよう推奨しており、並行実行はその範囲内で行う)
 - 提供するエンドポイントは課題・コメント・添付ファイル関連の10個前後のみ。それ以外は汎用リクエストメソッド(`api` コマンド用)で叩く
-- 課題の作成・更新は、ID に解決済みの値を持つ `IssueWrite` を受け取り、Backlog のフォーム形式(配列の `[]`、`customField_{id}` の繰り返し、空値によるクリア)への変換はここだけで行う
+- 送信内容は、ID に解決済みの値を持つ型(課題の作成・更新の `IssueWrite`、コメント追加の `CommentWrite`、一覧の `IssueQuery` / `CommentQuery`)で受け取り、Backlog のパラメータ名と形式(配列の `[]`、`customField_{id}` の繰り返し、空値によるクリア)への変換はここだけで行う。service はワイヤ上のパラメータ名を知らない。例外は `api` コマンドで利用者が渡す任意パラメータ(`Param`)
+- レスポンス本文の読み取りも reqwest のエラーを `BalomaError` に写してから返す(`HeldResponse`)。service は `reqwest` に依存しない。`api` コマンドのメソッドも reqwest 非依存の `ApiMethod` で受ける
 
 ### secrets
 
