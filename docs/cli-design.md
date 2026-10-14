@@ -31,6 +31,7 @@ baloma
 - stdout には結果だけを出力し、診断情報(進捗・警告・エラー)は stderr に出す。`--json` 指定時も stdout に JSON 以外を混ぜない
 - 課題は `PROJ-123` 形式の課題キーで指定する
 - プロジェクトは `--project PROJ` で指定する。設定の既定プロジェクトがあれば省略できる
+- スペースは通常プロジェクトキーから自動で決まる。決まらないときだけ `--space <ホスト>` で指定する(後述のスペースの決め方を参照)
 - ステータス・種別・優先度・担当者・カスタム属性は名前で指定でき、API が要求する ID には内部で解決する。担当者は名前のほか、ログイン ID(`userId`)または Nulab アカウントの `uniqueId` でも指定できる
 - 終了コードで成否を判別でき、エラー種別ごとにコードを分ける
 - エラーメッセージは「何が足りず、どうすれば直るか」を含め、エージェントが自力で復旧判断できるようにする。名前で指定する項目は誤った名前に有効な候補を列挙し、`--help` でもその旨を案内する(選択肢の事前調査を不要にするため)
@@ -39,51 +40,80 @@ baloma
 ## 認証
 
 ```bash
-# 対話的にスペース URL と API キーを設定
+# 対話的にスペース URL と API キーを登録(スペースごとに繰り返す)
 baloma auth login
 
 # 認証状態の確認
 baloma auth status
+
+# スペースの登録を消す
+baloma auth logout
 ```
 
-環境変数でも設定できます(CI やエージェント環境向け)。
+環境変数でも設定できます(CI やエージェント環境向け)。指定すると、登録済みのスペースの代わりにそのスペース1つだけを使います。
 
 ```bash
-export BALOMA_SPACE_URL="https://example.backlog.com"
+export BALOMA_SPACE_URL="https://acme.backlog.jp"
 export BALOMA_API_KEY="xxxx"
 ```
 
-`auth status` はスペース・API キーの出どころ・ユーザー・既定プロジェクトを表示します。
+gh CLI のホストの扱いと同じく、スペースはホストごとに `credentials.toml` に登録します。
+
+- `auth login` は URL と API キーを聞き、`credentials.toml` だけを書く。登録済みのホストなら API キーを上書きする。権限は聞かず、最後に「権限を絞るには `baloma permission edit`」と案内する。新しいスペースは組み込みの初期値の権限で始まる
+- `auth logout` はスペースが複数あれば消すものを選ばせ、`credentials.toml` からその項目を消す。設定ファイルの権限は残るので、再び login したり環境変数で同じホストを使ったりすれば、同じ権限が当たる
+- `auth status` は使えるスペースごとに、ホスト・API キーの出どころ(ファイルか環境変数か)・ユーザーを表示する
+- `auth` のコマンドは `credentials.toml` と環境変数だけを読み、設定ファイルは読まない。設定ファイルに誤りがあっても login と logout はできる
+- `auth login` に渡す URL は `https://Acme.backlog.jp/` のような形でもよく、正規化したホストで登録する。`http://` の URL はエラー
+
+## スペースの決め方
+
+操作の対象スペースは、プロジェクトキー(`--project`、`default_project`、課題キーの先頭)から自動で決まります。
+
+- 使えるスペース(`credentials.toml` に API キーのあるスペース、環境変数があればそのスペース)が1つなら、それを使う。探索はしない。1つもなければ今と同じ `config_missing`
+- 複数あるときは、スペースごとのプロジェクト一覧(キャッシュ)からキーを探す。1つのスペースで見つかればそれを使う。どこにもなければ一覧を取り直して探し直し、それでもなければエラー
+- 2つ以上のスペースで見つかったら `space_ambiguous` で止め、見つかったスペースを示して `--space` を求める。どれかを優先して選ぶことはしない
+- 一覧の取得に失敗したスペースが1つでもあれば、探索全体を失敗させて `--space` を案内する(認証の失効で送り先が変わらないように)
+- 一覧は TTL 付きでキャッシュし、読み取りでも書き込みでも使う。キャッシュの後で別のスペースにできた同名のプロジェクトは見落としうるので、厳密にしたい作業では `--space` を付ける。誤った送り先に決まっても、権限は送り先の設定で検査される
+- logout したスペースは探索の対象から外れる。両方のスペースに同じキーがあって片方を logout すると、残った方に決まる
+- 複数の課題を受け取るコマンド(`issue export`)は、スペースが混ざってもよい。すべての課題のスペースを先に決め、権限を確かめてから取得する。`--space` を付けたときはすべての課題に同じスペースを使う
+- 探索は権限の検査より前に必ず行う。設定だけで拒否が決まりそうでも、探索を省く経路は設けない(規則を1つに保つため)
+- `--parent`・担当者・通知先などは、対象スペースの中で解決する
+
+`--space <ホスト>`(`issue` の各コマンド・`api`・`permission show` / `edit` が受ける)を付けると探索せず、そのスペースを使います。値はホストのほか `https://` 付きの URL でもよく、正規化して扱います。`issue` と `api` では、使えるスペースにないホストなら `space_not_found` です(`permission` は設定だけを扱うので、未認証のスペースも指定できます)。環境変数と併せて使うときは、環境変数のホストと一致しなければ同じエラーです。指定したスペースにプロジェクトがなければ、通常の見つからないエラーになります。
+
+`api` はプロジェクトを決めないので探索しません。使えるスペースが複数あるときは `--space` が必須で、なければ `space_required` です。
 
 ## 権限の確認と編集
 
 権限の仕組みは [config.md](config.md) の「権限制御」を参照してください。
 
 ```bash
-baloma permission show                 # 読み込んだ設定ファイルと、対象ごとの権限
-baloma permission edit                 # 対話で編集
-baloma permission edit MYAPP --local   # 層と対象を指定して編集
+baloma permission show                                    # 読み込んだ設定ファイルと、対象ごとの権限
+baloma permission show --space acme.backlog.jp            # 1つのスペースに絞る
+baloma permission edit                                    # 対話で編集
+baloma permission edit CLIENT --space acme.backlog.jp --local   # 層と対象を指定して編集
 ```
 
-`permission show` は、読み込んだ設定ファイル(グローバル・ローカルとも、なければ「なし」)と、`default` と個別設定(両層の和集合)それぞれについて、権限ごとのグローバル・ローカル・有効を表にして出します。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。`default` の表にだけ `api:*` の行が入ります。個別設定の表では、個別設定がなく `default` を使う層を「グローバルは default を使用」のように表の下に注記します。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では対象ごとに、層ごとの権限と出どころ(`source`: 個別設定 `project`・既定権限 `default`・組み込みの初期値 `builtin`)、有効な権限を返します(制限しない層は `null`)。
+`permission show` は、読み込んだ設定ファイル(グローバル・ローカルとも、なければ「なし」)と、対象ごとに権限ごとのグローバル・ローカル・有効を表にして出します。API は呼ばず、未認証のスペースも表示します。対象は、設定ファイルと `credentials.toml` に現れるスペースごとの既定権限と、両層の個別設定の和集合です。全体の既定権限は、どのスペースにも当たる値として冒頭に1つ表を置きます。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。既定権限の表にだけ `api:*` の行が入ります。広い範囲の設定を使う層は「グローバルは全体の既定を使用」のように表の下に注記します。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では対象ごとに、スペースとプロジェクト(既定権限なら `null`)、層ごとの権限と出どころ(`source`: 個別設定 `project`・スペースの既定 `space`・全体の既定 `common`・組み込みの初期値 `builtin`)、有効な権限を返します(制限しない層は `null`)。
 
 ```json
-{"target": "MYAPP",
- "global": {"permissions": ["issue:read", "issue:write"], "source": "project"},
+{"space": "acme.backlog.jp",
+ "project": "CLIENT",
+ "global": {"permissions": ["issue:read", "comment:read", "comment:write", "attachment:read"], "source": "project"},
  "local": null,
- "effective": ["issue:read", "issue:write"]}
+ "effective": ["issue:read", "comment:read", "comment:write", "attachment:read"]}
 ```
 
 `permission edit` は設定ファイルを対話で書き換えるコマンドで、stdin と stderr がともに端末のときだけ動きます。そうでなければ `terminal_required`(終了コード 5)で終わり、hint で利用者に依頼するよう促します。エラーを受けたエージェントが自分で権限を広げられないようにするためで、非対話で権限を書き換える手段は設けません。
 
-- `[TARGET]` は `default` かプロジェクトキー。`--global` / `--local` で層を指定する(排他)。指定した分だけ質問を飛ばす
+- `[TARGET]` は `default`(既定権限)かプロジェクトキー。`--space` でスペースを、`--global` / `--local` で層を指定する(`--global` と `--local` は排他)。`--space` なしの `default` は全体の既定権限を指す。プロジェクトキーを `--space` なしで指定し、スペースが複数あるときはスペースを選ぶ質問を出す(探索はしない)。指定した分だけ質問を飛ばす
 - 流れは「層を選ぶ → 対象を選ぶ → 権限を選ぶ → 変更内容と保存後の表を見て保存を確認する」
 - 層の質問は、ローカル設定が見つからず git 管理外のときは出さない(グローバルのみ)。git 管理下でローカル設定がなければ、git のルートに `.baloma.toml` を新しく作る選択肢として出す。質問を飛ばしたときは、編集する層とファイルのパスを1行出す
-- 対象の一覧は `default`、その層の個別設定、`+ 個別設定を追加…`、`- 個別設定を削除…`(個別設定があるときだけ)。追加はプロジェクト一覧を API から取って絞り込みで選ぶ。一覧を取れないとき(未ログインや通信の失敗)はプロジェクト名なしで続け、追加を選んだ時点でそのエラーで終わる
-- 権限は説明付きのチェックボックスで選ぶ。初期状態は現在の設定で、未作成なら新規作成として扱う。`api:*` は対象が `default` のときだけ出す。ローカルの編集では、グローバルで許可されていない権限に印を付け、選んだまま確定すると弾く。`default` の編集では、グローバルの `default` と個別設定のどれでも許可されていない権限が対象
+- 対象は絞り込み付きの1つの一覧に並べる。全体の既定、スペースごとの既定(`acme.backlog.jp: 既定`)、その層の個別設定(`acme.backlog.jp: CLIENT`)、`+ 個別設定を追加…`、`- 個別設定を削除…`(個別設定があるときだけ)。スペースが1つならスペースの接頭辞を省く。追加はスペースを選び、そのスペースのプロジェクト一覧を API から取って絞り込みで選ぶ。一覧を取れないとき(未ログインや通信の失敗)は、追加を選んだ時点でそのエラーで終わる
+- 権限は説明付きのチェックボックスで選ぶ。初期状態は現在の設定で、未作成なら新規作成として扱う。`api:*` は既定権限が対象のときだけ出す。ローカルの編集では、グローバルで許可されていない権限に印を付け、選んだまま確定すると弾く。個別設定ならグローバルでのそのプロジェクトの権限、スペースの既定ならグローバルでそのスペースのどこかに許されている権限、全体の既定ならグローバルのどこかに許されている権限が基準
 - 保存前に変更内容(追加は `+`、削除は `-`)と、保存後の表(`permission show` と同じ形)を出す。変更がなければ何も書かずに終わる
 - Esc と保存確認での No は `cancelled`、Ctrl-C は `interrupted` で終わる。どちらも何も書かない
-- 書き込みは対象の `[permissions]` のキーだけを変え、ほかの記述やコメントは残す
+- 書き込みは対象の `permissions` のキーだけを変え、ほかの記述やコメントは残す
 
 ## 課題を読む
 
@@ -215,12 +245,14 @@ baloma issue export PROJ-123 --full            # 既定で省略される情報�
 課題ごとに1ディレクトリを作り、issue.md と添付ファイルを置きます。完了時に stdout へ出力先を表示し、`--json` では生成ファイル一覧のマニフェストを返します。
 
 ```
-~/.cache/baloma/export/PROJ-123/   # 既定の出力先(-o で変更可)
+~/.cache/baloma/export/example.backlog.com/PROJ-123/   # 既定の出力先(-o で変更可)
 ├── issue.md                       # メタデータ + 本文 + コメント(時系列)
 └── attachments/
     ├── 12345_画面設計.png          # <添付ID>_<元ファイル名> で衝突を防ぐ
     └── 12347_修正案.png
 ```
+
+既定の出力先はスペースのホストで分けます。別のスペースにある同じキーの課題で、前の結果が置き換わらないようにするためです。ポート付きのホストでは、ディレクトリ名に使えない `:` を resolver のキャッシュファイル名と同じ規則で置き換えます。
 
 ホームディレクトリが分からず既定の出力先を決められないときは、`-o` の指定を必須とし、なければエラーにします。
 
@@ -303,6 +335,8 @@ baloma api /issues -f "projectId[]=123" -f "statusId[]=1" -f "statusId[]=2"
 
 権限制御では GET が `api:read`、それ以外が `api:write` の対象です([config.md](config.md) の権限制御を参照)。
 
+使えるスペースが複数あるときは `--space` で送り先を指定します(スペースの決め方を参照)。パスにプロジェクトキーらしい文字列があっても探索はしません。
+
 ## リクエストログの集計
 
 無料プランのスペースで API リクエスト数を確認するため、ログファイルを読み取って集計します。
@@ -318,18 +352,20 @@ baloma stats --since 7d
 baloma stats --json
 ```
 
+無料プランのリクエスト数はスペース単位で数えられるため、集計はスペース(ホスト)ごとに分けます。スペースを探すためのプロジェクト一覧の取得も、呼び出したスペースに数えます。スペースを記録していない古いログ行は「スペース不明」にまとめます。
+
 集計内容は総リクエスト数、コマンド別件数、HTTP ステータス別件数です。`HTTP request` と `HTTP request failed` の両方をリクエスト数に数え、失敗行はステータス別集計で `error` にまとめます。429 はテキスト出力で `429 (レートリミット)` と表示します。
 
 ログディレクトリや対象行が無い場合は空の集計を返し、終了コード 0 で終了します。`--since` の書式が不正なときは終了コード 2 です。
 
 ## JSON 出力の構造
 
-`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。
+`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。`meta.space` には対象スペースのホストが入ります。スペースの混ざる `export` では、各課題の項目にも `space` を持たせます。
 
 ```json
 {
   "data": [ { "key": "PROJ-123", "summary": "..." } ],
-  "meta": { "count": 20, "hasMore": true }
+  "meta": { "space": "example.backlog.com", "count": 20, "hasMore": true }
 }
 ```
 
@@ -368,8 +404,8 @@ Backlog API の数値エラーコード(1〜13)は `not_found` のような文�
 | 終了コード | 意味 | 主な code |
 |---|---|---|
 | 1 | 内部エラー、対話のキャンセル | internal_error, cancelled |
-| 2 | 入力や設定の誤り、引数のパース失敗 | invalid_request, usage_error |
-| 3 | 認証エラー | authentication_error, mfa_required |
+| 2 | 入力や設定の誤り、引数のパース失敗、スペースが決まらない | invalid_request, usage_error, config_invalid, space_ambiguous, space_required, space_not_found |
+| 3 | 認証エラー、認証情報がない | authentication_error, mfa_required, config_missing |
 | 4 | 対象が見つからない | not_found |
 | 5 | 権限・契約の制限 | permission_denied, terminal_required, forbidden, access_denied, licence_error |
 | 6 | レートリミット | rate_limited |
@@ -383,12 +419,12 @@ Backlog API の数値エラーコード(1〜13)は `not_found` のような文�
 - 出力先は `~/.local/state/baloma/logs/baloma-YYYY-MM-DD.log`(日付ごとに1ファイル。state ディレクトリがない macOS / Windows では相当のアプリデータ配下)。14日より古いログは起動時に削除する
 - 既定で INFO 以上を記録する。レベルは環境変数 `BALOMA_LOG` で変更できる
 - `--verbose` を付けると DEBUG 以上を stderr にも出す(グローバルオプション)。付けないとき stderr に出る診断情報はエラー・警告・進捗のみで、ログは混ぜない
-- 記録するのは調査に必要な範囲のみ: 実行ごとの相関 ID(ルートスパン `invocation` の `id` と `command`)、リクエストのメソッドと URL パス(クエリ文字列は除く)、HTTP ステータス、所要時間、リトライやレートリミット待機、エラーの code とメッセージ・ヒント(マスク済み)。DEBUG では名前→ID 解決の内訳とページネーションの周回数も記録する。API キーは記録前に必ずマスクし、URL のクエリ文字列は検索キーワード等が混ざるため記録しない
+- 記録するのは調査に必要な範囲のみ: 実行ごとの相関 ID(ルートスパン `invocation` の `id` と `command`)、リクエストのスペース(ホスト)・メソッド・URL パス(クエリ文字列は除く)、HTTP ステータス、所要時間、リトライやレートリミット待機、エラーの code とメッセージ・ヒント(マスク済み)。DEBUG では名前→ID 解決の内訳とページネーションの周回数も記録する。API キーは記録前に必ずマスクし、URL のクエリ文字列は検索キーワード等が混ざるため記録しない
 - ログファイルは所有者のみ読み書き可(ディレクトリ 0700、ファイル 0600)で作成する
 - ログが書けない環境でも本来の動作は妨げない(記録を諦めて続行する)
 
 HTTP リクエスト1行の例:
 
 ```json
-{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::logging","spans":[{"command":"api","id":"d91eba02-5f3c-4e0b-9c1a-7b2f6a8d3e41","name":"invocation"}]}
+{"timestamp":"2026-08-13T19:46:15.953857Z","level":"INFO","message":"HTTP request","space":"example.backlog.com","method":"GET","path":"/api/v2/users","status":404,"elapsed_ms":42,"target":"baloma::logging","spans":[{"command":"api","id":"d91eba02-5f3c-4e0b-9c1a-7b2f6a8d3e41","name":"invocation"}]}
 ```
