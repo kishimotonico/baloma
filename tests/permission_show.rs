@@ -337,3 +337,62 @@ fn permission_show_json_uses_null_and_builtin_without_config() {
         ])
     );
 }
+
+#[test]
+fn permission_show_space_limits_output_to_one_space() {
+    let home = TestHome::new("perm_show_space");
+    let work = WorkDir::new("perm_show_space");
+    home.write_global_config(GLOBAL_CONFIG);
+    home.write_credentials("[spaces.\"myco.backlog.com\"]\napi_key = \"xxxx\"\n");
+
+    let stdout = stdout_of(&run(
+        &home,
+        &work,
+        &["permission", "show", "--space", "https://Acme.backlog.jp/"],
+    ));
+    let headings: Vec<&str> = stdout
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with(' '))
+        .collect();
+    assert_eq!(
+        &headings[2..],
+        ["acme.backlog.jp: 既定", "acme.backlog.jp: INFRA"]
+    );
+}
+
+#[test]
+fn permission_show_space_accepts_unauthenticated_space_in_json() {
+    let home = TestHome::new("perm_show_space_json");
+    let work = WorkDir::new("perm_show_space_json");
+    home.write_global_config(GLOBAL_CONFIG);
+
+    let stdout = stdout_of(&run(
+        &home,
+        &work,
+        &[
+            "permission",
+            "show",
+            "--space",
+            "other.backlog.com",
+            "--json",
+        ],
+    ));
+    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let targets = body["data"]["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0]["space"], "other.backlog.com");
+    assert_eq!(targets[0]["project"], json!(null));
+    assert_eq!(targets[0]["global"]["source"], "common");
+}
+
+#[test]
+fn permission_show_space_rejects_http_url() {
+    let home = TestHome::new("perm_show_space_http");
+    let work = WorkDir::new("perm_show_space_http");
+    let output = run(
+        &home,
+        &work,
+        &["permission", "show", "--space", "http://acme.backlog.jp"],
+    );
+    assert_eq!(output.status.code(), Some(2));
+}

@@ -67,6 +67,16 @@ fn permission_edit_json_error_has_terminal_required_code() {
 }
 
 #[test]
+fn permission_edit_with_space_requires_a_terminal() {
+    let edit = run_edit(&["default", "--space", "https://acme.backlog.jp/", "--global"]);
+    assert_eq!(edit.output.status.code(), Some(5));
+    assert_eq!(
+        std::fs::read_to_string(edit.global_config()).unwrap(),
+        GLOBAL_CONFIG
+    );
+}
+
+#[test]
 fn permission_edit_rejects_invalid_target_and_conflicting_flags() {
     assert_eq!(run_edit(&["myapp-!"]).output.status.code(), Some(2));
     assert_eq!(
