@@ -1,15 +1,11 @@
 //! Backlog のプロジェクトキー(`MYAPP` 形式)の検証済み型。
 //!
-//! 文法は [`crate::issue_key`] の課題キーのプロジェクトキー部分と、
-//! [`crate::permission`] の `[permissions]` 個別設定キーで別々に実装されていたため、
-//! ここに一本化する。数値 ID での指定は受け付けない(先頭は英字必須)。
-//! Backlog の API は数値のプロジェクト ID もキーとして解決してしまうため、数値を
-//! 素通しすると `[permissions]` の個別設定をプロジェクト ID で迂回できてしまう。
+//! 英字で始まり、英字・数字・`_` からなる。数値のプロジェクト ID は受け付けない
+//! (Backlog の API は数値 ID もキーとして解決するため、`[permissions]` の個別設定を迂回できてしまう)。
 //!
-//! CLI の `--project` や `default_project` は小文字入力を大文字化して受け付ける
-//! ([`ProjectKey::parse_relaxed`])。一方、設定ファイルの `[permissions]` の
-//! 個別設定キーは元の綴りがすでに大文字であることを要求する
-//! ([`ProjectKey::parse_strict`])。
+//! `--project`・`default_project`・課題キーは小文字入力を大文字化して受け付け
+//! ([`ProjectKey::parse_relaxed`])、`[permissions]` の個別設定キーは元の綴りが
+//! 大文字であることを要求する([`ProjectKey::parse_strict`])。
 
 use std::fmt;
 use std::str::FromStr;
