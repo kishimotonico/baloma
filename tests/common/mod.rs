@@ -8,6 +8,12 @@ pub(crate) fn start_mock_server() -> MockServer {
     MockServer::start()
 }
 
+/// モックサーバーのスペースとしてのホスト(`127.0.0.1:<ポート>`)。設定ファイルの `[spaces."<ホスト>"]` に使う。
+#[allow(dead_code)]
+pub(crate) fn host(server: &MockServer) -> String {
+    server.address().to_string()
+}
+
 /// バイナリの `SSL_CERT_FILE` に渡す、httpmock 内蔵 CA の証明書のパス。
 pub(crate) fn ca_cert_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/certs/httpmock-ca.pem")

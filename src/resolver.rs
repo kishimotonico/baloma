@@ -7,7 +7,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use url::Url;
 
 use crate::atomic_write;
 use crate::client::BacklogClient;
@@ -15,6 +14,7 @@ use crate::error::{BalomaError, ErrorKind};
 use crate::models::{self, TextFormattingRule};
 use crate::project_key::ProjectKey;
 use crate::secrets::ApiKey;
+use crate::space::SpaceHost;
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 /// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
@@ -326,10 +326,10 @@ impl Resolver {
     pub(crate) fn new(
         client: BacklogClient,
         cache_dir: Option<&Path>,
-        space_url: &str,
+        host: &SpaceHost,
         api_key: &ApiKey,
     ) -> Self {
-        let path = cache_dir.map(|dir| dir.join(cache_file_name(space_url)));
+        let path = cache_dir.map(|dir| dir.join(cache_file_name(host)));
         Self {
             client,
             cache: Mutex::new(ResolverCache::load(path, api_key)),
@@ -681,29 +681,9 @@ pub(crate) fn custom_field_item_id(
     ))
 }
 
-/// スペースごとにキャッシュファイルを分けるためのファイル名。スペース URL のホスト名を使う。
-/// ホストが取れない・不正な URL のときは "unknown" にまとめる(スペースを跨いだ取り違えは
-/// 起きない。取得できたキャッシュがあってもフィンガープリントの不一致で破棄されるため)
-fn cache_file_name(space_url: &str) -> String {
-    let host = Url::parse(space_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_else(|| "unknown".to_string());
-    format!("resolver-{}.json", sanitize_for_filename(&host))
-}
-
-/// ファイル名として安全な文字(英数字・`.`・`-`)以外を `_` に置換する
-fn sanitize_for_filename(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+/// スペースごとにキャッシュファイルを分けるためのファイル名。
+fn cache_file_name(host: &SpaceHost) -> String {
+    format!("resolver-{}.json", host.file_name_component())
 }
 
 /// 現在の API キーの SHA-256 指紋(16進)。生の値はキャッシュに保存しない
@@ -913,19 +893,18 @@ mod tests {
         ApiKey::new("test-key")
     }
 
-    /// モックサーバーのホストに対応するキャッシュファイル
+    fn test_host() -> SpaceHost {
+        SpaceHost::parse_input("test.backlog.jp").unwrap()
+    }
+
+    /// テスト用のスペースに対応するキャッシュファイル
     fn cache_path(dir: &tempfile::TempDir) -> PathBuf {
-        dir.path().join(cache_file_name("http://127.0.0.1"))
+        dir.path().join(cache_file_name(&test_host()))
     }
 
     fn resolver(server: &MockServer, dir: &tempfile::TempDir) -> Resolver {
         let client = BacklogClient::new(&http_base_url(server), &test_api_key()).unwrap();
-        Resolver::new(
-            client,
-            Some(dir.path()),
-            &http_base_url(server),
-            &test_api_key(),
-        )
+        Resolver::new(client, Some(dir.path()), &test_host(), &test_api_key())
     }
 
     fn mock_get<'a>(
@@ -988,7 +967,7 @@ mod tests {
             serde_json::json!({ "id": 7, "name": "me" }),
         );
         let client = BacklogClient::new(&http_base_url(&server), &test_api_key()).unwrap();
-        let resolver = Resolver::new(client, None, &http_base_url(&server), &test_api_key());
+        let resolver = Resolver::new(client, None, &test_host(), &test_api_key());
         resolver.resolve_myself_id().await.unwrap();
         resolver.resolve_myself_id().await.unwrap();
         mock.assert_calls(1);
@@ -1023,30 +1002,13 @@ mod tests {
     /// スペース(ホスト)ごとにキャッシュファイル名が分かれ、混ざらない
     #[test]
     fn cache_file_name_differs_per_space() {
-        let a = cache_file_name("https://a.backlog.com");
-        let b = cache_file_name("https://b.backlog.jp");
-        assert_ne!(a, b);
-        assert_eq!(a, "resolver-a.backlog.com.json");
-        assert_eq!(b, "resolver-b.backlog.jp.json");
-    }
-
-    /// ファイル名として安全な文字(英数字・`.`・`-`)以外は `_` に置換する
-    #[test]
-    fn sanitize_for_filename_replaces_unsafe_characters() {
+        let name = |host: &str| cache_file_name(&SpaceHost::parse_input(host).unwrap());
+        assert_eq!(name("a.backlog.com"), "resolver-a.backlog.com.json");
+        assert_eq!(name("b.backlog.jp"), "resolver-b.backlog.jp.json");
         assert_eq!(
-            sanitize_for_filename("example.backlog.com"),
-            "example.backlog.com"
+            name("backlog.example.com:8443"),
+            "resolver-backlog.example.com_8443.json"
         );
-        assert_eq!(sanitize_for_filename("ex ample!host"), "ex_ample_host");
-        assert_eq!(sanitize_for_filename("a/b:c?d"), "a_b_c_d");
-        assert_eq!(sanitize_for_filename("[::1]"), "___1_");
-    }
-
-    /// URL としてホストが取れないときは "unknown" にまとめる(取り違えは、
-    /// フィンガープリント不一致で結局破棄されるので実害はない)
-    #[test]
-    fn cache_file_name_falls_back_to_unknown_for_unparseable_url() {
-        assert_eq!(cache_file_name("not a url"), "resolver-unknown.json");
     }
 
     #[test]

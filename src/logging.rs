@@ -79,8 +79,15 @@ fn elapsed_millis(elapsed: Duration) -> u64 {
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
-pub(crate) fn log_http_response(method: &str, path: &str, status: u16, elapsed: Duration) {
+pub(crate) fn log_http_response(
+    space: &str,
+    method: &str,
+    path: &str,
+    status: u16,
+    elapsed: Duration,
+) {
     tracing::info!(
+        space = space,
         method = method,
         path = path,
         status = status,
@@ -90,8 +97,15 @@ pub(crate) fn log_http_response(method: &str, path: &str, status: u16, elapsed: 
     );
 }
 
-pub(crate) fn log_http_failure(method: &str, path: &str, elapsed: Duration, error: &str) {
+pub(crate) fn log_http_failure(
+    space: &str,
+    method: &str,
+    path: &str,
+    elapsed: Duration,
+    error: &str,
+) {
     tracing::warn!(
+        space = space,
         method = method,
         path = path,
         elapsed_ms = elapsed_millis(elapsed),
@@ -287,8 +301,21 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let log_path = temp.path().join("baloma-2026-08-14.log");
         write_test_log(&log_path, || {
-            log_http_response("GET", "/api/v2/users", 404, Duration::from_millis(42));
-            log_http_failure("GET", "/api/v2/users", Duration::from_millis(7), "timeout");
+            let space = "acme.backlog.jp";
+            log_http_response(
+                space,
+                "GET",
+                "/api/v2/users",
+                404,
+                Duration::from_millis(42),
+            );
+            log_http_failure(
+                space,
+                "GET",
+                "/api/v2/users",
+                Duration::from_millis(7),
+                "timeout",
+            );
         });
 
         let contents = fs::read_to_string(&log_path).unwrap();
@@ -302,6 +329,7 @@ mod tests {
 
         assert_eq!(starting["message"], "starting");
         assert_eq!(response["message"], HTTP_REQUEST_MESSAGE);
+        assert_eq!(response["space"], "acme.backlog.jp");
         assert_eq!(response["method"], "GET");
         assert_eq!(response["path"], "/api/v2/users");
         assert_eq!(response[STATUS_FIELD], 404);
@@ -310,6 +338,7 @@ mod tests {
         assert_eq!(response["spans"][0][COMMAND_FIELD], "api");
         assert!(response.get("fields").is_none());
         assert_eq!(failure["message"], HTTP_REQUEST_FAILED_MESSAGE);
+        assert_eq!(failure["space"], "acme.backlog.jp");
         assert_eq!(failure["error"], "timeout");
     }
 }

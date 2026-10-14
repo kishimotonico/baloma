@@ -26,6 +26,16 @@ impl TestHome {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }
+
+    fn write_credentials(&self, content: &str) {
+        let path = self
+            .0
+            .join("config")
+            .join("baloma")
+            .join("credentials.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
 }
 
 impl Drop for TestHome {
@@ -78,14 +88,14 @@ impl Drop for WorkDir {
 }
 
 const GLOBAL_CONFIG: &str = r#"
-[permissions]
-default = ["issue:read", "issue:write", "comment:read", "api:read"]
-INFRA = ["issue:read"]
+permissions = ["issue:read", "issue:write", "comment:read", "api:read"]
+
+[spaces."acme.backlog.jp"]
+projects.INFRA.permissions = ["issue:read"]
 "#;
 
 const LOCAL_CONFIG: &str = r#"
-[permissions]
-default = ["issue:read", "issue:write", "comment:read", "comment:write"]
+permissions = ["issue:read", "issue:write", "comment:read", "comment:write"]
 "#;
 
 fn run(home: &TestHome, work: &WorkDir, args: &[&str]) -> std::process::Output {
@@ -124,24 +134,81 @@ fn permission_show_prints_paths_and_tables() {
         format!("ローカル設定: {}", work.local_config_path().display())
     );
     assert_eq!(lines[2], "");
-    assert_eq!(lines[3], "default");
+    // 全体の既定の表が冒頭に1つ
+    assert_eq!(lines[3], "全体の既定");
     assert!(lines[4].ends_with("グローバル  ローカル  有効"));
     assert!(lines[5].starts_with("  issue:read"));
-    assert!(lines.contains(&"INFRA"));
+    assert!(lines.contains(&"acme.backlog.jp: 既定"));
+    assert!(lines.contains(&"acme.backlog.jp: INFRA"));
     // 色は端末でないので付かない
     assert!(!stdout.contains('\u{1b}'));
 
-    // default: グローバルは api:read だけ許可、ローカルは api を許可しないので有効は ✗
+    // 全体の既定: グローバルは api:read だけ許可、ローカルは api を許可しないので有効は ✗
     let api_read = lines.iter().find(|l| l.starts_with("  api:read")).unwrap();
     assert_eq!(api_read.matches('✓').count(), 1);
     assert_eq!(api_read.matches('✗').count(), 2);
 
-    // INFRA: グローバルは個別設定、ローカルは default から
-    let infra = lines.iter().position(|l| *l == "INFRA").unwrap();
+    // スペースの既定: どちらの層も全体の既定を使う
+    let space = lines
+        .iter()
+        .position(|l| *l == "acme.backlog.jp: 既定")
+        .unwrap();
+    assert_eq!(
+        lines[space + 10],
+        "  グローバル・ローカルは全体の既定を使用"
+    );
+
+    // INFRA: グローバルは個別設定、ローカルは全体の既定から
+    let infra = lines
+        .iter()
+        .position(|l| *l == "acme.backlog.jp: INFRA")
+        .unwrap();
     assert!(lines[infra + 1].ends_with("グローバル  ローカル  有効"));
-    assert_eq!(lines[infra + 8], "  ローカルは default を使用");
+    assert_eq!(lines[infra + 8], "  ローカルは全体の既定を使用");
     assert!(!lines[infra..].iter().any(|l| l.contains("api:")));
     assert!(!stdout.contains('·'));
+}
+
+#[test]
+fn permission_show_lists_spaces_from_credentials_without_settings() {
+    let home = TestHome::new("perm_show_credentials");
+    let work = WorkDir::new("perm_show_credentials");
+    home.write_global_config(GLOBAL_CONFIG);
+    home.write_credentials(
+        "[spaces.\"myco.backlog.com\"]\napi_key = \"xxxx\"\n[spaces.\"acme.backlog.jp\"]\napi_key = \"yyyy\"\n",
+    );
+
+    let stdout = stdout_of(&run(&home, &work, &["permission", "show"]));
+
+    let headings: Vec<&str> = stdout
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with(' '))
+        .collect();
+    assert_eq!(
+        &headings[2..],
+        [
+            "全体の既定",
+            "acme.backlog.jp: 既定",
+            "acme.backlog.jp: INFRA",
+            "myco.backlog.com: 既定",
+        ]
+    );
+    // API キーは表示しない
+    assert!(!stdout.contains("xxxx") && !stdout.contains("yyyy"));
+}
+
+#[test]
+fn permission_show_rejects_old_format_config() {
+    let home = TestHome::new("perm_show_legacy");
+    let work = WorkDir::new("perm_show_legacy");
+    home.write_global_config("[permissions]\ndefault = [\"issue:read\"]\n");
+
+    let output = run(&home, &work, &["permission", "show"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("旧形式"), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
 }
 
 #[test]
@@ -153,7 +220,10 @@ fn permission_show_marks_unrestricted_local_layer() {
     let stdout = stdout_of(&run(&home, &work, &["permission", "show"]));
 
     assert!(stdout.contains("ローカル設定: なし"));
-    let infra = stdout.lines().position(|l| l == "INFRA").unwrap();
+    let infra = stdout
+        .lines()
+        .position(|l| l == "acme.backlog.jp: INFRA")
+        .unwrap();
     let rows: Vec<&str> = stdout.lines().skip(infra + 2).take(6).collect();
     assert!(rows.iter().all(|row| row.contains('·')));
 }
@@ -165,7 +235,7 @@ fn permission_show_works_without_any_config_or_credentials() {
 
     let stdout = stdout_of(&run(&home, &work, &["permission", "show"]));
 
-    assert!(stdout.starts_with("グローバル設定: なし\nローカル設定: なし\n\ndefault\n"));
+    assert!(stdout.starts_with("グローバル設定: なし\nローカル設定: なし\n\n全体の既定\n"));
 }
 
 #[test]
@@ -189,18 +259,19 @@ fn permission_show_json_lists_layers_per_target() {
     );
 
     let targets = data["targets"].as_array().unwrap();
-    assert_eq!(targets.len(), 2);
+    assert_eq!(targets.len(), 3);
     assert_eq!(
         targets[0],
         json!({
-            "target": "default",
+            "space": null,
+            "project": null,
             "global": {
                 "permissions": ["issue:read", "issue:write", "comment:read", "api:read"],
-                "source": "default",
+                "source": "common",
             },
             "local": {
                 "permissions": ["issue:read", "issue:write", "comment:read", "comment:write"],
-                "source": "default",
+                "source": "common",
             },
             "effective": ["issue:read", "issue:write", "comment:read"],
         })
@@ -208,11 +279,28 @@ fn permission_show_json_lists_layers_per_target() {
     assert_eq!(
         targets[1],
         json!({
-            "target": "INFRA",
+            "space": "acme.backlog.jp",
+            "project": null,
+            "global": {
+                "permissions": ["issue:read", "issue:write", "comment:read", "api:read"],
+                "source": "common",
+            },
+            "local": {
+                "permissions": ["issue:read", "issue:write", "comment:read", "comment:write"],
+                "source": "common",
+            },
+            "effective": ["issue:read", "issue:write", "comment:read"],
+        })
+    );
+    assert_eq!(
+        targets[2],
+        json!({
+            "space": "acme.backlog.jp",
+            "project": "INFRA",
             "global": { "permissions": ["issue:read"], "source": "project" },
             "local": {
                 "permissions": ["issue:read", "issue:write", "comment:read", "comment:write"],
-                "source": "default",
+                "source": "common",
             },
             "effective": ["issue:read"],
         })
@@ -232,7 +320,8 @@ fn permission_show_json_uses_null_and_builtin_without_config() {
     assert_eq!(data["localConfigPath"], json!(null));
     let targets = data["targets"].as_array().unwrap();
     assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0]["target"], json!("default"));
+    assert_eq!(targets[0]["space"], json!(null));
+    assert_eq!(targets[0]["project"], json!(null));
     assert_eq!(targets[0]["global"]["source"], json!("builtin"));
     assert_eq!(targets[0]["local"], json!(null));
     assert_eq!(

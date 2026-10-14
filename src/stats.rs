@@ -139,9 +139,28 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let today = Zoned::now().date().to_string();
         write_test_log(&temp.path().join(format!("baloma-{today}.log")), || {
-            log_http_response("GET", "/api/v2/issues", 200, Duration::from_millis(5));
-            log_http_response("GET", "/api/v2/issues", 429, Duration::from_millis(5));
-            log_http_failure("GET", "/api/v2/issues", Duration::from_millis(5), "timeout");
+            let space = "acme.backlog.jp";
+            log_http_response(
+                space,
+                "GET",
+                "/api/v2/issues",
+                200,
+                Duration::from_millis(5),
+            );
+            log_http_response(
+                space,
+                "GET",
+                "/api/v2/issues",
+                429,
+                Duration::from_millis(5),
+            );
+            log_http_failure(
+                space,
+                "GET",
+                "/api/v2/issues",
+                Duration::from_millis(5),
+                "timeout",
+            );
         });
 
         let result = aggregate(temp.path(), 24.hours());

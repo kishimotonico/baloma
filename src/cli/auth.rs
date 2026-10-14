@@ -1,11 +1,17 @@
-use clap::{Args, Subcommand};
+use std::io::IsTerminal;
 
+use clap::{Args, Subcommand};
+use futures::future::join_all;
+use inquire::Select;
+
+use super::permission_edit::map_inquire;
+use crate::client::BacklogClient;
 use crate::config;
 use crate::environment::Environment;
-use crate::error::BalomaError;
-use crate::output::{Meta, Output, json, text};
+use crate::error::{BalomaError, ErrorKind};
+use crate::output::{Meta, Output, SpaceStatus, json, text};
 use crate::secrets::ApiKey;
-use crate::service::Service;
+use crate::space::SpaceHost;
 
 #[derive(Args)]
 pub(crate) struct AuthArgs {
@@ -15,9 +21,9 @@ pub(crate) struct AuthArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum AuthCommand {
-    /// 対話的にスペース URL と API キーを設定する
+    /// 対話的にスペース URL と API キーを登録する
     Login,
-    /// 保存された API キーを削除する
+    /// 登録したスペースの認証情報を削除する
     Logout,
     /// 認証状態を確認する
     Status,
@@ -36,30 +42,28 @@ pub(super) async fn run(
 }
 
 async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let path = config::global_config_file(&env.paths)?;
-    let file_config = config::read_global(path)?.unwrap_or_default();
+    let path = config::credentials_file(&env.paths)?;
+    let registered = config::read_credentials_file(path)?;
 
-    let space_url = prompt_space_url(file_config.space_url.as_deref())?;
-    let api_key = prompt_api_key(file_config.api_key.as_ref())?;
+    let host = prompt_space()?;
+    let api_key = prompt_api_key(registered.get(&host))?;
 
     // 保存する前に、入力された認証情報が実際に通るかを確かめる
-    let service = Service::with_credentials(
-        space_url.clone(),
-        api_key.clone(),
-        env.paths.cache_dir.as_deref(),
-        output.rate_limit_notice(),
-    )?;
-    let user = service.current_user().await?;
+    let user = BacklogClient::for_space(&host, &api_key)?
+        .with_rate_limit_notice(output.rate_limit_notice())
+        .get_myself()
+        .await?;
 
-    config::save_login(&space_url, &api_key, path)?;
-    output.note(format!("設定を保存しました: {}", path.display()));
+    config::save_credential(path, &host, &api_key)?;
+    output.note(format!("認証情報を保存しました: {}", path.display()));
+    output.note("権限を絞るには baloma permission edit を実行してください");
 
     output.write(
         Meta::none(),
-        || json::LoginJson::new(&space_url, &user),
+        || json::LoginJson::new(&host, &user),
         || {
             vec![format!(
-                "認証しました: {} ({})",
+                "認証しました: {} ({}) @ {host}",
                 user.name,
                 user.display_id()
             )]
@@ -68,56 +72,104 @@ async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
 }
 
 fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let removed = match &env.paths.config_file {
-        Some(path) => config::remove_api_key(path)?,
-        None => false,
+    let path = config::credentials_file(&env.paths)?;
+    let hosts: Vec<SpaceHost> = config::read_credentials_file(path)?.into_keys().collect();
+
+    let target = match hosts.as_slice() {
+        [] => None,
+        [only] => Some(only.clone()),
+        _ => Some(choose_space(hosts)?),
+    };
+    let removed = match &target {
+        Some(host) => config::remove_credential(path, host)?.then_some(host),
+        None => None,
     };
 
-    if config::env_api_key(&env.vars).is_some() {
+    if config::env_credential(&env.vars).is_ok_and(|credential| credential.is_some()) {
         output.note(format!(
-            "設定ファイルの API キーは削除しましたが、環境変数 {} が設定されています",
+            "認証情報ファイルの項目は削除しましたが、環境変数 {} と {} が設定されています",
+            config::ENV_SPACE_URL,
             config::ENV_API_KEY
         ));
     }
 
-    let message = if removed {
-        "API キーを削除しました"
-    } else {
-        "削除する API キーはありませんでした"
+    let message = match removed {
+        Some(host) => format!("{host} の認証情報を削除しました"),
+        None => "削除する認証情報はありません".to_string(),
     };
-
     output.write(
         Meta::none(),
-        || json::LogoutJson::new(removed, message),
-        || vec![message.to_string()],
+        || json::LogoutJson::new(removed, &message),
+        || vec![message.clone()],
     )
+}
+
+/// 複数のスペースから消すものを選ばせる。端末でなければ選べないのでエラーにする。
+fn choose_space(hosts: Vec<SpaceHost>) -> Result<SpaceHost, BalomaError> {
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return Err(BalomaError::new(
+            ErrorKind::TerminalRequired,
+            "登録したスペースが複数あるため、auth logout は端末から人間のユーザーが実行するコマンドです",
+            Some("認証情報の削除は利用者に依頼してください".to_string()),
+        ));
+    }
+    Select::new("削除するスペース", hosts)
+        .without_filtering()
+        .with_help_message("↑↓ 移動  Enter 選択  Esc 中止")
+        .prompt()
+        .map_err(map_inquire)
 }
 
 async fn status(env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let loaded = config::load(&env.paths, &env.vars)?;
-    let service = Service::from_loaded(
-        &loaded,
-        env.paths.cache_dir.as_deref(),
-        output.rate_limit_notice(),
-    )?;
-    let user = service.current_user().await?;
+    let credentials = config::load_credentials(&env.paths, &env.vars)?;
+    if credentials.spaces().is_empty() {
+        return Err(config::credentials_missing());
+    }
+
+    let notice = output.rate_limit_notice();
+    let statuses = join_all(credentials.spaces().iter().map(|space| {
+        let notice = notice.clone();
+        async move {
+            let user = match BacklogClient::for_space(&space.host, &space.api_key) {
+                Ok(client) => client.with_rate_limit_notice(notice).get_myself().await,
+                Err(error) => Err(error),
+            };
+            SpaceStatus {
+                host: space.host.clone(),
+                source: space.source,
+                user,
+            }
+        }
+    }))
+    .await;
 
     output.write(
-        Meta::none(),
-        || json::AuthStatusJson::new(&loaded, &user),
-        || text::auth_status_lines(&loaded, &user),
-    )
+        Meta::count(statuses.len()),
+        || {
+            statuses
+                .iter()
+                .map(json::AuthStatusJson::from)
+                .collect::<Vec<_>>()
+        },
+        || text::auth_status_lines(&statuses),
+    )?;
+
+    // 失敗したスペースがあっても全スペースの結果を出したうえで、最初の失敗で終了する
+    match statuses.into_iter().find_map(|status| {
+        status.user.err().map(|mut error| {
+            error.message = format!("{}: {}", status.host, error.message);
+            error
+        })
+    }) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
-fn prompt_space_url(existing: Option<&str>) -> Result<String, BalomaError> {
+fn prompt_space() -> Result<SpaceHost, BalomaError> {
     use std::io::{self, Write};
 
-    let prompt = match existing {
-        Some(url) => format!("スペース URL [{url}]: "),
-        None => "スペース URL: ".to_string(),
-    };
-
-    eprint!("{prompt}");
+    eprint!("スペース URL: ");
     io::stderr()
         .flush()
         .map_err(|e| BalomaError::internal_error(e.to_string()))?;
@@ -126,15 +178,7 @@ fn prompt_space_url(existing: Option<&str>) -> Result<String, BalomaError> {
         .read_line(&mut input)
         .map_err(|e| BalomaError::internal_error(e.to_string()))?;
 
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        existing
-            .map(config::normalize_space_url)
-            .transpose()?
-            .ok_or_else(config::credentials_missing)
-    } else {
-        config::normalize_space_url(trimmed)
-    }
+    SpaceHost::parse_input(&input)
 }
 
 fn prompt_api_key(existing: Option<&ApiKey>) -> Result<ApiKey, BalomaError> {

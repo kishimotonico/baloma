@@ -26,6 +26,8 @@ impl Environment {
 pub struct AppPaths {
     /// グローバル設定ファイル。ホームディレクトリが分からなければ `None`
     pub(crate) config_file: Option<PathBuf>,
+    /// 認証情報ファイル(グローバル設定ファイルと同じディレクトリ)
+    pub(crate) credentials_file: Option<PathBuf>,
     /// resolver キャッシュとエクスポートの既定先の親。ホームディレクトリが分からなければ `None`
     pub(crate) cache_dir: Option<PathBuf>,
     pub log_dir: Option<PathBuf>,
@@ -41,6 +43,9 @@ impl AppPaths {
             config_file: project
                 .as_ref()
                 .map(|dirs| dirs.config_dir().join("config.toml")),
+            credentials_file: project
+                .as_ref()
+                .map(|dirs| dirs.config_dir().join("credentials.toml")),
             cache_dir: project.as_ref().map(|dirs| dirs.cache_dir().to_path_buf()),
             log_dir: base.as_ref().map(|base| {
                 base.state_dir()
@@ -66,6 +71,7 @@ mod tests {
     fn paths(cache_dir: Option<&str>) -> AppPaths {
         AppPaths {
             config_file: None,
+            credentials_file: None,
             cache_dir: cache_dir.map(PathBuf::from),
             log_dir: None,
             home: None,

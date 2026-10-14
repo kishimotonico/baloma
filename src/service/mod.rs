@@ -11,16 +11,16 @@ use std::future::Future;
 use std::path::Path;
 
 use crate::client::{BacklogClient, RateLimitNotice};
-use crate::config::{self, LoadedConfig, ResolvedConfig};
+use crate::config::{self, Settings};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::input::MAX_COUNT;
 pub(crate) use crate::input::{Clearable, Count, Date, Hours};
 pub(crate) use crate::issue_key::IssueKey;
-use crate::models::User;
 use crate::permission::{Action, Permission, PermissionLayers, Resource};
 pub(crate) use crate::project_key::ProjectKey;
 use crate::resolver::Resolver;
 use crate::secrets::ApiKey;
+use crate::space::SpaceHost;
 
 pub(crate) use api::{ApiRequestInput, ApiResponse};
 pub(crate) use attachment::{
@@ -90,82 +90,76 @@ fn with_issue_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
     }
 }
 
+/// 使えるスペース全体。対象スペースを決めて、1スペース分の [`SpaceService`] を返す。
 pub(crate) struct Service {
+    spaces: Vec<SpaceService>,
+    default_project: Option<String>,
+}
+
+/// 1スペース分の操作。client・resolver・完了扱いの状態・権限はすべてこのスペースのもの。
+pub(crate) struct SpaceService {
+    host: SpaceHost,
+    base_url: String,
     client: BacklogClient,
     resolver: Resolver,
-    resolved: ResolvedConfig,
+    done_statuses: Vec<String>,
+    permissions: PermissionLayers,
 }
 
 impl Service {
-    /// `cache_dir` は resolver キャッシュの置き場所。`None` ならファイルに保存しない。
-    pub(crate) fn from_loaded(
-        loaded: &LoadedConfig,
+    /// 使えるスペースごとに `SpaceService` を作る。使えるスペースが1つもなければ `config_missing`。
+    /// `cache_dir` は resolver キャッシュの置き場所で、`None` ならファイルに保存しない。
+    pub(crate) fn open(
+        settings: &Settings,
         cache_dir: Option<&Path>,
         notice: RateLimitNotice,
     ) -> Result<Self, BalomaError> {
-        Self::new(loaded.resolve()?, cache_dir, notice)
-    }
-
-    /// 設定ファイルを経ずに認証情報だけで作る(`auth login` の確認用)。
-    pub(crate) fn with_credentials(
-        space_url: String,
-        api_key: ApiKey,
-        cache_dir: Option<&Path>,
-        notice: RateLimitNotice,
-    ) -> Result<Self, BalomaError> {
-        let resolved = ResolvedConfig {
-            space_url,
-            api_key,
-            default_project: None,
-            done_statuses: config::default_done_statuses(),
-            permissions: PermissionLayers::default(),
-        };
-        Self::new(resolved, cache_dir, notice)
-    }
-
-    fn new(
-        resolved: ResolvedConfig,
-        cache_dir: Option<&Path>,
-        notice: RateLimitNotice,
-    ) -> Result<Self, BalomaError> {
-        let client = BacklogClient::new(&resolved.space_url, &resolved.api_key)?
-            .with_rate_limit_notice(notice);
-        let resolver = Resolver::new(
-            client.clone(),
-            cache_dir,
-            &resolved.space_url,
-            &resolved.api_key,
-        );
+        if settings.credentials.spaces().is_empty() {
+            return Err(config::credentials_missing());
+        }
+        let spaces = settings
+            .credentials
+            .spaces()
+            .iter()
+            .map(|credential| {
+                let client = BacklogClient::for_space(&credential.host, &credential.api_key)?
+                    .with_rate_limit_notice(notice.clone());
+                Ok(SpaceService::with_client(
+                    credential.host.clone(),
+                    client,
+                    &credential.api_key,
+                    settings.done_statuses(&credential.host),
+                    settings.permissions.clone(),
+                    cache_dir,
+                ))
+            })
+            .collect::<Result<_, BalomaError>>()?;
         Ok(Self {
-            client,
-            resolver,
-            resolved,
+            spaces,
+            default_project: settings.default_project().map(str::to_string),
         })
     }
 
-    pub(crate) async fn current_user(&self) -> Result<User, BalomaError> {
-        self.client.get_myself().await
-    }
-
-    /// 参加しているプロジェクトの一覧。権限の対象にならない(`permission edit` の選択肢用)。
-    pub(crate) async fn list_projects(&self) -> Result<Vec<crate::models::Project>, BalomaError> {
-        self.client.get_projects().await
-    }
-
-    pub(crate) fn space_url(&self) -> &str {
-        &self.resolved.space_url
-    }
-
-    /// 実効権限の検査に使う。
-    pub(crate) fn permissions(&self) -> &PermissionLayers {
-        &self.resolved.permissions
+    /// 対象スペース。指定があればそのスペース、なければ使えるスペースが1つのときそれ。
+    pub(crate) fn space(
+        &self,
+        requested: Option<&SpaceHost>,
+    ) -> Result<&SpaceService, BalomaError> {
+        match (requested, self.spaces.as_slice()) {
+            (Some(host), spaces) => spaces
+                .iter()
+                .find(|space| space.host == *host)
+                .ok_or_else(|| space_not_found(host, spaces)),
+            (None, [only]) => Ok(only),
+            (None, spaces) => Err(space_required(spaces)),
+        }
     }
 
     /// `--project` (既に検証済みの `ProjectKey`)が指定されていればそれを使い、
     /// 省略時は設定の `default_project`(未検証の生文字列)をここで検証する。
     /// `--project` は CLI の value_parser で不正値を弾くため API を呼ばずに失敗するが、
     /// `default_project` は設定ファイル・環境変数由来なのでここで検証しないと、
-    /// 数値のプロジェクト ID などで `[permissions]` の個別設定を迂回できてしまう。
+    /// 数値のプロジェクト ID などで権限の個別設定を迂回できてしまう。
     pub(crate) fn resolve_project_key(
         &self,
         project: Option<ProjectKey>,
@@ -173,7 +167,7 @@ impl Service {
         match project {
             Some(key) => Ok(key),
             None => {
-                let raw = self.resolved.default_project.clone().ok_or_else(|| {
+                let raw = self.default_project.clone().ok_or_else(|| {
                     BalomaError::new(
                         ErrorKind::ProjectRequired,
                         "プロジェクトが指定されていません",
@@ -192,4 +186,80 @@ impl Service {
             }
         }
     }
+}
+
+impl SpaceService {
+    fn with_client(
+        host: SpaceHost,
+        client: BacklogClient,
+        api_key: &ApiKey,
+        done_statuses: Vec<String>,
+        permissions: PermissionLayers,
+        cache_dir: Option<&Path>,
+    ) -> Self {
+        let resolver = Resolver::new(client.clone(), cache_dir, &host, api_key);
+        Self {
+            base_url: host.base_url(),
+            host,
+            client,
+            resolver,
+            done_statuses,
+            permissions,
+        }
+    }
+
+    /// 課題の URL の組み立てに使うスペースの URL。
+    pub(crate) fn space_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// 参加しているプロジェクトの一覧。権限の対象にならない(`permission edit` の選択肢用)。
+    pub(crate) async fn list_projects(&self) -> Result<Vec<crate::models::Project>, BalomaError> {
+        self.client.get_projects().await
+    }
+
+    /// このスペースのプロジェクト `project_key` で `required` の権限を満たすか確かめる。
+    fn check_project(
+        &self,
+        project_key: &ProjectKey,
+        required: &[Permission],
+    ) -> Result<(), BalomaError> {
+        self.permissions
+            .check_project(&self.host, project_key, required)
+    }
+
+    /// このスペースで api の権限 `required` を満たすか確かめる。
+    fn check_api(&self, required: Permission) -> Result<(), BalomaError> {
+        self.permissions.check_api(&self.host, required)
+    }
+}
+
+fn host_list(spaces: &[SpaceService]) -> String {
+    spaces
+        .iter()
+        .map(|space| space.host.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn space_required(spaces: &[SpaceService]) -> BalomaError {
+    BalomaError::new(
+        ErrorKind::SpaceRequired,
+        format!(
+            "対象のスペースを決められません: 使えるスペースが複数あります ({})",
+            host_list(spaces)
+        ),
+        Some("対象のスペースを指定してください".to_string()),
+    )
+}
+
+fn space_not_found(host: &SpaceHost, spaces: &[SpaceService]) -> BalomaError {
+    BalomaError::new(
+        ErrorKind::SpaceNotFound,
+        format!(
+            "スペースが見つかりません: {host} (使えるスペース: {})",
+            host_list(spaces)
+        ),
+        Some("認証情報を登録したスペースを指定してください".to_string()),
+    )
 }

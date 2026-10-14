@@ -5,7 +5,7 @@ use futures::future::try_join_all;
 use jiff::tz::TimeZone;
 
 use super::attachment::{AttachmentNaming, DownloadedAttachment};
-use super::{ATTACHMENT_READ, COMMENT_READ, ISSUE_READ, IssueKey, ProjectKey, Service};
+use super::{ATTACHMENT_READ, COMMENT_READ, ISSUE_READ, IssueKey, ProjectKey, SpaceService};
 use crate::error::BalomaError;
 use crate::export::{self, Staging};
 use crate::models::{Comment, Issue};
@@ -37,7 +37,7 @@ struct IssueSnapshot {
     attachments: Vec<DownloadedAttachment>,
 }
 
-impl Service {
+impl SpaceService {
     /// 課題ごとに `<出力先>/<課題キー>/` へ書き出す。全件取得できたときだけ出力先を置き換える。
     pub(crate) async fn export_issues(
         &self,
@@ -101,7 +101,7 @@ impl Service {
         project_keys.sort_unstable();
         project_keys.dedup();
         for project_key in project_keys {
-            self.permissions().check_project(project_key, &required)?;
+            self.check_project(project_key, &required)?;
         }
         Ok(())
     }

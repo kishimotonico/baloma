@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::config::{ConfigSource, LoadedConfig};
-
+use super::SpaceStatus;
+use crate::config::ConfigSource;
 use crate::issue_key::IssueKey;
 use crate::models::{Attachment, AttachmentInfo, Comment, CustomField, Issue, User};
 use crate::permission::{
     LayerPermissions, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget,
 };
 use crate::service::{AttachedFile, DownloadedAttachment, ExportedIssue};
+use crate::space::SpaceHost;
 use crate::stats::StatsResult;
 
 #[derive(Serialize)]
@@ -252,14 +253,14 @@ impl From<&ExportedIssue> for ExportJson {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LoginJson {
-    space_url: String,
+    space: String,
     user: UserJson,
 }
 
 impl LoginJson {
-    pub(crate) fn new(space_url: &str, user: &User) -> Self {
+    pub(crate) fn new(host: &SpaceHost, user: &User) -> Self {
         Self {
-            space_url: space_url.to_string(),
+            space: host.to_string(),
             user: user.into(),
         }
     }
@@ -268,13 +269,15 @@ impl LoginJson {
 #[derive(Serialize)]
 pub(crate) struct LogoutJson {
     removed: bool,
+    space: Option<String>,
     message: String,
 }
 
 impl LogoutJson {
-    pub(crate) fn new(removed: bool, message: &str) -> Self {
+    pub(crate) fn new(removed: Option<&SpaceHost>, message: &str) -> Self {
         Self {
-            removed,
+            removed: removed.is_some(),
+            space: removed.map(ToString::to_string),
             message: message.to_string(),
         }
     }
@@ -283,25 +286,31 @@ impl LogoutJson {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AuthStatusJson {
-    space_url: Option<String>,
-    api_key_source: Option<&'static str>,
-    user: UserJson,
-    default_project: Option<String>,
+    space: String,
+    api_key_source: &'static str,
+    user: Option<UserJson>,
+    error: Option<ErrorJson>,
 }
 
-impl AuthStatusJson {
-    pub(crate) fn new(loaded: &LoadedConfig, user: &User) -> Self {
+#[derive(Serialize)]
+struct ErrorJson {
+    code: &'static str,
+    message: String,
+}
+
+impl From<&SpaceStatus> for AuthStatusJson {
+    fn from(status: &SpaceStatus) -> Self {
         Self {
-            space_url: loaded.space_url.as_ref().map(|url| url.value.clone()),
-            api_key_source: loaded.api_key.as_ref().map(|key| match key.source {
+            space: status.host.to_string(),
+            api_key_source: match status.source {
                 ConfigSource::Env => "env",
                 ConfigSource::File => "file",
+            },
+            user: status.user.as_ref().ok().map(UserJson::from),
+            error: status.user.as_ref().err().map(|error| ErrorJson {
+                code: error.code(),
+                message: error.message.clone(),
             }),
-            user: user.into(),
-            default_project: loaded
-                .default_project
-                .as_ref()
-                .map(|project| project.value.clone()),
         }
     }
 }
@@ -315,13 +324,16 @@ pub(crate) struct PermissionShowJson {
 }
 
 impl PermissionShowJson {
-    pub(crate) fn new(layers: &PermissionLayers) -> Self {
+    pub(crate) fn new<'a>(
+        layers: &PermissionLayers,
+        known_hosts: impl IntoIterator<Item = &'a SpaceHost>,
+    ) -> Self {
         let path = |path: Option<&std::path::Path>| path.map(|p| p.display().to_string());
         Self {
             global_config_path: path(layers.global_config_path()),
             local_config_path: path(layers.local_config_path()),
             targets: layers
-                .targets()
+                .targets(known_hosts)
                 .into_iter()
                 .map(|target| PermissionTargetJson::new(&target, layers.breakdown(&target)))
                 .collect(),
@@ -329,9 +341,11 @@ impl PermissionShowJson {
     }
 }
 
+/// スペースとプロジェクトは、全体の既定なら両方 `null`、スペースの既定ならプロジェクトが `null`。
 #[derive(Serialize)]
 struct PermissionTargetJson {
-    target: String,
+    space: Option<String>,
+    project: Option<String>,
     global: PermissionLayerJson,
     local: Option<PermissionLayerJson>,
     effective: Vec<String>,
@@ -340,7 +354,8 @@ struct PermissionTargetJson {
 impl PermissionTargetJson {
     fn new(target: &PermissionTarget, breakdown: PermissionBreakdown) -> Self {
         Self {
-            target: target.to_string(),
+            space: target.space().map(ToString::to_string),
+            project: target.project().map(ToString::to_string),
             global: PermissionLayerJson::from(&breakdown.global),
             local: breakdown.local.as_ref().map(PermissionLayerJson::from),
             effective: permission_strings(&breakdown.effective),

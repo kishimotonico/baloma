@@ -55,7 +55,8 @@ pub(super) async fn run(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let params = parse_api_params(&args.params)?;
     let response = service
         .api_request(ApiRequestInput {

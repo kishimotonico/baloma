@@ -1,10 +1,10 @@
-use super::{ProjectKey, Service};
+use super::{ProjectKey, SpaceService};
 use crate::error::BalomaError;
 use crate::mention::{self, MentionKind, MentionTarget, Unresolved};
 use crate::resolver::ProjectMembers;
 use crate::resolver::ResolverKind;
 
-impl Service {
+impl SpaceService {
     /// 本文の `@名前` をメンション記法に変換する。変換できなかった `@` は本文のまま残して返す。
     /// 候補はまずキャッシュで試し、見つからない `@` があればユーザーとチームを1回だけ更新して変換し直す
     pub(super) async fn convert_mentions(

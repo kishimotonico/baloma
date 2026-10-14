@@ -506,10 +506,12 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
     } else {
         StatusFilter::NotDone
     };
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let project = services.resolve_project_key(args.project)?;
+    let service = services.space(None)?;
     let result = service
         .list_issues(IssueListInput {
-            project: args.project,
+            project,
             status,
             assignees: args.assignee,
             keyword: args.keyword,
@@ -539,7 +541,8 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
 }
 
 async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let issue = service.get_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
@@ -578,14 +581,16 @@ async fn issue_create(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
+    let fields = args.fields.into_fields(args.no_mention).await?;
+    let services = open_service(env, output)?;
     let input = IssueCreateInput {
-        project: args.project,
+        project: services.resolve_project_key(args.project)?,
         issue_type: args.issue_type,
         summary: args.summary,
         priority: args.priority,
-        fields: args.fields.into_fields(args.no_mention).await?,
+        fields,
     };
-    let service = open_service(env, output)?;
+    let service = services.space(None)?;
     let result = service.create_issue(input).await?;
 
     write_issue(output, &result.issue, service.space_url())?;
@@ -609,7 +614,8 @@ async fn issue_update(
         comment: resolve_body_content(args.comment, args.comment_file).await?,
         fields: args.fields.into_fields(args.no_mention).await?,
     };
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let result = service.update_issue(input).await?;
 
     write_issue(output, &result.issue, service.space_url())?;
@@ -628,7 +634,8 @@ async fn comment_list(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let issue_key = args.issue_key.clone();
     let result = service
         .list_comments(CommentListInput {
@@ -671,7 +678,8 @@ async fn comment_add(
         )
     })?;
 
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let result = service
         .add_comment(CommentAddInput {
             issue_key: args.issue_key,
@@ -700,7 +708,8 @@ async fn comment_edit(
 ) -> Result<(), BalomaError> {
     let content = resolve_body_content(args.body, args.body_file).await?;
 
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let result = service
         .edit_comment(CommentEditInput {
             issue_key: args.issue_key.clone(),
@@ -751,7 +760,8 @@ async fn attach_list(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let result = service
         .list_attachments(AttachmentListInput {
             issue_key: args.issue_key,
@@ -776,7 +786,8 @@ async fn attach_add(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let result = service
         .add_attachments(AttachAddInput {
             issue_key: args.issue_key,
@@ -814,7 +825,8 @@ async fn issue_export(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let output_dir = export_output_dir(args.output, &env.paths)?;
 
     let result = service
@@ -852,7 +864,8 @@ async fn attach_download(
             names: args.names,
         }
     };
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.space(None)?;
     let result = service
         .download_attachments(AttachmentDownloadInput {
             issue_key: args.issue_key,
@@ -886,6 +899,7 @@ mod tests {
     fn paths(cache_dir: Option<&str>) -> AppPaths {
         AppPaths {
             config_file: None,
+            credentials_file: None,
             cache_dir: cache_dir.map(PathBuf::from),
             log_dir: None,
             home: None,

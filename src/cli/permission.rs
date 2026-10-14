@@ -5,7 +5,6 @@ use crate::config;
 use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::output::{Meta, Output, json, text};
-use crate::permission::PermissionTarget;
 use crate::project_key::ProjectKey;
 
 #[derive(Args)]
@@ -26,7 +25,7 @@ pub(crate) enum PermissionCommand {
 pub(crate) struct EditArgs {
     /// 編集する対象(default かプロジェクトキー。省略すると選ぶ)
     #[arg(value_name = "TARGET", value_parser = parse_target)]
-    pub target: Option<PermissionTarget>,
+    pub target: Option<TargetArg>,
 
     /// グローバル設定を編集する(省略すると選ぶ)
     #[arg(long, conflicts_with = "local")]
@@ -37,13 +36,20 @@ pub(crate) struct EditArgs {
     pub local: bool,
 }
 
-fn parse_target(value: &str) -> Result<PermissionTarget, String> {
+/// コマンドラインで指定する編集対象。`default` は全体の既定権限を指す。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetArg {
+    Default,
+    Project(ProjectKey),
+}
+
+fn parse_target(value: &str) -> Result<TargetArg, String> {
     if value == "default" {
-        return Ok(PermissionTarget::Default);
+        return Ok(TargetArg::Default);
     }
     value
         .parse::<ProjectKey>()
-        .map(PermissionTarget::Project)
+        .map(TargetArg::Project)
         .map_err(|e| format!("{e}(default かプロジェクトキーを指定してください)"))
 }
 
@@ -59,11 +65,13 @@ pub(super) async fn run(
 }
 
 fn show(env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let layers = config::load(&env.paths, &env.vars)?.permissions;
+    let settings = config::load(&env.paths, &env.vars)?;
+    let layers = &settings.permissions;
+    let known_hosts: Vec<_> = settings.credentials.hosts().collect();
 
     output.write_styled(
         Meta::none(),
-        || json::PermissionShowJson::new(&layers),
-        || text::permission_show_lines(&layers),
+        || json::PermissionShowJson::new(layers, known_hosts.iter().copied()),
+        || text::permission_show_lines(layers, known_hosts.iter().copied()),
     )
 }

@@ -133,9 +133,9 @@ pub async fn run(cli: Cli, env: &Environment, output: &Output) -> Result<(), Bal
 
 /// 設定を読み込んで Service を作る。
 fn open_service(env: &Environment, output: &Output) -> Result<Service, BalomaError> {
-    let loaded = config::load(&env.paths, &env.vars)?;
-    Service::from_loaded(
-        &loaded,
+    let settings = config::load(&env.paths, &env.vars)?;
+    Service::open(
+        &settings,
         env.paths.cache_dir.as_deref(),
         output.rate_limit_notice(),
     )

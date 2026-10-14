@@ -35,7 +35,9 @@ fn write_global_config(home: &TestHome, contents: &str) {
 
 fn baloma(home: &TestHome) -> std::process::Command {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    cmd.env("HOME", &home.0)
+    // 開発者の手元の .baloma.toml を読まないよう、ホームの中で実行する
+    cmd.current_dir(&home.0)
+        .env("HOME", &home.0)
         .env("XDG_CONFIG_HOME", home.0.join("config"))
         .env("XDG_CACHE_HOME", home.0.join("cache"))
         .env("XDG_STATE_HOME", home.0.join("state"))
@@ -121,10 +123,7 @@ fn api_get_output_unchanged_with_json_flag() {
 #[test]
 fn api_post_sends_form_body() {
     let home = TestHome::new("api_post_sends_form_body");
-    write_global_config(
-        &home,
-        "[permissions]\ndefault = [\"api:read\", \"api:write\"]\n",
-    );
+    write_global_config(&home, "permissions = [\"api:read\", \"api:write\"]\n");
     let server = common::start_mock_server();
 
     let version_mock = server.mock(|when, then| {
