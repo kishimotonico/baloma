@@ -4,13 +4,13 @@ use anstyle::{AnsiColor, Color, Style};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::{ConfigSource, LoadedConfig};
-use crate::export::ExportedIssue;
+
 use crate::models::{Attachment, Comment, Issue, User};
 use crate::permission::{
     LayerSource, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget, Resource,
     all_permissions,
 };
-use crate::service::{AttachedFile, DownloadedAttachment};
+use crate::service::{AttachedFile, DownloadedAttachment, ExportedIssue};
 use crate::stats::StatsResult;
 
 /// タブ・改行を含む件名を1行表示用に正規化する。

@@ -4,15 +4,14 @@ use super::open_service;
 
 use crate::environment::{AppPaths, Environment};
 use crate::error::BalomaError;
-use crate::export::{ExportInput, export_issues};
 use crate::mention::Unresolved;
 use crate::models::{Comment, Issue};
 use crate::output::{Meta, Output, json, text};
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, AttachmentSelection, Clearable,
-    CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date, Hours,
-    IssueCreateInput, IssueFields, IssueKey, IssueListInput, IssueUpdateInput, Limit, ProjectKey,
-    StatusFilter,
+    CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date,
+    ExportInput, Hours, IssueCreateInput, IssueFields, IssueKey, IssueListInput, IssueUpdateInput,
+    Limit, ProjectKey, StatusFilter,
 };
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
@@ -818,16 +817,14 @@ async fn issue_export(
     let service = open_service(env, output)?;
     let output_dir = export_output_dir(args.output, &env.paths)?;
 
-    let result = export_issues(
-        &service,
-        ExportInput {
+    let result = service
+        .export_issues(ExportInput {
             issue_keys: args.issue_keys,
             output_dir,
             no_attachments: args.no_attachments,
             full: args.full,
-        },
-    )
-    .await?;
+        })
+        .await?;
 
     output.write(
         Meta::count(result.exports.len()),

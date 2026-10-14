@@ -32,7 +32,7 @@ baloma/
     │   ├── comment.rs  #   コメントの一覧・追加・編集
     │   ├── attachment.rs #   添付の一覧・ダウンロード・アップロードと登録の確認
     │   ├── mention.rs  #   メンション変換と通知先の解決
-    │   ├── export.rs   #   エクスポート対象の権限検査と取得
+    │   ├── export.rs   #   エクスポートの段取り(権限検査・並行取得・出力先の置換)
     │   └── api.rs      #   汎用 api コマンド
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
     ├── mention.rs      # 本文の @名前 をメンション記法に変換
@@ -40,7 +40,7 @@ baloma/
     ├── atomic_write.rs # 一時ファイルからの置き換えによる書き込み(設定ファイルと resolver キャッシュ)
     ├── permission.rs   # 権限モデルと実効権限の解決
     ├── permission_edit.rs # permission edit の選択肢・変更内容の組み立て(端末に依存しない部分)
-    ├── input.rs        # 書式を検証して保持する入力値(空文字でクリアできる値、日付、時間数)
+    ├── input.rs        # 書式を検証して保持する入力値(空文字でクリアできる値、日付、時間数、一覧の取得件数)
     ├── client.rs       # Backlog API クライアント(client/api_error.rs: エラーレスポンスの写像、client/issue_write.rs: 課題の作成・更新の送信内容)
     ├── error.rs        # BalomaError と ErrorKind(コード・終了コード)
     ├── secrets.rs      # API キーの保持型とマスク処理
@@ -48,12 +48,12 @@ baloma/
     ├── stats.rs        # リクエストログの集計
     ├── models.rs       # Backlog API のレスポンス型
     ├── output/         # テキストと --json の出し分け(text.rs: テキストの行、json.rs: --json の data の型)
-    └── export.rs       # エクスポートの整形と出力先の置換
+    └── export.rs       # エクスポートの出力(issue.md の整形、一時ディレクトリへの書き出しと出力先の置換)。service から呼ばれる
 ```
 
 ## 処理の流れ
 
-アプリのパスと環境変数は main で一度だけ解決し(environment)、config・service・resolver・logging・export へは引数で渡します。奥のモジュールはプロセスの環境を直接読みません。
+アプリのパスと環境変数は main で一度だけ解決し(environment)、config・service・resolver・logging へは引数で渡します。奥のモジュールはプロセスの環境を直接読みません。
 
 どのコマンドも同じ一本道を通ります。
 
@@ -167,8 +167,8 @@ baloma/
 
 ### export
 
-- 取得は service が担う。対象プロジェクトすべての権限を出力先の作成より前にまとめて検査し、課題ごとに課題本文・コメント全件・添付を取得する。課題は並行に取得する(同時数は client のセマフォに従う)
-- export.rs は取得結果を issue.md に整形し、一時ディレクトリに書き出して、全件成功したときだけ出力先へ置換する(完全性の保証。[cli-design.md](cli-design.md) を参照)
+- 段取りは service(`Service::export_issues`)が担う。対象プロジェクトすべての権限を入口で一度だけ、出力先の作成より前に検査し、課題ごとに課題本文・コメント全件・添付を取得する。課題は並行に取得する(同時数は client のセマフォに従う)
+- export.rs は service に依存せず、取得結果の issue.md への整形と、一時ディレクトリへの書き出し、全件成功したときだけの出力先への置換を担う(完全性の保証。[cli-design.md](cli-design.md) を参照)
 - 既定の出力先はキャッシュディレクトリ配下。ホームディレクトリが分からず決められないときは、cli が `-o` の指定を求めるエラーにする
 - コメントは1回100件上限のページネーションを繰り返して全件取得する
 - コメントと添付の対応付けは、コメントの `changeLog` の `attachmentInfo`(`{id, name}`)から取る(実機確認済み。API リファレンスに記載なし)
