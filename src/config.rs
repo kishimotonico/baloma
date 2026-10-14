@@ -278,7 +278,7 @@ fn read_document(path: &Path) -> Result<Option<DocumentMut>, BalomaError> {
         .transpose()
 }
 
-/// グローバル設定の `doc` を `path` へ書き込む。親ディレクトリは 0700、ファイルは 0600 にする。
+/// グローバル設定の `doc` を `path` へ 0600 で書き込む。親ディレクトリは作るときだけ 0700 にする。
 fn write_document(doc: &DocumentMut, path: &Path) -> Result<(), BalomaError> {
     atomic_write::write_private(path, doc.to_string().as_bytes()).map_err(|e| write_error(path, e))
 }

@@ -4,17 +4,19 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// 親ディレクトリを作って 0700 にし、`content` を 0600 のファイルとして `path` へ書き込む。
-/// Windows ではユーザープロファイル配下の既定のアクセス権に任せる。
+/// `content` を 0600 のファイルとして `path` へ書き込む。親ディレクトリがなければ 0700 で作り、
+/// 既存のディレクトリには触れない。Windows ではユーザープロファイル配下の既定のアクセス権に任せる。
 pub(crate) fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
-    let parent = parent_dir(path);
-    fs::create_dir_all(parent).map_err(|e| context("ディレクトリを作成できません", e))?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-            .map_err(|e| context("ディレクトリの権限を設定できません", e))?;
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
+    builder
+        .create(parent_dir(path))
+        .map_err(|e| context("ディレクトリを作成できません", e))?;
 
     #[cfg(unix)]
     let permissions = {
@@ -76,6 +78,26 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_keeps_existing_directory_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let existing = directory.path().join("app");
+        fs::create_dir(&existing).unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = existing.join("a").join("b").join("file.json");
+
+        write_private(&path, b"{}").unwrap();
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&existing), 0o755);
+        assert_eq!(mode(&existing.join("a")), 0o700);
+        assert_eq!(mode(&existing.join("a").join("b")), 0o700);
     }
 
     #[test]
