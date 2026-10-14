@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use httpmock::prelude::*;
 use serde_json::json;
 
@@ -39,6 +41,7 @@ fn baloma(home: &TestHome) -> std::process::Command {
         .env("XDG_STATE_HOME", home.0.join("state"))
         .env("APPDATA", home.0.join("roaming"))
         .env("LOCALAPPDATA", home.0.join("local"))
+        .env("SSL_CERT_FILE", common::ca_cert_path())
         .env_remove("BALOMA_DEFAULT_PROJECT");
     cmd
 }
@@ -46,7 +49,7 @@ fn baloma(home: &TestHome) -> std::process::Command {
 #[test]
 fn api_get_pretty_prints_json() {
     let home = TestHome::new("api_get_pretty_prints_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let users_mock = server.mock(|when, then| {
         when.method(GET)
@@ -84,7 +87,7 @@ fn api_get_pretty_prints_json() {
 #[test]
 fn api_get_output_unchanged_with_json_flag() {
     let home = TestHome::new("api_get_output_unchanged_with_json_flag");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let users_mock = server.mock(|when, then| {
         when.method(GET)
@@ -122,7 +125,7 @@ fn api_post_sends_form_body() {
         &home,
         "[permissions]\ndefault = [\"api:read\", \"api:write\"]\n",
     );
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let version_mock = server.mock(|when, then| {
         when.method(POST)
@@ -163,7 +166,7 @@ fn api_post_sends_form_body() {
 #[test]
 fn api_get_repeats_array_params_in_query() {
     let home = TestHome::new("api_get_repeats_array_params_in_query");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let issues_mock = server.mock(|when, then| {
         when.method(GET)
@@ -190,7 +193,7 @@ fn api_get_repeats_array_params_in_query() {
 #[test]
 fn api_not_found_returns_exit_code_4() {
     let home = TestHome::new("api_not_found_returns_exit_code_4");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let mock = server.mock(|when, then| {
         when.method(GET)
@@ -230,7 +233,7 @@ fn api_not_found_returns_exit_code_4() {
 #[test]
 fn api_non_json_response_writes_raw_bytes() {
     let home = TestHome::new("api_non_json_response_writes_raw_bytes");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let icon_mock = server.mock(|when, then| {
         when.method(GET)
@@ -256,7 +259,7 @@ fn api_non_json_response_writes_raw_bytes() {
 #[test]
 fn api_rejects_path_outside_api_v2_without_sending_request() {
     let home = TestHome::new("api_rejects_path_outside_api_v2");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let catch_all_mock = server.mock(|when, then| {
         when.method(GET);

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use httpmock::prelude::*;
 use serde_json::json;
 
@@ -33,6 +35,7 @@ fn baloma(home: &TestHome) -> std::process::Command {
         .env("XDG_STATE_HOME", home.0.join("state"))
         .env("APPDATA", home.0.join("roaming"))
         .env("LOCALAPPDATA", home.0.join("local"))
+        .env("SSL_CERT_FILE", common::ca_cert_path())
         .env_remove("BALOMA_DEFAULT_PROJECT")
         .env_remove("BALOMA_SPACE_URL")
         .env_remove("BALOMA_API_KEY");
@@ -53,9 +56,15 @@ fn myself_mock(server: &MockServer) {
 }
 
 #[test]
+fn mock_server_is_https() {
+    let server = common::start_mock_server();
+    assert!(server.base_url().starts_with("https://"));
+}
+
+#[test]
 fn auth_status_does_not_show_permissions() {
     let home = TestHome::new("auth_status");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     myself_mock(&server);
 
     let text = baloma(&home)

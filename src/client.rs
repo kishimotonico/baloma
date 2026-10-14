@@ -604,10 +604,11 @@ fn api_path_outside_error(path: &str) -> BalomaError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::http_base_url;
     use httpmock::prelude::*;
 
     fn client_for(server: &MockServer) -> BacklogClient {
-        BacklogClient::new(&server.base_url(), &ApiKey::new("test-api-key")).unwrap()
+        BacklogClient::new(&http_base_url(server), &ApiKey::new("test-api-key")).unwrap()
     }
 
     fn client_for_base(base_url: &str) -> BacklogClient {
@@ -876,7 +877,7 @@ mod tests {
                 .body("<html>not json</html>");
         });
 
-        let client = client_with_key(&server.base_url(), secret);
+        let client = client_with_key(&http_base_url(&server), secret);
         let err = client.get_myself().await.unwrap_err();
         assert!(!err.message.contains(secret));
         mock.assert();

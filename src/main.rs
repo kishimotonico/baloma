@@ -7,6 +7,8 @@ use baloma::output::{Output, OutputFormat};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    // テストビルドでは dev 依存の httpmock が ring を有効にし、CryptoProvider が自動決定できなくなるため明示して登録する
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let env = Environment::from_process();
     let (cli, command) = match cli::parse_from(std::env::args_os()) {
         Ok(parsed) => parsed,
