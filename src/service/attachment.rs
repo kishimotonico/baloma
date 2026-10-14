@@ -5,10 +5,7 @@ use futures::future::try_join_all;
 use tokio::io::AsyncWriteExt;
 
 use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, Service, with_issue_context};
-use crate::client::{
-    BacklogClient, HeldResponse, IssueWrite, Param, filename_from_content_disposition,
-    sanitize_download_filename,
-};
+use crate::client::{BacklogClient, HeldResponse, IssueWrite, Param};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::models::{Attachment, UploadedAttachment};
 use crate::resolver::format_candidates;
@@ -122,9 +119,13 @@ impl Service {
             ))
         })?;
 
-        try_join_all(attachments.iter().cloned().map(|attachment| {
-            download_attachment(&self.client, issue_key, output_dir, attachment, naming)
-        }))
+        let targets = plan_downloads(output_dir, attachments, naming).await?;
+
+        try_join_all(
+            targets
+                .into_iter()
+                .map(|target| download_attachment(&self.client, issue_key, output_dir, target)),
+        )
         .await
     }
 
@@ -253,44 +254,76 @@ fn select_attachments(
     Ok(selected)
 }
 
+struct DownloadTarget {
+    id: u64,
+    name: String,
+    path: PathBuf,
+}
+
+/// 取得を始める前に保存名を決め、バッチ内の同名と保存先の既存ファイルとの衝突を検査する
+async fn plan_downloads(
+    output_dir: &Path,
+    attachments: &[Attachment],
+    naming: AttachmentNaming,
+) -> Result<Vec<DownloadTarget>, BalomaError> {
+    let mut targets = Vec::with_capacity(attachments.len());
+    let mut seen = HashSet::new();
+    for attachment in attachments {
+        let name = download_file_name(attachment, naming);
+        let path = output_dir.join(&name);
+        let exists = tokio::fs::try_exists(&path).await.map_err(|e| {
+            BalomaError::internal_error(format!("保存先を確認できません: {} ({e})", path.display()))
+        })?;
+        if exists || !seen.insert(name.clone()) {
+            return Err(file_already_exists(&path));
+        }
+        targets.push(DownloadTarget {
+            id: attachment.id,
+            name,
+            path,
+        });
+    }
+    Ok(targets)
+}
+
 async fn download_attachment(
     client: &BacklogClient,
     issue_key: &IssueKey,
     output_dir: &Path,
-    attachment: Attachment,
-    naming: AttachmentNaming,
+    target: DownloadTarget,
 ) -> Result<DownloadedAttachment, BalomaError> {
     let response = client
-        .download_issue_attachment(issue_key, attachment.id)
+        .download_issue_attachment(issue_key, target.id)
         .await?;
-    let filename = download_file_name(&response, &attachment, naming);
-    let path = output_dir.join(&filename);
-    let size = save_response(response, output_dir, &path).await?;
+    let size = save_response(response, output_dir, &target.path).await?;
 
     Ok(DownloadedAttachment {
-        id: attachment.id,
-        name: filename,
-        path,
+        id: target.id,
+        name: target.name,
+        path: target.path,
         size,
     })
 }
 
-/// 保存するファイル名を決める。Content-Disposition の名前を優先し、なければ添付の名前を使う
-fn download_file_name(
-    response: &HeldResponse,
-    attachment: &Attachment,
-    naming: AttachmentNaming,
-) -> String {
-    let raw_filename = response
-        .headers()
-        .get("content-disposition")
-        .and_then(|v| v.to_str().ok())
-        .and_then(filename_from_content_disposition)
-        .unwrap_or_else(|| attachment.name.clone());
-    let sanitized = sanitize_download_filename(&raw_filename, attachment.id);
+fn download_file_name(attachment: &Attachment, naming: AttachmentNaming) -> String {
+    let sanitized = sanitize_download_filename(&attachment.name, attachment.id);
     match naming {
         AttachmentNaming::Plain => sanitized,
         AttachmentNaming::PrefixedWithId => format!("{}_{}", attachment.id, sanitized),
+    }
+}
+
+/// ダウンロード先のファイル名を安全な最終成分だけにする。
+fn sanitize_download_filename(raw_name: &str, attachment_id: u64) -> String {
+    let file_name = Path::new(raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+
+    if file_name.is_empty() || file_name == ".." {
+        attachment_id.to_string()
+    } else {
+        file_name.to_string()
     }
 }
 
@@ -646,6 +679,115 @@ mod tests {
         let err = select_attachments(&all, &pick(&[], &["design.png"])).unwrap_err();
         assert_eq!(err.code(), "not_found");
         assert!(err.message.contains("複数一致"));
+    }
+
+    #[test]
+    fn sanitize_download_filename_uses_final_component() {
+        assert_eq!(
+            sanitize_download_filename("../../etc/passwd", 12345),
+            "passwd"
+        );
+    }
+
+    #[test]
+    fn sanitize_download_filename_rejects_dot_dot() {
+        assert_eq!(sanitize_download_filename("..", 12345), "12345");
+    }
+
+    #[test]
+    fn sanitize_download_filename_rejects_empty() {
+        assert_eq!(sanitize_download_filename("", 99), "99");
+    }
+
+    fn mock_download_flow(
+        server: &MockServer,
+        attachments: serde_json::Value,
+    ) -> httpmock::Mock<'_> {
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-123/attachments");
+            then.status(200).json_body(attachments);
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path_includes("/api/v2/issues/PROJ-123/attachments/");
+            then.status(200).body("content");
+        })
+    }
+
+    fn download_input(dir: &Path) -> AttachmentDownloadInput {
+        AttachmentDownloadInput {
+            issue_key: ik("PROJ-123"),
+            selection: AttachmentSelection::All,
+            output_dir: dir.to_path_buf(),
+        }
+    }
+
+    #[tokio::test]
+    async fn download_rejects_existing_file_before_fetching_any_attachment() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"existing").unwrap();
+        let download = mock_download_flow(
+            &server,
+            json!([
+                {"id": 1, "name": "b.txt", "size": 1},
+                {"id": 2, "name": "a.txt", "size": 1},
+            ]),
+        );
+
+        let err = service
+            .download_attachments(download_input(dir.path()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.reason(), Some(&Reason::FileAlreadyExists));
+        download.assert_calls(0);
+        assert!(!dir.path().join("b.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn download_rejects_duplicate_names_before_fetching_any_attachment() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let download = mock_download_flow(
+            &server,
+            json!([
+                {"id": 1, "name": "design.png", "size": 1},
+                {"id": 2, "name": "design.png", "size": 1},
+            ]),
+        );
+
+        let err = service
+            .download_attachments(download_input(dir.path()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.reason(), Some(&Reason::FileAlreadyExists));
+        download.assert_calls(0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn download_saves_japanese_file_name() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let download =
+            mock_download_flow(&server, json!([{"id": 1, "name": "設計書.pdf", "size": 7}]));
+
+        let result = service
+            .download_attachments(download_input(dir.path()))
+            .await
+            .unwrap();
+
+        download.assert_calls(1);
+        assert_eq!(result.files[0].name, "設計書.pdf");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("設計書.pdf")).unwrap(),
+            "content"
+        );
     }
 
     #[tokio::test]

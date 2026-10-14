@@ -816,8 +816,8 @@ fn attach_list_json_format() {
 }
 
 #[test]
-fn attach_download_rfc5987_japanese_filename() {
-    let home = TestHome::new("attach_download_rfc5987");
+fn attach_download_japanese_filename() {
+    let home = TestHome::new("attach_download_japanese");
     let server = MockServer::start();
     let output_dir = home.0.join("downloads");
     std::fs::create_dir_all(&output_dir).unwrap();
@@ -828,7 +828,7 @@ fn attach_download_rfc5987_japanese_filename() {
             .query_param("apiKey", "test-key");
         then.status(200).json_body(json!([attachment_json(
             12345,
-            "fallback.txt",
+            "画面設計.txt",
             13,
             "2014-10-28T09:24:43Z"
         ),]));
@@ -838,12 +838,7 @@ fn attach_download_rfc5987_japanese_filename() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/attachments/12345")
             .query_param("apiKey", "test-key");
-        then.status(200)
-            .header(
-                "content-disposition",
-                "attachment; filename*=UTF-8''%E7%94%BB%E9%9D%A2%E8%A8%AD%E8%A8%88.txt",
-            )
-            .body("日本語ファイル本文");
+        then.status(200).body("日本語ファイル本文");
     });
 
     let output = baloma(&home)
@@ -938,9 +933,7 @@ fn attach_download_rejects_existing_file() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/attachments/12345")
             .query_param("apiKey", "test-key");
-        then.status(200)
-            .header("content-disposition", "attachment; filename=\"design.png\"")
-            .body("new content");
+        then.status(200).body("new content");
     });
 
     let output = baloma(&home)
@@ -967,7 +960,7 @@ fn attach_download_rejects_existing_file() {
         std::fs::read_to_string(output_dir.join("design.png")).unwrap(),
         "existing"
     );
-    download_mock.assert();
+    download_mock.assert_calls(0);
 }
 
 #[test]
@@ -997,7 +990,6 @@ fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
             .path("/api/v2/issues/PROJ-123/attachments/12345")
             .query_param("apiKey", "test-key");
         then.status(200)
-            .header("content-disposition", "attachment; filename=\"design.png\"")
             .header("content-length", "100")
             .body("partial");
     });
@@ -1028,9 +1020,7 @@ fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/attachments/12345")
             .query_param("apiKey", "test-key");
-        then.status(200)
-            .header("content-disposition", "attachment; filename=\"design.png\"")
-            .body("complete content");
+        then.status(200).body("complete content");
     });
 
     let second = baloma(&home)
