@@ -19,11 +19,11 @@ pub(crate) fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     let permissions = {
         use std::os::unix::fs::PermissionsExt;
-        fs::Permissions::from_mode(0o600)
+        Some(fs::Permissions::from_mode(0o600))
     };
     #[cfg(not(unix))]
-    let permissions = fs::Permissions::readonly(false);
-    replace(path, content, Some(permissions))
+    let permissions = None;
+    replace(path, content, permissions)
 }
 
 /// `content` を `path` へ書き込む。親ディレクトリには触れない。`permissions` が `None` なら
