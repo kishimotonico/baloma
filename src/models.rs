@@ -176,6 +176,13 @@ pub(crate) struct Issue {
     pub attachments: Vec<Attachment>,
 }
 
+/// 課題と、その親の課題キー。Backlog の課題は親の ID しか持たないため、取り直して組にする
+#[derive(Debug, Clone)]
+pub(crate) struct IssueWithParent {
+    pub issue: Issue,
+    pub parent: Option<IssueKey>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct AttachmentInfo {
     pub id: u64,

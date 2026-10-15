@@ -274,6 +274,11 @@ impl BacklogClient {
         self.get(&path).await
     }
 
+    pub(crate) async fn get_issue_by_id(&self, issue_id: u64) -> Result<Issue, BalomaError> {
+        let path = format!("issues/{issue_id}");
+        self.get(&path).await
+    }
+
     pub(crate) async fn get_issue_comments(
         &self,
         issue_key: &IssueKey,
@@ -813,7 +818,7 @@ mod tests {
 
         let client = client_for(&server);
         let query = IssueQuery {
-            project_id: 1,
+            project_id: Some(1),
             status_ids: vec![1, 2],
             count: Some(20),
             ..Default::default()

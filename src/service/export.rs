@@ -11,7 +11,7 @@ use super::{
 };
 use crate::error::BalomaError;
 use crate::export::{self, Replacement, Staging};
-use crate::models::{Comment, Issue};
+use crate::models::{Comment, IssueWithParent};
 use crate::space::SpaceHost;
 
 /// 出力先の決め方
@@ -47,7 +47,7 @@ pub(crate) struct ExportResult {
 
 /// エクスポートする課題1件分の取得結果
 struct IssueSnapshot {
-    issue: Issue,
+    issue: IssueWithParent,
     comments: Vec<Comment>,
     attachments: Vec<DownloadedAttachment>,
 }
@@ -249,6 +249,7 @@ impl SpaceService {
         attachments_dir: Option<&Path>,
     ) -> Result<IssueSnapshot, BalomaError> {
         let issue = self.fetch_issue(issue_key).await?;
+        let issue = self.with_parent(issue).await?;
         let comments = self.fetch_all_comments(issue_key).await?;
         let attachments = match attachments_dir {
             Some(dir) => {

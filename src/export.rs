@@ -11,7 +11,8 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 
 use crate::error::{BalomaError, ErrorKind};
-use crate::models::{ChangeLogEntry, Comment, Issue};
+use crate::issue_key::IssueKey;
+use crate::models::{ChangeLogEntry, Comment, Issue, IssueWithParent};
 
 /// 出力先と同じファイルシステムに作る一時ディレクトリ。課題ごとの出力をここに集め、
 /// 全件そろったら [`Staging::replace`] で出力先へ置き換える。
@@ -217,6 +218,8 @@ struct IssueFrontMatter<'a> {
     assignee: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     due: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
     url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     attachments: Option<Vec<String>>,
@@ -226,7 +229,7 @@ struct IssueFrontMatter<'a> {
 
 /// 取得済みデータから issue.md の全文を組み立てる。
 pub(crate) fn render_issue_md(
-    issue: &Issue,
+    issue: &IssueWithParent,
     comments: &[Comment],
     space_url: &str,
     id_to_rel_path: &HashMap<u64, String>,
@@ -234,7 +237,14 @@ pub(crate) fn render_issue_md(
     full: bool,
     tz: TimeZone,
 ) -> Result<String, BalomaError> {
-    let front_matter = build_front_matter(issue, space_url, id_to_rel_path, no_attachments)?;
+    let front_matter = build_front_matter(
+        &issue.issue,
+        issue.parent.as_ref(),
+        space_url,
+        id_to_rel_path,
+        no_attachments,
+    )?;
+    let issue = &issue.issue;
     let included = included_comments(comments, full);
     let total = included.len();
 
@@ -262,6 +272,7 @@ pub(crate) fn render_issue_md(
 
 fn build_front_matter(
     issue: &Issue,
+    parent: Option<&IssueKey>,
     space_url: &str,
     id_to_rel_path: &HashMap<u64, String>,
     no_attachments: bool,
@@ -284,6 +295,7 @@ fn build_front_matter(
         status: &issue.status.name,
         assignee,
         due,
+        parent: parent.map(ToString::to_string),
         url: issue.issue_key.url(space_url),
         attachments,
         attachments_excluded: no_attachments,
@@ -490,6 +502,7 @@ mod tests {
         let issue = sample_issue();
         let yaml = build_front_matter(
             &issue,
+            None,
             "https://example.backlog.com",
             &HashMap::new(),
             false,
@@ -510,6 +523,7 @@ mod tests {
 
         let yaml = build_front_matter(
             &issue,
+            None,
             "https://example.backlog.com",
             &HashMap::new(),
             false,
@@ -517,13 +531,34 @@ mod tests {
         .unwrap();
         assert!(!yaml.contains("assignee:"));
         assert!(!yaml.contains("due:"));
+        assert!(!yaml.contains("parent:"));
+    }
+
+    #[test]
+    fn front_matter_has_parent_key() {
+        let parent: IssueKey = "PROJ-100".parse().unwrap();
+        let yaml = build_front_matter(
+            &sample_issue(),
+            Some(&parent),
+            "https://example.backlog.com",
+            &HashMap::new(),
+            false,
+        )
+        .unwrap();
+        assert!(yaml.contains("parent: PROJ-100"));
     }
 
     #[test]
     fn front_matter_shows_attachments_excluded() {
         let issue = sample_issue();
-        let yaml = build_front_matter(&issue, "https://example.backlog.com", &HashMap::new(), true)
-            .unwrap();
+        let yaml = build_front_matter(
+            &issue,
+            None,
+            "https://example.backlog.com",
+            &HashMap::new(),
+            true,
+        )
+        .unwrap();
         assert!(yaml.contains("attachments_excluded: true"));
         assert!(!yaml.contains("attachments:"));
     }

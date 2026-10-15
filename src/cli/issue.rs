@@ -5,13 +5,13 @@ use super::{SpaceArg, open_service};
 use crate::environment::{AppPaths, Environment};
 use crate::error::BalomaError;
 use crate::mention::Unresolved;
-use crate::models::{Comment, Issue};
+use crate::models::{Comment, IssueWithParent};
 use crate::output::{Meta, Output, json, text};
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, AttachmentSelection, Clearable,
     CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date,
-    ExportDestination, ExportInput, Hours, IssueCreateInput, IssueFields, IssueKey, IssueListInput,
-    IssueUpdateInput, Limit, ProjectKey, SpaceService, StatusFilter,
+    DueFilter, ExportDestination, ExportInput, Hours, IssueCreateInput, IssueFields, IssueKey,
+    IssueListInput, IssueUpdateInput, Limit, ProjectKey, SpaceService, StatusFilter,
 };
 use crate::space::SpaceHost;
 
@@ -76,6 +76,18 @@ pub(crate) struct ListArgs {
     /// 検索キーワード
     #[arg(long)]
     pub keyword: Option<String>,
+
+    /// 期限日が今日より前の課題だけにする(`--due-within` と併用不可)
+    #[arg(long, conflicts_with = "due_within")]
+    pub overdue: bool,
+
+    /// 期限日が今日から指定日数後までの課題だけにする(期限切れを含む。0 なら今日まで)
+    #[arg(long, value_name = "N", conflicts_with = "overdue")]
+    pub due_within: Option<u32>,
+
+    /// 親課題の課題キー(例: PROJ-100)。その直接の子課題だけにする。プロジェクトは親から決まる
+    #[arg(long)]
+    pub parent: Option<IssueKey>,
 
     /// 取得件数(1〜100、既定 20)
     #[arg(long, default_value_t = Count::DEFAULT)]
@@ -541,16 +553,35 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
     } else {
         StatusFilter::NotDone
     };
+    let due = match (args.overdue, args.due_within) {
+        (true, _) => Some(DueFilter::Overdue),
+        (false, Some(days)) => Some(DueFilter::Within(days)),
+        (false, None) => None,
+    };
     let services = open_service(env, output)?;
-    let (project, service) = services
-        .for_project_or_default(args.project, args.space.space.as_ref())
-        .await?;
+    let (project, service) = match &args.parent {
+        Some(parent) => {
+            let project = parent_project(args.project.as_ref(), parent)?;
+            let service = services
+                .for_project(&project, args.space.space.as_ref())
+                .await?;
+            (project, service)
+        }
+        None => {
+            services
+                .for_project_or_default(args.project, args.space.space.as_ref())
+                .await?
+        }
+    };
     let result = service
         .list_issues(IssueListInput {
             project,
             status,
             assignees: args.assignee,
             keyword: args.keyword,
+            due,
+            parent: args.parent,
+            today: jiff::Zoned::now().date(),
             limit: limit(args.count, args.all),
         })
         .await?;
@@ -576,6 +607,26 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
     Ok(())
 }
 
+/// `--parent` を指定した一覧の対象プロジェクト。親の課題キーが決める。
+/// `--project` も指定されていて親のプロジェクトと違えばエラー
+fn parent_project(
+    project: Option<&ProjectKey>,
+    parent: &IssueKey,
+) -> Result<ProjectKey, BalomaError> {
+    let parent_project = parent.project_key();
+    match project {
+        Some(project) if project != parent_project => Err(BalomaError::invalid_request(
+            format!(
+                "--project {project} が親課題 {parent} のプロジェクト {parent_project} と異なります"
+            ),
+            Some(format!(
+                "子課題は親と同じプロジェクトにあります。--project を {parent_project} にするか、省略してください"
+            )),
+        )),
+        _ => Ok(parent_project.clone()),
+    }
+}
+
 async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let services = open_service(env, output)?;
     let service = services
@@ -592,12 +643,16 @@ async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), 
 }
 
 /// 作成・更新した課題。テキストでは課題キーだけを出す
-fn write_issue(output: &Output, issue: &Issue, service: &SpaceService) -> Result<(), BalomaError> {
+fn write_issue(
+    output: &Output,
+    issue: &IssueWithParent,
+    service: &SpaceService,
+) -> Result<(), BalomaError> {
     let space_url = service.space_url();
     output.write(
         Meta::none().in_space(Some(service.host())),
         || json::IssueJson::new(issue, space_url),
-        || vec![issue.issue_key.to_string()],
+        || vec![issue.issue.issue_key.to_string()],
     )
 }
 
@@ -948,7 +1003,7 @@ async fn attach_download(
 mod tests {
     use std::path::PathBuf;
 
-    use super::export_destination;
+    use super::{export_destination, parent_project};
     use crate::cli::Cli;
     use crate::environment::AppPaths;
     use crate::error::ErrorKind;
@@ -989,6 +1044,43 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         crate::cli::parse_from(args).map(|(cli, _)| cli)
+    }
+
+    #[test]
+    fn parent_decides_the_project() {
+        let parent = "PROJ-100".parse().unwrap();
+        let project = parent_project(None, &parent).unwrap();
+        assert_eq!(project.to_string(), "PROJ");
+
+        let same = "proj".parse().unwrap();
+        assert_eq!(
+            parent_project(Some(&same), &parent).unwrap().to_string(),
+            "PROJ"
+        );
+    }
+
+    #[test]
+    fn parent_project_mismatch_is_invalid_request() {
+        let parent = "PROJ-100".parse().unwrap();
+        let other = "OTHER".parse().unwrap();
+        let err = parent_project(Some(&other), &parent).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(err.message.contains("OTHER"));
+        assert!(err.message.contains("PROJ-100"));
+        assert!(err.hint.unwrap().contains("--project"));
+    }
+
+    #[test]
+    fn overdue_and_due_within_conflict_and_negative_days_are_rejected() {
+        let list = |extra: &[&str]| {
+            let mut args = vec!["baloma", "issue", "list"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        assert!(list(&["--overdue"]).is_ok());
+        assert!(list(&["--due-within", "0"]).is_ok());
+        assert!(list(&["--overdue", "--due-within", "7"]).is_err());
+        assert!(list(&["--due-within", "-1"]).is_err());
     }
 
     #[test]

@@ -1,5 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+
+use jiff::Span;
 
 use super::attachment::AttachmentOperation;
 use super::attachment::{registered_attachments, validate_attachment_files};
@@ -8,9 +10,9 @@ use super::{
     Limit, MAX_COUNT, ProjectKey, SpaceService, fetch_first,
 };
 use crate::client::{CustomFieldValues, IssueQuery, IssueWrite};
-use crate::error::{BalomaError, Reason};
+use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
-use crate::models::Issue;
+use crate::models::{Issue, IssueWithParent};
 use crate::resolver::{CustomFieldDef, CustomFieldType, ResolverKind, custom_field_item_id};
 
 const DEFAULT_PRIORITY: &str = "中";
@@ -21,7 +23,38 @@ pub(crate) struct IssueListInput {
     pub status: StatusFilter,
     pub assignees: Vec<String>,
     pub keyword: Option<String>,
+    pub due: Option<DueFilter>,
+    pub parent: Option<IssueKey>,
+    /// 期限の基準にする今日(ローカル日付)
+    pub today: jiff::civil::Date,
     pub limit: Limit,
+}
+
+/// 期限日の上限での絞り込み
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DueFilter {
+    /// 今日より前
+    Overdue,
+    /// 今日から指定日数後まで(期限切れを含む)
+    Within(u32),
+}
+
+impl DueFilter {
+    fn until(self, today: jiff::civil::Date) -> Result<jiff::civil::Date, BalomaError> {
+        let days = match self {
+            Self::Overdue => -1,
+            Self::Within(days) => i64::from(days),
+        };
+        Span::new()
+            .try_days(days)
+            .and_then(|span| today.checked_add(span))
+            .map_err(|_| {
+                BalomaError::invalid_request(
+                    "期限日の上限を計算できません",
+                    Some("--due-within の日数を小さくしてください".to_string()),
+                )
+            })
+    }
 }
 
 /// 状態での絞り込み
@@ -37,7 +70,7 @@ pub(crate) enum StatusFilter {
 
 #[derive(Debug, Clone)]
 pub(crate) struct IssueListResult {
-    pub issues: Vec<Issue>,
+    pub issues: Vec<IssueWithParent>,
     pub has_more: bool,
 }
 
@@ -140,14 +173,14 @@ pub(crate) struct CustomFieldAssignment {
 /// 課題の作成の結果。`unresolved_mentions` は変換できずに送った `@`
 #[derive(Debug, Clone)]
 pub(crate) struct IssueWriteResult {
-    pub issue: Issue,
+    pub issue: IssueWithParent,
     pub unresolved_mentions: Vec<Unresolved>,
 }
 
 /// 課題の更新の結果。直し方が違うため、変換できなかった `@` を説明とコメントで分ける
 #[derive(Debug, Clone)]
 pub(crate) struct IssueUpdateResult {
-    pub issue: Issue,
+    pub issue: IssueWithParent,
     pub unresolved_mentions: Vec<Unresolved>,
     pub comment_unresolved_mentions: Vec<Unresolved>,
 }
@@ -171,9 +204,21 @@ impl SpaceService {
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
         let mut query = IssueQuery {
-            project_id,
+            project_id: Some(project_id),
             ..Default::default()
         };
+
+        // 親の ID が要る。結果の親の解決にも使い回す
+        let parent = match &input.parent {
+            Some(key) => Some(self.fetch_issue(key).await?),
+            None => None,
+        };
+        if let Some(parent) = &parent {
+            query.parent_issue_ids.push(parent.id);
+        }
+        if let Some(due) = input.due {
+            query.due_date_until = Some(due.until(input.today)?);
+        }
 
         match &input.status {
             StatusFilter::NotDone => {
@@ -213,7 +258,7 @@ impl SpaceService {
 
         let count = match input.limit {
             Limit::All => {
-                let issues = self.fetch_all_issues(&query).await?;
+                let issues = self.fetch_all_issues(&query, parent.as_ref()).await?;
                 return Ok(IssueListResult {
                     issues,
                     has_more: false,
@@ -239,12 +284,77 @@ impl SpaceService {
             },
         )
         .await?;
+        let issues = self.attach_parents(issues, parent.as_ref()).await?;
         tracing::debug!(count = issues.len(), has_more, "issues listed");
 
         Ok(IssueListResult { issues, has_more })
     }
 
-    async fn fetch_all_issues(&self, base: &IssueQuery) -> Result<Vec<Issue>, BalomaError> {
+    /// 課題に親の課題キーを付ける。親の ID は重複を除き、結果に含まれる課題は再利用して、
+    /// 残りを課題一覧 API の `id[]` でまとめて取得する。1ページ分(最大100件)を渡すこと。
+    /// `known` は取得済みの課題で、親として再利用する
+    async fn attach_parents(
+        &self,
+        issues: Vec<Issue>,
+        known: Option<&Issue>,
+    ) -> Result<Vec<IssueWithParent>, BalomaError> {
+        let mut keys: HashMap<u64, IssueKey> = issues
+            .iter()
+            .chain(known)
+            .map(|issue| (issue.id, issue.issue_key.clone()))
+            .collect();
+        let mut missing: Vec<u64> = Vec::new();
+        for id in issues.iter().filter_map(|issue| issue.parent_issue_id) {
+            if !keys.contains_key(&id) && !missing.contains(&id) {
+                missing.push(id);
+            }
+        }
+        if !missing.is_empty() {
+            let query = IssueQuery {
+                issue_ids: missing,
+                count: Some(MAX_COUNT),
+                ..Default::default()
+            };
+            for parent in self.client.get_issues(&query).await? {
+                keys.insert(parent.id, parent.issue_key);
+            }
+        }
+
+        issues
+            .into_iter()
+            .map(|issue| {
+                let parent = match issue.parent_issue_id {
+                    Some(id) => Some(keys.get(&id).cloned().ok_or_else(|| parent_not_found(id))?),
+                    None => None,
+                };
+                Ok(IssueWithParent { issue, parent })
+            })
+            .collect()
+    }
+
+    /// 課題の親の課題キーを取得して組にする。
+    /// 親は子と同じプロジェクトにあるので、子の権限検査が済んでいれば検査は要らない
+    pub(super) async fn with_parent(&self, issue: Issue) -> Result<IssueWithParent, BalomaError> {
+        let parent = match issue.parent_issue_id {
+            Some(id) => Some(self.fetch_parent_key(id).await?),
+            None => None,
+        };
+        Ok(IssueWithParent { issue, parent })
+    }
+
+    async fn fetch_parent_key(&self, parent_id: u64) -> Result<IssueKey, BalomaError> {
+        match self.client.get_issue_by_id(parent_id).await {
+            Ok(parent) => Ok(parent.issue_key),
+            Err(err) if err.kind == ErrorKind::NotFound => Err(parent_not_found(parent_id)),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn fetch_all_issues(
+        &self,
+        base: &IssueQuery,
+        known_parent: Option<&Issue>,
+    ) -> Result<Vec<IssueWithParent>, BalomaError> {
         let mut all = Vec::new();
         let mut offset = 0u32;
         let mut pages = 0u32;
@@ -258,7 +368,7 @@ impl SpaceService {
 
             let batch = self.client.get_issues(&query).await?;
             let batch_len = batch.len();
-            all.extend(batch);
+            all.extend(self.attach_parents(batch, known_parent).await?);
             pages += 1;
 
             if batch_len < MAX_COUNT as usize {
@@ -272,9 +382,13 @@ impl SpaceService {
     }
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
-    pub(crate) async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
+    pub(crate) async fn get_issue(
+        &self,
+        issue_key: &IssueKey,
+    ) -> Result<IssueWithParent, BalomaError> {
         self.check_project(issue_key.project_key(), &[ISSUE_READ])?;
-        self.fetch_issue(issue_key).await
+        let issue = self.fetch_issue(issue_key).await?;
+        self.with_parent(issue).await
     }
 
     /// 権限を検査せずに課題を取得する。`--parent` の解決など、書き込みに伴う内部の読み取りに使う。
@@ -333,8 +447,15 @@ impl SpaceService {
             )?;
         }
         tracing::debug!(issue = %created.issue_key, "issue created");
+        let parent = match &input.fields.parent {
+            Some(Clearable::Set(key)) => Some(key.clone()),
+            _ => None,
+        };
         Ok(IssueWriteResult {
-            issue: created,
+            issue: IssueWithParent {
+                issue: created,
+                parent,
+            },
             unresolved_mentions,
         })
     }
@@ -359,6 +480,16 @@ impl SpaceService {
         }
         self.check_project(&project_key, &required)?;
         validate_attachment_files(attachment_paths).await?;
+
+        // 書き込みのあとに失敗すると再試行で二重に書き込まれるので、親の課題キーは先に決める
+        let parent = match &input.fields.parent {
+            Some(Clearable::Set(key)) => Some(key.clone()),
+            Some(Clearable::Clear) => None,
+            None => {
+                let current = self.fetch_issue(&issue_key).await?;
+                self.with_parent(current).await?.parent
+            }
+        };
 
         let issue_type_id = match &input.issue_type {
             Some(name) => Some(
@@ -433,7 +564,7 @@ impl SpaceService {
             )?;
         }
         Ok(IssueUpdateResult {
-            issue,
+            issue: IssueWithParent { issue, parent },
             unresolved_mentions,
             comment_unresolved_mentions,
         })
@@ -608,6 +739,18 @@ fn custom_field_value(field: &CustomFieldDef, value: &str) -> Result<String, Bal
     }
 }
 
+/// 課題が持つ親の ID から親を取得できなかったときのエラー
+fn parent_not_found(parent_id: u64) -> BalomaError {
+    BalomaError::new(
+        ErrorKind::NotFound,
+        format!("親課題を取得できません: 課題 ID {parent_id}"),
+        Some(
+            "親課題が削除されたか、参照できない可能性があります。Backlog の画面で確認してください"
+                .to_string(),
+        ),
+    )
+}
+
 /// 課題の更新で、変更する属性が1つもないときのエラー
 fn no_changes_error() -> BalomaError {
     BalomaError::invalid_request(
@@ -694,6 +837,9 @@ mod tests {
             status,
             assignees: vec![],
             keyword: None,
+            due: None,
+            parent: None,
+            today: jiff::civil::date(2026, 10, 16),
             limit,
         }
     }
@@ -1052,7 +1198,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(issue.issue.issue_key.to_string(), "PROJ-99");
+        assert_eq!(issue.issue.issue.issue_key.to_string(), "PROJ-99");
         mock.assert();
     }
 
@@ -1319,6 +1465,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_clears_list_attrs_without_lookup() {
         let server = MockServer::start();
+        mock_current_issue(&server);
         let service = service_for(&server);
 
         let mock = server.mock(|when, then| {
@@ -1465,6 +1612,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_with_only_attach_is_a_change() {
         let server = MockServer::start();
+        mock_current_issue(&server);
         let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
@@ -1498,6 +1646,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_sends_comment_and_attachment_in_one_request() {
         let server = MockServer::start();
+        mock_current_issue(&server);
         let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
@@ -1529,6 +1678,7 @@ mod tests {
     async fn update_issue_rejects_unregistered_attachment() {
         // 既存の添付だけが残り、送った添付が黙って無視された場合
         let server = MockServer::start();
+        mock_current_issue(&server);
         let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
         server.mock(|when, then| {
@@ -1553,5 +1703,474 @@ mod tests {
         assert!(err.message.contains("課題 PROJ-99 は更新しましたが"));
         assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
         assert_attach_retry_hint(&err, "PROJ-99");
+    }
+
+    fn date(year: i16, month: i8, day: i8) -> jiff::civil::Date {
+        jiff::civil::date(year, month, day)
+    }
+
+    #[test]
+    fn due_filter_computes_upper_bound_from_today() {
+        let cases = [
+            (DueFilter::Overdue, date(2026, 10, 16), date(2026, 10, 15)),
+            (DueFilter::Within(0), date(2026, 10, 16), date(2026, 10, 16)),
+            (DueFilter::Within(7), date(2026, 10, 16), date(2026, 10, 23)),
+            (DueFilter::Overdue, date(2026, 11, 1), date(2026, 10, 31)),
+            (DueFilter::Within(7), date(2026, 10, 28), date(2026, 11, 4)),
+            (DueFilter::Overdue, date(2027, 1, 1), date(2026, 12, 31)),
+            (DueFilter::Within(10), date(2026, 12, 28), date(2027, 1, 7)),
+            (DueFilter::Within(1), date(2028, 2, 28), date(2028, 2, 29)),
+        ];
+        for (filter, today, expected) in cases {
+            assert_eq!(filter.until(today).unwrap(), expected, "{filter:?} {today}");
+        }
+    }
+
+    #[test]
+    fn due_filter_rejects_overflowing_days() {
+        let err = DueFilter::Within(u32::MAX)
+            .until(date(2026, 10, 16))
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn list_issues_sends_due_date_until() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let service = service_for(&server);
+
+        let overdue = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("projectId[]", "1")
+                .query_param("dueDateUntil", "2026-10-15");
+            then.status(200).json_body(json!([]));
+        });
+        let mut input = list_input(StatusFilter::Any, first(20));
+        input.due = Some(DueFilter::Overdue);
+        service.list_issues(input).await.unwrap();
+        overdue.assert();
+
+        let within = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("projectId[]", "1")
+                .query_param("dueDateUntil", "2026-10-23");
+            then.status(200).json_body(json!([]));
+        });
+        let mut input = list_input(StatusFilter::Any, first(20));
+        input.due = Some(DueFilter::Within(7));
+        service.list_issues(input).await.unwrap();
+        within.assert();
+    }
+
+    fn with_parent_id(key: &str, id: u64, parent_id: Option<u64>) -> serde_json::Value {
+        let mut issue = issue_json(key, id);
+        issue["parentIssueId"] = json!(parent_id);
+        issue
+    }
+
+    /// 親の取得に使う課題一覧の呼び出し(`id[]` と `count` だけを送る)
+    fn parent_lookup_mock<'a>(
+        server: &'a MockServer,
+        ids: &[&str],
+        found: serde_json::Value,
+    ) -> httpmock::Mock<'a> {
+        server.mock(|when, then| {
+            let mut when = when
+                .method(GET)
+                .path("/api/v2/issues")
+                .query_param("count", "100")
+                .is_true(|req| {
+                    let uri = req.uri();
+                    let query = uri.query().unwrap_or_default();
+                    !query.contains("projectId")
+                        && !query.contains("statusId")
+                        && !query.contains("dueDateUntil")
+                        && !query.contains("parentIssueId")
+                });
+            for id in ids {
+                when = when.query_param("id[]", *id);
+            }
+            then.status(200).json_body(found);
+        })
+    }
+
+    #[tokio::test]
+    async fn list_issues_resolves_parents_in_one_request_and_reuses_listed_issues() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let service = service_for(&server);
+
+        // 課題2の親は結果内の課題1。課題3と4は同じ親7、課題5の親は8
+        let issues = json!([
+            with_parent_id("PROJ-1", 1, None),
+            with_parent_id("PROJ-2", 2, Some(1)),
+            with_parent_id("PROJ-3", 3, Some(7)),
+            with_parent_id("PROJ-4", 4, Some(7)),
+            with_parent_id("PROJ-5", 5, Some(8)),
+        ]);
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("projectId[]", "1")
+                .query_param("offset", "0");
+            then.status(200).json_body(issues);
+        });
+        let lookup = parent_lookup_mock(
+            &server,
+            &["7", "8"],
+            json!([issue_json("PROJ-70", 7), issue_json("PROJ-80", 8)]),
+        );
+
+        let result = service
+            .list_issues(list_input(StatusFilter::Any, first(20)))
+            .await
+            .unwrap();
+
+        let parents: Vec<Option<String>> = result
+            .issues
+            .iter()
+            .map(|i| i.parent.as_ref().map(ToString::to_string))
+            .collect();
+        assert_eq!(
+            parents,
+            [
+                None,
+                Some("PROJ-1".to_string()),
+                Some("PROJ-70".to_string()),
+                Some("PROJ-70".to_string()),
+                Some("PROJ-80".to_string()),
+            ]
+        );
+        lookup.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn list_issues_skips_parent_lookup_when_all_parents_are_listed() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let service = service_for(&server);
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("projectId[]", "1");
+            then.status(200).json_body(json!([
+                with_parent_id("PROJ-1", 1, None),
+                with_parent_id("PROJ-2", 2, Some(1)),
+            ]));
+        });
+        let lookup = parent_lookup_mock(&server, &["1"], json!([]));
+
+        let result = service
+            .list_issues(list_input(StatusFilter::Any, first(20)))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            result.issues[1].parent.as_ref().unwrap().to_string(),
+            "PROJ-1"
+        );
+        lookup.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn list_issues_fails_when_parent_is_not_returned() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let service = service_for(&server);
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("projectId[]", "1");
+            then.status(200)
+                .json_body(json!([with_parent_id("PROJ-3", 3, Some(7))]));
+        });
+        parent_lookup_mock(&server, &["7"], json!([]));
+
+        let err = service
+            .list_issues(list_input(StatusFilter::Any, first(20)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::NotFound);
+        assert!(err.message.contains("親課題を取得できません"));
+    }
+
+    #[tokio::test]
+    async fn list_issues_all_resolves_parents_per_page() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let service = service_for(&server);
+
+        let page1: Vec<_> = (1..=100_u64)
+            .map(|i| with_parent_id(&format!("PROJ-{i}"), i, Some(1000)))
+            .collect();
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("projectId[]", "1")
+                .query_param("offset", "0");
+            then.status(200).json_body(json!(page1));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("projectId[]", "1")
+                .query_param("offset", "100");
+            then.status(200)
+                .json_body(json!([with_parent_id("PROJ-101", 101, Some(2000))]));
+        });
+        let first_lookup =
+            parent_lookup_mock(&server, &["1000"], json!([issue_json("PROJ-1000", 1000)]));
+        let second_lookup =
+            parent_lookup_mock(&server, &["2000"], json!([issue_json("PROJ-2000", 2000)]));
+
+        let result = service
+            .list_issues(list_input(StatusFilter::Any, Limit::All))
+            .await
+            .unwrap();
+
+        assert_eq!(result.issues.len(), 101);
+        assert_eq!(
+            result.issues[0].parent.as_ref().unwrap().to_string(),
+            "PROJ-1000"
+        );
+        assert_eq!(
+            result.issues[100].parent.as_ref().unwrap().to_string(),
+            "PROJ-2000"
+        );
+        first_lookup.assert_calls(1);
+        second_lookup.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn list_issues_with_parent_filters_children_and_reuses_parent() {
+        let server = MockServer::start();
+        project_mocks(&server);
+        let service = service_for(&server);
+
+        let parent = server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-100");
+            then.status(200).json_body(issue_json("PROJ-100", 100));
+        });
+        let children = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues")
+                .query_param("projectId[]", "1")
+                .query_param("parentIssueId[]", "100");
+            then.status(200).json_body(json!([
+                with_parent_id("PROJ-101", 101, Some(100)),
+                with_parent_id("PROJ-102", 102, Some(100)),
+            ]));
+        });
+        let lookup = parent_lookup_mock(&server, &["100"], json!([]));
+
+        let mut input = list_input(StatusFilter::Any, first(20));
+        input.parent = Some(ik("PROJ-100"));
+        let result = service.list_issues(input).await.unwrap();
+
+        assert_eq!(result.issues.len(), 2);
+        assert!(
+            result
+                .issues
+                .iter()
+                .all(|i| i.parent.as_ref().unwrap().to_string() == "PROJ-100")
+        );
+        parent.assert();
+        children.assert();
+        lookup.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn get_issue_fetches_parent_key_by_id() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-101");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-101", 101, Some(100)));
+        });
+        let parent = server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/100");
+            then.status(200).json_body(issue_json("PROJ-100", 100));
+        });
+
+        let issue = service.get_issue(&ik("PROJ-101")).await.unwrap();
+
+        assert_eq!(issue.parent.unwrap().to_string(), "PROJ-100");
+        parent.assert();
+    }
+
+    #[tokio::test]
+    async fn get_issue_without_parent_makes_no_extra_request() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-1");
+            then.status(200).json_body(issue_json("PROJ-1", 1));
+        });
+
+        let issue = service.get_issue(&ik("PROJ-1")).await.unwrap();
+
+        assert!(issue.parent.is_none());
+    }
+
+    #[tokio::test]
+    async fn get_issue_fails_when_parent_is_not_found() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-101");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-101", 101, Some(100)));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/100");
+            then.status(404)
+                .json_body(json!({"errors": [{"message": "No issue.", "code": 6}]}));
+        });
+
+        let err = service.get_issue(&ik("PROJ-101")).await.unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::NotFound);
+        assert!(err.message.contains("親課題を取得できません"));
+    }
+
+    #[tokio::test]
+    async fn update_issue_resolves_current_parent_before_writing() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-99");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/100");
+            then.status(200).json_body(issue_json("PROJ-100", 100));
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
+        });
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
+        patch.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_does_not_write_when_current_parent_cannot_be_resolved() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-99");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/100");
+            then.status(404)
+                .json_body(json!({"errors": [{"message": "No issue.", "code": 6}]}));
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        let err = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap_err();
+
+        assert!(err.message.contains("親課題を取得できません"));
+        patch.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn update_issue_with_parent_option_skips_current_issue_fetch() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let current = server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(created_issue_json());
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-50");
+            then.status(200).json_body(issue_json("PROJ-50", 50));
+        });
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("parentIssueId", "50");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-99", 99, Some(50)));
+        });
+
+        let set = service
+            .update_issue(update_input(IssueFields {
+                parent: Some(Clearable::Set(ik("PROJ-50"))),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        assert_eq!(set.issue.parent.unwrap().to_string(), "PROJ-50");
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("parentIssueId", "");
+            then.status(200).json_body(created_issue_json());
+        });
+        let cleared = service
+            .update_issue(update_input(IssueFields {
+                parent: Some(Clearable::Clear),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        assert!(cleared.issue.parent.is_none());
+
+        current.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn create_issue_returns_input_parent_key() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let service = service_for(&server);
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-100");
+            then.status(200).json_body(issue_json("PROJ-100", 100));
+        });
+        server.mock(|when, then| {
+            when.method(POST).path("/api/v2/issues");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
+        });
+
+        let result = service
+            .create_issue(create_input(IssueFields {
+                parent: Some(Clearable::Set(ik("PROJ-100"))),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
+
+        let result = service
+            .create_issue(create_input(IssueFields::default()))
+            .await
+            .unwrap();
+        assert!(result.issue.parent.is_none());
     }
 }
