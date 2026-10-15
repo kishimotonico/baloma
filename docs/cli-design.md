@@ -32,7 +32,7 @@ baloma
 - 課題は `PROJ-123` 形式の課題キーで指定する
 - プロジェクトは `--project PROJ` で指定する。設定の既定プロジェクトがあれば省略できる
 - スペースは通常プロジェクトキーから自動で決まる。決まらないときだけ `--space <ホスト>` で指定する(後述のスペースの決め方を参照)
-- ステータス・種別・優先度・担当者・カスタム属性は名前で指定でき、API が要求する ID には内部で解決する。担当者は名前のほか、ログイン ID(`userId`)または Nulab アカウントの `uniqueId` でも指定できる
+- ステータス・種別・優先度・担当者・カスタム属性は名前で指定でき、API が要求する ID には内部で解決する。担当者は名前のほか、ログイン ID(`userId`)、Nulab アカウントの `uniqueId`、数値のユーザー ID(JSON 出力の `id`)でも指定できる。数字だけの値はこれらすべてと照合し、別々のユーザーに一致したら曖昧さのエラーにする
 - 終了コードで成否を判別でき、エラー種別ごとにコードを分ける
 - エラーメッセージは「何が足りず、どうすれば直るか」を含め、エージェントが自力で復旧判断できるようにする。名前で指定する項目は誤った名前に有効な候補を列挙し、`--help` でもその旨を案内する(選択肢の事前調査を不要にするため)
 - `--verbose` で詳細な診断ログを stderr に出す。通常時もファイルへのログは常時記録する(後述のログを参照)
@@ -128,16 +128,26 @@ baloma issue list --project PROJ --include-done  # 完了扱いの課題も含�
 baloma issue list --project PROJ --status 未対応 --assignee @me
 baloma issue list --project PROJ --keyword "ログイン" --json
 baloma issue list --project PROJ --all  # 自動ページングで全件取得
+baloma issue list --project PROJ --overdue        # 期限切れ
+baloma issue list --project PROJ --due-within 7   # 期限が7日後まで(期限切れを含む)
+baloma issue list --parent PROJ-100               # 子課題
 
 # 詳細表示
 baloma issue view PROJ-123
 baloma issue view PROJ-123 --json
 
-# コメント
+# コメント(既定では本文のあるコメントだけ)
 baloma issue comment list PROJ-123
+baloma issue comment list PROJ-123 --full  # 操作履歴だけのコメントと変更内容も含める
 ```
 
 既定で完了扱いの課題を除くのは、「未完了の課題」という最頻の問いをオプションなしで表現するためです。完了扱いの範囲は設定 `done_statuses`([config.md](config.md))で決まり、`--status` 明示時はその指定だけが適用されます(`--include-done` との併用はエラー)。
+
+`--overdue` は期限日が今日より前、`--due-within <N>` は期限日が今日から N 日後まで(期限切れを含む。0 なら今日まで)の課題に絞ります。日付の計算をエージェントに任せないためのオプションで、どちらも期限日の上限を決めるので排他です。期限日のない課題は含めません。「今日」は実行環境のローカル日付で、コマンドの開始時に一度だけ決めます。N に負の数を渡すとエラーです。
+
+`--parent` は親の課題キーを受け、その直接の子課題に絞ります(孫課題は含めません)。対象プロジェクトは親の課題キーから決まり、既定プロジェクトは使いません。`--project` も指定して親のプロジェクトと違えばエラーです。
+
+`comment list` は既定で本文のないコメント(状態変更や添付だけの操作履歴)を省きます。`--full` を付けると省いたコメントも含め、すべてのコメントに変更内容を付けます。ただし説明の変更は値を省き、変更があったことだけを示します(全文は `export --full` で取得します)。ページングは API から取得したコメントを単位とし、省いた件数を JSON では `meta.omittedCount`、テキストでは stderr の注記で伝えます。取得した範囲がすべて操作履歴なら、`data` が空で `meta.hasMore` が `true` になりえます。`--all` は全件を取得してから省きます。
 
 一覧の既定は20件で、`--count` で1〜100件(API の上限)を指定できます。`--all` は内部でページングを繰り返して全件を取得します(`--count` と排他)。続きがある場合は JSON では `meta.hasMore`、テキストでは stderr の注記で伝え、エージェントが「全件見た」と誤解しないようにします。
 
@@ -274,6 +284,7 @@ type: バグ
 status: 処理中
 assignee: 山田太郎
 due: 2026-09-30
+parent: PROJ-100
 url: https://example.backlog.com/view/PROJ-123
 attachments:
   - attachments/12345_画面設計.png
@@ -303,8 +314,28 @@ attachments:
 出力する情報は「1行に収まる属性は既定で出し、ブロックごと増えるノイズは既定で省く」という基準で、AI エージェントの作業に必要なものに絞ります。
 
 - コメントのマーカー属性は通し番号/総数・id・author・created(添付があれば attachments)。id はコメントのパーマリンク(`…/view/PROJ-123#comment-67890`)を人間に伝えるときに使い、通し番号/総数は部分読みの位置把握に使う
-- 本文のないコメント(状態変更や期日変更など、操作履歴だけのコメント)は既定では省略する
-- `--full` を指定すると、省略したコメントも変更内容付きで含める
+- 本文のないコメント(状態変更や添付など、操作履歴だけのコメント)は既定では省略する
+- `--full` を指定すると、省略したコメントも含め、すべてのコメントに変更内容を付ける。`comment list --full` と違い値を省かず、説明の変更も前後の全文を残す。意図しない上書きから説明を復元するときに使う
+
+変更内容はコメント本文の後ろに置き、1行に収まる変更は `項目: 変更前 → 変更後` で書きます。説明の変更は前後をマーカーで区切ったブロックにし、原文を無加工で入れます。値が空のときは `<!-- baloma:change field=description before empty -->` のように属性で示します。
+
+```markdown
+<!-- baloma:comment 3/5 id=67891 author=山田太郎 created=2026-08-02T09:30 -->
+
+説明を整理しました。
+
+<!-- baloma:changes -->
+
+status: 処理中 → 処理済み
+
+<!-- baloma:change field=description before -->
+
+本番環境でログイン時に 500 エラーが発生する。
+
+<!-- baloma:change field=description after -->
+
+本番環境でログイン時に 500 エラーが発生する(再現率 100%)。
+```
 
 ### 完全性の保証
 
@@ -378,7 +409,8 @@ baloma stats --json
 - 値のない項目もキーは省かず、`null` か空の配列を入れる
 - ユーザー(担当者・作成者など)はどこでも `{"id", "userId", "uniqueId", "name"}`。`userId` と `uniqueId` は持たないアカウントでは `null`
 - 課題の種別・状態・優先度・カテゴリー・マイルストーン・発生バージョン・完了理由は名前で返す。カスタム属性は `{"name", "value"}` の配列で、値は `--field` と同じ表記(リスト系は項目名、複数なら配列)
-- コメントは `comment list` / `add` / `edit` で同じ形(`id`・`content`・`createdUser`・`created`・`updated`・`permalink`・`attachments`)。`attachments` はそのコメントで添付したファイルの `{"id", "name"}`
+- 親課題は課題キーの `parent` で返す。親を取得できなければ `null` にせず、コマンド全体をエラーにする
+- コメントは `comment list` / `add` / `edit` で同じ形(`id`・`content`・`createdUser`・`created`・`updated`・`permalink`・`attachments`・`changeLog`)。`attachments` はそのコメントで添付したファイルの `{"id", "name"}`。`changeLog` は `comment list --full` のときだけ変更の配列(変更がなければ `[]`)で、それ以外は `null`。各変更は `{"field", "originalValue", "newValue", "valuesOmitted"}` で、説明のように値を省いた変更は値が `null`、`valuesOmitted` が `true`
 
 ## エラー出力
 
