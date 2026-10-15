@@ -9,7 +9,7 @@ use super::SpaceStatus;
 use crate::config::ConfigSource;
 use crate::issue_key::IssueKey;
 use crate::models::{
-    Attachment, AttachmentInfo, ChangeLogEntry, Comment, CustomField, Issue, User,
+    Attachment, AttachmentInfo, ChangeLogEntry, Comment, CustomField, IssueWithParent, User,
 };
 use crate::permission::{
     LayerPermissions, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget,
@@ -51,13 +51,15 @@ pub(crate) struct IssueSummaryJson {
     assignee: Option<UserJson>,
     start_date: Option<String>,
     due_date: Option<String>,
+    parent: Option<String>,
     created: String,
     updated: String,
     url: String,
 }
 
 impl IssueSummaryJson {
-    pub(crate) fn new(issue: &Issue, space_url: &str) -> Self {
+    pub(crate) fn new(issue_with_parent: &IssueWithParent, space_url: &str) -> Self {
+        let IssueWithParent { issue, parent } = issue_with_parent;
         Self {
             id: issue.id,
             key: issue.issue_key.to_string(),
@@ -68,6 +70,7 @@ impl IssueSummaryJson {
             assignee: issue.assignee.as_ref().map(UserJson::from),
             start_date: issue.start_date.clone(),
             due_date: issue.due_date.clone(),
+            parent: parent.as_ref().map(ToString::to_string),
             created: issue.created.clone(),
             updated: issue.updated.clone(),
             url: issue.issue_key.url(space_url),
@@ -85,7 +88,6 @@ pub(crate) struct IssueJson {
     milestone: Vec<String>,
     versions: Vec<String>,
     resolution: Option<String>,
-    parent_issue_id: Option<u64>,
     estimated_hours: Option<f64>,
     actual_hours: Option<f64>,
     created_user: UserJson,
@@ -95,15 +97,15 @@ pub(crate) struct IssueJson {
 }
 
 impl IssueJson {
-    pub(crate) fn new(issue: &Issue, space_url: &str) -> Self {
+    pub(crate) fn new(issue_with_parent: &IssueWithParent, space_url: &str) -> Self {
+        let issue = &issue_with_parent.issue;
         Self {
-            summary: IssueSummaryJson::new(issue, space_url),
+            summary: IssueSummaryJson::new(issue_with_parent, space_url),
             description: issue.description.clone(),
             category: issue.category.iter().map(|c| c.name.clone()).collect(),
             milestone: issue.milestone.iter().map(|v| v.name.clone()).collect(),
             versions: issue.versions.iter().map(|v| v.name.clone()).collect(),
             resolution: issue.resolution.as_ref().map(|r| r.name.clone()),
-            parent_issue_id: issue.parent_issue_id,
             estimated_hours: issue.estimated_hours,
             actual_hours: issue.actual_hours,
             created_user: (&issue.created_user).into(),
@@ -462,8 +464,16 @@ mod tests {
 
     use super::*;
     use crate::models::{
-        Category, ChangeLogEntry, IssueType, NulabAccount, Priority, Resolution, Status, Version,
+        Category, ChangeLogEntry, Issue, IssueType, NulabAccount, Priority, Resolution, Status,
+        Version,
     };
+
+    fn with_parent(issue: Issue, parent: Option<&str>) -> IssueWithParent {
+        IssueWithParent {
+            issue,
+            parent: parent.map(|key| key.parse().unwrap()),
+        }
+    }
 
     fn user(id: u64, user_id: Option<&str>, name: &str) -> User {
         User {
@@ -545,7 +555,11 @@ mod tests {
 
     #[test]
     fn issue_summary_has_user_assignee_and_url() {
-        let value = serde_json::to_value(IssueSummaryJson::new(&sample_issue(), SPACE)).unwrap();
+        let value = serde_json::to_value(IssueSummaryJson::new(
+            &with_parent(sample_issue(), Some("PROJ-10")),
+            SPACE,
+        ))
+        .unwrap();
 
         assert_eq!(
             value,
@@ -559,6 +573,7 @@ mod tests {
                 "assignee": {"id": 2, "userId": "yamada", "uniqueId": null, "name": "山田太郎"},
                 "startDate": "2026-08-01",
                 "dueDate": "2026-09-30",
+                "parent": "PROJ-10",
                 "created": "2026-07-23T06:10:15Z",
                 "updated": "2026-07-30T08:09:49Z",
                 "url": "https://example.backlog.com/view/PROJ-123",
@@ -568,14 +583,19 @@ mod tests {
 
     #[test]
     fn issue_detail_maps_names_and_keeps_empty_values() {
-        let value = serde_json::to_value(IssueJson::new(&sample_issue(), SPACE)).unwrap();
+        let value = serde_json::to_value(IssueJson::new(
+            &with_parent(sample_issue(), Some("PROJ-10")),
+            SPACE,
+        ))
+        .unwrap();
         assert_eq!(value["key"], "PROJ-123");
         assert_eq!(value["description"], "本番環境で 500 エラー");
         assert_eq!(value["category"], json!(["UI"]));
         assert_eq!(value["milestone"], json!(["M1"]));
         assert_eq!(value["versions"], json!(["v1.0"]));
         assert_eq!(value["resolution"], "対応済み");
-        assert_eq!(value["parentIssueId"], 10);
+        assert_eq!(value["parent"], "PROJ-10");
+        assert!(value.get("parentIssueId").is_none());
         assert_eq!(value["createdUser"]["userId"], "admin");
         assert_eq!(
             value["attachments"],
@@ -587,8 +607,9 @@ mod tests {
         issue.category.clear();
         issue.resolution = None;
         issue.attachments.clear();
-        let value = serde_json::to_value(IssueJson::new(&issue, SPACE)).unwrap();
+        let value = serde_json::to_value(IssueJson::new(&with_parent(issue, None), SPACE)).unwrap();
         assert_eq!(value["assignee"], json!(null));
+        assert_eq!(value["parent"], json!(null));
         assert_eq!(value["category"], json!([]));
         assert_eq!(value["resolution"], json!(null));
         assert_eq!(value["attachments"], json!([]));
@@ -615,7 +636,7 @@ mod tests {
         })
         .collect();
 
-        let value = serde_json::to_value(IssueJson::new(&issue, SPACE)).unwrap();
+        let value = serde_json::to_value(IssueJson::new(&with_parent(issue, None), SPACE)).unwrap();
         assert_eq!(
             value["customFields"],
             json!([

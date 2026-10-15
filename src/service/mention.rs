@@ -97,6 +97,7 @@ mod tests {
         rule: &str,
         users: serde_json::Value,
     ) -> MentionMocks<'a> {
+        mock_current_issue(server);
         let project = server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v2/projects/PROJ")
@@ -473,6 +474,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_with_only_comment_sends_comment_and_notify() {
         let server = MockServer::start();
+        mock_current_issue(&server);
         notify_user_mocks(&server);
         let service = service_for(&server);
 
@@ -571,6 +573,7 @@ mod tests {
     #[tokio::test]
     async fn update_issue_sends_notified_users_with_changes() {
         let server = MockServer::start();
+        mock_current_issue(&server);
         notify_user_mocks(&server);
         let service = service_for(&server);
 

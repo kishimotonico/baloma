@@ -438,6 +438,78 @@ fn issue_list_count_100_reports_no_more_at_exact_boundary() {
 }
 
 #[test]
+fn issue_view_shows_parent_issue_key() {
+    let home = TestHome::new("issue_view_shows_parent_issue_key");
+    let server = common::start_mock_server();
+
+    let mut child = issue_json("PROJ-101", "子課題", "未対応", None);
+    child["id"] = json!(101);
+    child["parentIssueId"] = json!(100);
+    server.mock(|when, then| {
+        when.method(GET).path("/api/v2/issues/PROJ-101");
+        then.status(200).json_body(child);
+    });
+    let mut parent = issue_json("PROJ-100", "親課題", "未対応", None);
+    parent["id"] = json!(100);
+    server.mock(|when, then| {
+        when.method(GET).path("/api/v2/issues/100");
+        then.status(200).json_body(parent);
+    });
+
+    let text = baloma(&home)
+        .args(["issue", "view", "PROJ-101"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("parent: PROJ-100"));
+
+    let json_output = baloma(&home)
+        .args(["issue", "view", "PROJ-101", "--json"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+    let parsed: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&json_output.stdout).trim()).unwrap();
+    assert_eq!(parsed["data"]["parent"], "PROJ-100");
+    assert!(parsed["data"].get("parentIssueId").is_none());
+}
+
+#[test]
+fn issue_list_parent_with_other_project_is_invalid_request() {
+    let home = TestHome::new("issue_list_parent_with_other_project_is_invalid_request");
+    let server = common::start_mock_server();
+
+    let output = baloma(&home)
+        .args([
+            "--json",
+            "issue",
+            "list",
+            "--project",
+            "OTHER",
+            "--parent",
+            "PROJ-100",
+        ])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let parsed: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&output.stderr).trim()).unwrap();
+    assert_eq!(parsed["error"]["code"], "invalid_request");
+    assert!(
+        parsed["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--project")
+    );
+}
+
+#[test]
 fn issue_view_text_and_json() {
     let home = TestHome::new("issue_view_text_and_json");
     let server = common::start_mock_server();
@@ -1076,6 +1148,13 @@ fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
 
 fn write_project_mocks(server: &MockServer) {
     project_mocks(server);
+    // issue update は書き込みの前に現在の課題を取得する
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-99")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(created_issue_response());
+    });
     server.mock(|when, then| {
         when.method(GET)
             .path("/api/v2/priorities")
@@ -1190,7 +1269,7 @@ fn issue_create_text_and_json() {
 fn issue_update_text_and_json() {
     let home = TestHome::new("issue_update_text_and_json");
     let server = common::start_mock_server();
-    project_mocks(&server);
+    write_project_mocks(&server);
 
     let mut updated = created_issue_response();
     updated["summary"] = json!("修正版タイトル");

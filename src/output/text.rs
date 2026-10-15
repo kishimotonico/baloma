@@ -5,7 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::SpaceStatus;
 use crate::config::ConfigSource;
-use crate::models::{Attachment, Comment, Issue};
+use crate::models::{Attachment, Comment, IssueWithParent};
 use crate::permission::{
     LayerSource, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget, Resource,
     all_permissions,
@@ -25,10 +25,10 @@ pub(crate) fn sanitize_single_line(text: &str) -> String {
 }
 
 /// 一覧のテキスト表示。1行1課題のタブ区切り。
-pub(crate) fn issue_list_lines(issues: &[Issue]) -> Vec<String> {
+pub(crate) fn issue_list_lines(issues: &[IssueWithParent]) -> Vec<String> {
     issues
         .iter()
-        .map(|issue| {
+        .map(|IssueWithParent { issue, .. }| {
             let assignee = issue
                 .assignee
                 .as_ref()
@@ -46,7 +46,11 @@ pub(crate) fn issue_list_lines(issues: &[Issue]) -> Vec<String> {
 }
 
 /// 詳細のテキスト表示。値が無い属性は行ごと省く。
-pub(crate) fn issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
+pub(crate) fn issue_view_lines(
+    issue_with_parent: &IssueWithParent,
+    space_url: &str,
+) -> Vec<String> {
+    let IssueWithParent { issue, parent } = issue_with_parent;
     let mut lines = vec![
         format!("key: {}", issue.issue_key),
         format!("summary: {}", issue.summary),
@@ -62,6 +66,9 @@ pub(crate) fn issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
     lines.push(format!("updated: {}", issue.updated));
     if let Some(due) = &issue.due_date {
         lines.push(format!("due: {due}"));
+    }
+    if let Some(parent) = parent {
+        lines.push(format!("parent: {parent}"));
     }
     lines.push(format!("url: {}", issue.issue_key.url(space_url)));
 
@@ -370,8 +377,15 @@ fn inherited_note(inherited: &[(&str, LayerSource)]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{IssueType, Priority, Status, User};
+    use crate::models::{Issue, IssueType, Priority, Status, User};
     use crate::space::SpaceHost;
+
+    fn with_parent(issue: Issue, parent: Option<&str>) -> IssueWithParent {
+        IssueWithParent {
+            issue,
+            parent: parent.map(|key| key.parse().unwrap()),
+        }
+    }
 
     fn user(id: u64, user_id: &str, name: &str) -> User {
         User {
@@ -449,7 +463,7 @@ mod tests {
 
     #[test]
     fn issue_list_line_is_tab_separated() {
-        let lines = issue_list_lines(&[sample_issue()]);
+        let lines = issue_list_lines(&[with_parent(sample_issue(), None)]);
         assert_eq!(
             lines,
             vec!["PROJ-123\t未対応\t山田太郎\tログイン画面のエラー"]
@@ -462,7 +476,7 @@ mod tests {
         issue.assignee = None;
         issue.summary = "改行\nを含む件名".to_string();
 
-        let lines = issue_list_lines(&[issue]);
+        let lines = issue_list_lines(&[with_parent(issue, None)]);
         assert_eq!(lines, vec!["PROJ-123\t未対応\t-\t改行 を含む件名"]);
         assert_eq!(lines[0].matches('\t').count(), 3, "列がずれている");
     }
@@ -475,10 +489,11 @@ mod tests {
         issue.description = String::new();
         issue.attachments.clear();
 
-        let lines = issue_view_lines(&issue, "https://example.backlog.com");
+        let lines = issue_view_lines(&with_parent(issue, None), "https://example.backlog.com");
 
         assert!(!lines.iter().any(|l| l.starts_with("assignee:")));
         assert!(!lines.iter().any(|l| l.starts_with("due:")));
+        assert!(!lines.iter().any(|l| l.starts_with("parent:")));
         assert!(!lines.iter().any(|l| l.starts_with("attachments:")));
         // 本文が空なら末尾の空行と本文行を出さない
         assert_eq!(
@@ -489,11 +504,15 @@ mod tests {
 
     #[test]
     fn issue_view_text_includes_attributes_and_body() {
-        let lines = issue_view_lines(&sample_issue(), "https://example.backlog.com");
+        let lines = issue_view_lines(
+            &with_parent(sample_issue(), Some("PROJ-100")),
+            "https://example.backlog.com",
+        );
 
         assert_eq!(lines[0], "key: PROJ-123");
         assert!(lines.contains(&"assignee: 山田太郎".to_string()));
         assert!(lines.contains(&"due: 2026-09-30".to_string()));
+        assert!(lines.contains(&"parent: PROJ-100".to_string()));
         assert!(lines.contains(&"attachments: 画面設計.png, 修正案.png".to_string()));
         // 属性の直後に空行を挟んで本文が続く
         assert_eq!(lines[lines.len() - 2], "");

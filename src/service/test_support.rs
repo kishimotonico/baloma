@@ -92,7 +92,18 @@ pub(super) fn issue_json(key: &str, id: u64) -> serde_json::Value {
     })
 }
 
+/// 更新の前に取得される PROJ-99(親なし)
+pub(super) fn mock_current_issue(server: &MockServer) -> httpmock::Mock<'_> {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-99")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(created_issue_json());
+    })
+}
+
 pub(super) fn write_project_mocks(server: &MockServer) {
+    mock_current_issue(server);
     server.mock(|when, then| {
         when.method(GET)
             .path("/api/v2/projects/PROJ")
