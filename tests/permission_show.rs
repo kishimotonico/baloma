@@ -1,66 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
+use common::{TestHome, baloma};
 use serde_json::json;
-
-/// テストごとに独立した設定・キャッシュ用のホームディレクトリ。
-/// 実行環境の設定ファイルや resolver キャッシュを読み書きすると、
-/// 開発者の手元の状態でテスト結果が変わってしまうため隔離する。
-struct TestHome(std::path::PathBuf);
-
-impl TestHome {
-    fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
-        Self(dir)
-    }
-
-    /// XDG_CONFIG_HOME 配下のグローバル設定ファイルのパス
-    /// (`directories` クレートが Linux で解決する場所に合わせる)。
-    fn global_config_path(&self) -> std::path::PathBuf {
-        self.0.join("config").join("baloma").join("config.toml")
-    }
-
-    fn write_global_config(&self, content: &str) {
-        let path = self.global_config_path();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
-    }
-
-    fn write_credentials(&self, content: &str) {
-        let path = self
-            .0
-            .join("config")
-            .join("baloma")
-            .join("credentials.toml");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn baloma(home: &TestHome) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    // directories クレートが参照する各プラットフォームのベースディレクトリを
-    // すべてテスト用に差し替える
-    cmd.env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("XDG_STATE_HOME", home.0.join("state"))
-        .env("APPDATA", home.0.join("roaming"))
-        .env("LOCALAPPDATA", home.0.join("local"))
-        .env_remove("BALOMA_DEFAULT_PROJECT")
-        .env_remove("BALOMA_SPACE_URL")
-        .env_remove("BALOMA_API_KEY")
-        .env_remove("NO_COLOR")
-        .env_remove("CLICOLOR_FORCE");
-    cmd
-}
 
 /// 作業ディレクトリを用意する。`.git` を置いて `.baloma.toml` の探索境界を固定する
 /// (開発者環境では `/tmp/.git` が存在することがあるため、境界を明示しないと
@@ -101,6 +44,8 @@ permissions = ["issue:read", "issue:write", "comment:read", "comment:write"]
 fn run(home: &TestHome, work: &WorkDir, args: &[&str]) -> std::process::Output {
     baloma(home)
         .current_dir(&work.0)
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
         .args(args)
         .output()
         .unwrap()
