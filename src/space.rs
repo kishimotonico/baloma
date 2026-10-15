@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use url::Url;
 
 use crate::error::BalomaError;
@@ -100,18 +101,11 @@ impl SpaceHost {
         format!("https://{}", self.0)
     }
 
-    /// ファイル名・ディレクトリ名に使える形。英数字・`.`・`-` 以外(ポートの `:` など)は `_` にする。
+    /// ファイル名・ディレクトリ名に使える形。英数字・`.`・`-` 以外(ポートの `:` など)を
+    /// パーセントエンコードする。ホストごとに別の名前になる。
     pub(crate) fn file_name_component(&self) -> String {
-        self.0
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
+        const UNSAFE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'.').remove(b'-');
+        utf8_percent_encode(&self.0, UNSAFE).to_string()
     }
 }
 
@@ -258,9 +252,16 @@ mod tests {
     }
 
     #[test]
-    fn file_name_component_replaces_unsafe_characters() {
+    fn file_name_component_encodes_unsafe_characters() {
         let name = |value: &str| SpaceHost::parse_input(value).unwrap().file_name_component();
         assert_eq!(name("acme.backlog.jp"), "acme.backlog.jp");
-        assert_eq!(name("backlog.example.com:8443"), "backlog.example.com_8443");
+        assert_eq!(name("my-space01.backlog.com"), "my-space01.backlog.com");
+        assert_eq!(
+            name("backlog.example.com:8443"),
+            "backlog.example.com%3A8443"
+        );
+        assert_eq!(name("backlog_8443"), "backlog%5F8443");
+        assert_eq!(name("https://[::1]:8443"), "%5B%3A%3A1%5D%3A8443");
+        assert_ne!(name("backlog:8443"), name("backlog_8443"));
     }
 }

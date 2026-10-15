@@ -190,6 +190,7 @@ dependencies = [
  "httpmock",
  "inquire",
  "jiff",
+ "percent-encoding",
  "pulldown-cmark",
  "reqwest",
  "rpassword",
