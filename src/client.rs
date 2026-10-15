@@ -128,8 +128,8 @@ pub(crate) type RateLimitNotice = Arc<dyn Fn(u64) + Send + Sync>;
 pub(crate) struct BacklogClient {
     http: Client,
     base_url: Url,
-    /// ログに記録するスペース(ホスト)。接続先の URL から求める
-    space: String,
+    /// ログに記録するスペース
+    space: SpaceHost,
     api_key: ApiKey,
     rate_limit_notice: Option<RateLimitNotice>,
 }
@@ -145,19 +145,22 @@ impl std::fmt::Debug for BacklogClient {
 impl BacklogClient {
     /// スペースのクライアント。接続は https 固定。
     pub(crate) fn for_space(host: &SpaceHost, api_key: &ApiKey) -> Result<Self, BalomaError> {
-        Self::new(&host.base_url(), api_key)
+        Self::connect(&host.base_url(), host.clone(), api_key)
     }
 
-    /// 接続先を URL で指定する。本番は [`Self::for_space`] を使い、これは単体テストのモックサーバー用。
+    /// 接続先を URL で指定する。単体テストのモックサーバー(http)用。
+    #[cfg(test)]
     pub(crate) fn new(space_url: &str, api_key: &ApiKey) -> Result<Self, BalomaError> {
+        let authority = space_url
+            .split_once("://")
+            .map_or(space_url, |(_, rest)| rest);
+        Self::connect(space_url, SpaceHost::parse_input(authority)?, api_key)
+    }
+
+    fn connect(space_url: &str, space: SpaceHost, api_key: &ApiKey) -> Result<Self, BalomaError> {
         let base = format!("{}/api/v2/", space_url.trim_end_matches('/'));
         let base_url = Url::parse(&base)
             .map_err(|e| BalomaError::config_invalid(format!("スペース URL が不正です: {e}")))?;
-        let space = match (base_url.host_str(), base_url.port()) {
-            (Some(host), Some(port)) => format!("{host}:{port}"),
-            (Some(host), None) => host.to_string(),
-            (None, _) => String::new(),
-        };
 
         let http = Client::builder()
             .user_agent(format!("baloma/{}", env!("CARGO_PKG_VERSION")))
@@ -505,7 +508,7 @@ impl BacklogClient {
                     };
                     let message = describe_reqwest_error(prefix, e);
                     logging::log_http_failure(
-                        &self.space,
+                        self.space.as_str(),
                         method.as_str(),
                         path,
                         started.elapsed(),
@@ -514,7 +517,7 @@ impl BacklogClient {
                     BalomaError::network_error(message)
                 })?;
             logging::log_http_response(
-                &self.space,
+                self.space.as_str(),
                 method.as_str(),
                 path,
                 response.status().as_u16(),
