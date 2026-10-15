@@ -7,6 +7,7 @@ use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::output::Output;
 use crate::service::ApiRequestInput;
+use crate::space::SpaceHost;
 
 #[derive(Debug, Clone, ValueEnum)]
 #[value(rename_all = "UPPERCASE")]
@@ -48,6 +49,10 @@ pub(crate) struct ApiArgs {
     /// パラメータ(`名前=値`、繰り返し指定可)
     #[arg(short = 'f', num_args = 1)]
     pub params: Vec<String>,
+
+    /// 対象のスペース(ホスト名または URL。使えるスペースが複数あるときは必須)
+    #[arg(long, value_name = super::SPACE_VALUE_NAME, value_parser = super::parse_space_host)]
+    pub space: Option<SpaceHost>,
 }
 
 pub(super) async fn run(
@@ -55,7 +60,8 @@ pub(super) async fn run(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services.for_api(args.space.as_ref())?;
     let params = parse_api_params(&args.params)?;
     let response = service
         .api_request(ApiRequestInput {

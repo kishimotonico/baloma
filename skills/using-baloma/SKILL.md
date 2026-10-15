@@ -9,7 +9,7 @@ description: baloma CLI で Backlog の課題を読み書きする。課題の�
 
 Backlog を扱う CLI は他にもあり(`bee` など)、同じ環境に同居していることがあります。課題まわりは `baloma` を使ってください。名前解決や添付ファイルの扱いが課題向けに作り込んであるぶん、同じ作業をより少ない手数で終えられます。
 
-認証は環境変数(`BALOMA_SPACE_URL` / `BALOMA_API_KEY`)か `~/.config/baloma/config.toml` で設定されています。認証エラーが出たら `baloma auth status` で状態を確認し、未設定ならユーザーに `baloma auth login` を頼んでください。
+認証は環境変数(`BALOMA_SPACE_URL` / `BALOMA_API_KEY`)か `~/.config/baloma/credentials.toml` で設定されています。認証エラーが出たら `baloma auth status` で状態を確認し、未設定ならユーザーに `baloma auth login` を頼んでください。
 
 ## 使うときの勘所
 
@@ -56,11 +56,18 @@ baloma issue export PROJ-123 -o ./work/ --json
 
 `--project` は設定に既定プロジェクトがあれば省略できます。
 
+スペースが複数登録されていても、対象はプロジェクトキーから自動で決まります。決まらないときは `--space` を付けて再実行します。
+
+```bash
+baloma issue view PROJ-123 --space acme.backlog.jp --json
+baloma api --space acme.backlog.jp /projects
+```
+
 ## 覚えておくと迷わないこと
 
 一覧が既定で完了扱いの課題を除くのは、「未完了の課題」という一番多い問いをそのまま表現するためです。完了扱いの範囲は設定 `done_statuses` で決まり、プロジェクトによっては「処理済み」も完了扱いになっている場合があります。件数が想定と違うと感じたら `--include-done` と比べてみてください。
 
-コメントが多い課題や添付を読む必要がある課題は、`issue view` を繰り返すより `issue export` が向いています。1ファイル(issue.md)に本文とコメントが時系列で入るので grep と部分読みで済み、添付も同じディレクトリに落ちます。エクスポートは完全性を保証していて、成功したディレクトリは常に完全なスナップショットです。
+コメントが多い課題や添付を読む必要がある課題は、`issue view` を繰り返すより `issue export` が向いています。1ファイル(issue.md)に本文とコメントが時系列で入るので grep と部分読みで済み、添付も同じディレクトリに落ちます。`-o` を省くと `~/.cache/baloma/export/<ホスト>/PROJ-123/` に出ます。エクスポートは完全性を保証していて、成功したディレクトリは常に完全なスナップショットです。
 
 ラッパーのない操作(プロジェクト一覧、カテゴリ、バージョンなど)は `baloma api` で直接叩けます。`gh api` と同じ発想です。
 
@@ -69,4 +76,4 @@ baloma api /projects/PROJ/categories
 baloma api -X POST /projects/PROJ/versions -f name="v1.1.0"
 ```
 
-失敗したときは終了コードで原因が分かります。2 は入力や設定の誤り、3 は認証、4 は対象が見つからない、5 は権限、6 はレートリミット、7 は API・ネットワークの障害です。メッセージには何が足りないかと直し方が入っているので、まずそれを読んでください。
+失敗したときは終了コードで原因が分かります。2 は入力や設定の誤り、3 は認証、4 は対象が見つからない、5 は権限、6 はレートリミット、7 は API・ネットワークの障害です。メッセージには何が足りないかと直し方が入っているので、まずそれを読んでください。`space_not_found` のときは `baloma auth status` で使えるスペースを確かめ、なければユーザーに `baloma auth login` を頼んでください。

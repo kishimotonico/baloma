@@ -4,19 +4,9 @@ use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::service::AFTER_COMMENT_NOTE;
 
 pub(super) fn with_cli_hint(err: BalomaError) -> BalomaError {
-    let hint = match (err.reason(), err.kind) {
-        (Some(reason), _) => Some(reason_hint(reason, err.kind)),
-        (None, ErrorKind::ConfigMissing) => Some(
-            "baloma auth login を実行するか、環境変数 BALOMA_SPACE_URL と BALOMA_API_KEY を設定してください"
-                .to_string(),
-        ),
-        (None, ErrorKind::ProjectRequired) => Some(
-            "--project を指定するか、設定の default_project を設定してください".to_string(),
-        ),
-        (None, ErrorKind::AuthenticationError) => Some(
-            "API キーが正しいか確認してください。baloma auth login で再設定できます".to_string(),
-        ),
-        (None, _) => None,
+    let hint = match err.reason() {
+        Some(reason) => Some(reason_hint(reason, &err)),
+        None => kind_hint(err.kind),
     };
     match hint {
         Some(hint) => BalomaError {
@@ -27,7 +17,33 @@ pub(super) fn with_cli_hint(err: BalomaError) -> BalomaError {
     }
 }
 
-fn reason_hint(reason: &Reason, kind: ErrorKind) -> String {
+fn kind_hint(kind: ErrorKind) -> Option<String> {
+    match kind {
+        ErrorKind::ConfigMissing => Some(
+            "baloma auth login でスペースを登録してください。環境変数 BALOMA_SPACE_URL と BALOMA_API_KEY を設定している間は、そのスペースだけを使います"
+                .to_string(),
+        ),
+        ErrorKind::ProjectRequired => Some(
+            "--project を指定するか、設定の default_project を設定してください".to_string(),
+        ),
+        ErrorKind::AuthenticationError => Some(
+            "API キーが正しいか確認してください。baloma auth login で再設定できます".to_string(),
+        ),
+        _ => None,
+    }
+}
+
+/// 一覧を取得できなかった元のエラーの案内に、`--space` でスペースを指定する手を添える。
+fn space_list_failed_hint(err: &BalomaError) -> String {
+    let cause = kind_hint(err.kind).or_else(|| err.hint.clone());
+    let note = "--space <ホスト> でスペースを指定すると、プロジェクト一覧を取得せずに実行できます";
+    match cause {
+        Some(cause) => format!("{cause}。{note}"),
+        None => note.to_string(),
+    }
+}
+
+fn reason_hint(reason: &Reason, err: &BalomaError) -> String {
     match reason {
         Reason::IssueNotFound => {
             "課題キーを確認するか、baloma issue list で一覧を確認してください".to_string()
@@ -49,7 +65,7 @@ fn reason_hint(reason: &Reason, kind: ErrorKind) -> String {
         }
         Reason::CommentNotifyFailed => {
             let retry = "--notify だけを指定して comment edit を再実行してください";
-            if kind == ErrorKind::Forbidden {
+            if err.kind == ErrorKind::Forbidden {
                 format!("お知らせを追加する権限がありません。{retry}")
             } else {
                 retry.to_string()
@@ -71,6 +87,25 @@ fn reason_hint(reason: &Reason, kind: ErrorKind) -> String {
             "git リポジトリの中で実行するか、--global でグローバル設定を編集してください"
                 .to_string()
         }
+        Reason::NoEditableSpace => {
+            "baloma auth login でスペースを登録するか、--space でスペースを指定してください"
+                .to_string()
+        }
+        Reason::SpaceAmbiguous { hosts } => {
+            let options: Vec<String> = hosts.iter().map(|host| format!("--space {host}")).collect();
+            format!(
+                "{} を付けて対象のスペースを指定してください",
+                options.join(" か ")
+            )
+        }
+        Reason::SpaceRequired => {
+            "--space <ホスト> を付けて対象のスペースを指定してください".to_string()
+        }
+        Reason::SpaceNotFound => {
+            "--space には使えるスペースのホストを指定してください。baloma auth status で確認できます"
+                .to_string()
+        }
+        Reason::SpaceListFailed => space_list_failed_hint(err),
     }
 }
 
@@ -125,6 +160,52 @@ mod tests {
         assert!(hint.contains("再実行せず"));
         assert!(hint.contains("`baloma issue attach add PROJ-1 <ファイル>`"));
         assert!(hint.ends_with("(コメントには後から添付できないため、課題への添付になります)"));
+    }
+
+    #[test]
+    fn space_errors_point_to_the_space_option() {
+        let err = BalomaError::new(ErrorKind::SpaceRequired, "msg", Some("neutral".to_string()))
+            .with_reason(Reason::SpaceRequired);
+        assert_eq!(
+            hint_of(err),
+            "--space <ホスト> を付けて対象のスペースを指定してください"
+        );
+        let err = BalomaError::new(ErrorKind::SpaceAmbiguous, "msg", None).with_reason(
+            Reason::SpaceAmbiguous {
+                hosts: vec![
+                    "acme.backlog.jp".to_string(),
+                    "myco.backlog.com".to_string(),
+                ],
+            },
+        );
+        assert_eq!(
+            hint_of(err),
+            "--space acme.backlog.jp か --space myco.backlog.com を付けて対象のスペースを指定してください"
+        );
+        let err = BalomaError::new(ErrorKind::SpaceNotFound, "msg", None)
+            .with_reason(Reason::SpaceNotFound);
+        assert!(hint_of(err).starts_with("--space には使えるスペースのホストを指定してください"));
+    }
+
+    #[test]
+    fn space_list_failure_keeps_the_cause_hint_and_adds_the_space_option() {
+        let failed = |kind, hint: Option<&str>| {
+            BalomaError::new(kind, "msg", hint.map(str::to_string))
+                .with_reason(Reason::SpaceListFailed)
+        };
+        assert_eq!(
+            hint_of(failed(
+                ErrorKind::NetworkError,
+                Some("通信を確認してください")
+            )),
+            "通信を確認してください。--space <ホスト> でスペースを指定すると、プロジェクト一覧を取得せずに実行できます"
+        );
+        assert!(
+            hint_of(failed(ErrorKind::AuthenticationError, None)).starts_with(
+                "API キーが正しいか確認してください。baloma auth login で再設定できます。--space"
+            )
+        );
+        assert!(hint_of(failed(ErrorKind::ApiError, None)).starts_with("--space <ホスト>"));
     }
 
     #[test]

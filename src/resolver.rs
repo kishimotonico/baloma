@@ -7,7 +7,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use url::Url;
 
 use crate::atomic_write;
 use crate::client::BacklogClient;
@@ -15,11 +14,12 @@ use crate::error::{BalomaError, ErrorKind};
 use crate::models::{self, TextFormattingRule};
 use crate::project_key::ProjectKey;
 use crate::secrets::ApiKey;
+use crate::space::SpaceHost;
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 /// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
 /// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
-const CACHE_FORMAT_VERSION: u32 = 7;
+const CACHE_FORMAT_VERSION: u32 = 8;
 
 /// 名前で指定する値(状態・種別・優先度など)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +255,8 @@ struct CacheData {
     myself_id: Slot<u64>,
     priorities: Slot<Vec<Named>>,
     resolutions: Slot<Vec<Named>>,
+    /// 参加しているプロジェクトのキー一覧(スペースの探索用)
+    project_keys: Slot<Vec<String>>,
     projects: HashMap<String, ProjectCache>,
 }
 
@@ -266,6 +268,7 @@ impl CacheData {
             myself_id: None,
             priorities: None,
             resolutions: None,
+            project_keys: None,
             projects: HashMap::new(),
         }
     }
@@ -311,6 +314,7 @@ impl ResolverCache {
 /// 名前を ID に解決する。取り直したキャッシュは Drop 時(コマンドの終わり)に1回だけ保存する
 pub(crate) struct Resolver {
     client: BacklogClient,
+    host: SpaceHost,
     cache: Mutex<ResolverCache>,
 }
 
@@ -326,12 +330,13 @@ impl Resolver {
     pub(crate) fn new(
         client: BacklogClient,
         cache_dir: Option<&Path>,
-        space_url: &str,
+        host: &SpaceHost,
         api_key: &ApiKey,
     ) -> Self {
-        let path = cache_dir.map(|dir| dir.join(cache_file_name(space_url)));
+        let path = cache_dir.map(|dir| dir.join(cache_file_name(host)));
         Self {
             client,
+            host: host.clone(),
             cache: Mutex::new(ResolverCache::load(path, api_key)),
         }
     }
@@ -400,6 +405,38 @@ impl Resolver {
         }
         tracing::debug!(source, matches = matches.len(), "resolved");
         Ok(matches)
+    }
+
+    /// このスペースのプロジェクトのキー一覧(アーカイブ済みを含む)。`refresh` なら API から取り直す。
+    /// 2つ目の値はキャッシュから返したか
+    #[tracing::instrument(skip_all, fields(space = %self.host, refresh = refresh))]
+    pub(crate) async fn project_keys(
+        &self,
+        refresh: bool,
+    ) -> Result<(Vec<ProjectKey>, bool), BalomaError> {
+        let (keys, cached) = self
+            .load(
+                refresh,
+                |data| &mut data.project_keys,
+                || async {
+                    let projects = self.client.get_projects().await?;
+                    Ok(projects
+                        .into_iter()
+                        .map(|project| project.project_key)
+                        .collect())
+                },
+            )
+            .await?;
+        let keys: Vec<ProjectKey> = keys
+            .iter()
+            .filter_map(|key| ProjectKey::parse_relaxed(key).ok())
+            .collect();
+        tracing::debug!(
+            count = keys.len(),
+            source = if cached { "cache" } else { "api" },
+            "loaded project keys"
+        );
+        Ok((keys, cached))
     }
 
     async fn project(&self, project: &ProjectKey) -> Result<ProjectInfo, BalomaError> {
@@ -602,7 +639,7 @@ impl Resolver {
     }
 
     /// メンション変換の宛先(ユーザーとチーム)。`refresh` なら API から取り直す
-    #[tracing::instrument(skip_all, fields(project = %project, refresh))]
+    #[tracing::instrument(skip_all, fields(project = %project, refresh = refresh))]
     pub(crate) async fn project_members(
         &self,
         project: &ProjectKey,
@@ -681,29 +718,9 @@ pub(crate) fn custom_field_item_id(
     ))
 }
 
-/// スペースごとにキャッシュファイルを分けるためのファイル名。スペース URL のホスト名を使う。
-/// ホストが取れない・不正な URL のときは "unknown" にまとめる(スペースを跨いだ取り違えは
-/// 起きない。取得できたキャッシュがあってもフィンガープリントの不一致で破棄されるため)
-fn cache_file_name(space_url: &str) -> String {
-    let host = Url::parse(space_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_else(|| "unknown".to_string());
-    format!("resolver-{}.json", sanitize_for_filename(&host))
-}
-
-/// ファイル名として安全な文字(英数字・`.`・`-`)以外を `_` に置換する
-fn sanitize_for_filename(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+/// スペースごとにキャッシュファイルを分けるためのファイル名。
+fn cache_file_name(host: &SpaceHost) -> String {
+    format!("resolver-{}.json", host.file_name_component())
 }
 
 /// 現在の API キーの SHA-256 指紋(16進)。生の値はキャッシュに保存しない
@@ -814,7 +831,7 @@ impl ResolverKind {
 }
 
 /// 名前が見つからないときのエラー。有効な候補をヒントに並べる
-fn not_found(kind: ResolverKind, name: &str, candidates: &[String]) -> BalomaError {
+pub(crate) fn not_found(kind: ResolverKind, name: &str, candidates: &[String]) -> BalomaError {
     BalomaError::new(
         ErrorKind::NotFound,
         format!("{}が見つかりません: {name}", kind.label()),
@@ -847,6 +864,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_util::{http_base_url, projects_json};
 
     #[test]
     fn not_found_puts_candidates_in_hint() {
@@ -912,19 +930,18 @@ mod tests {
         ApiKey::new("test-key")
     }
 
-    /// モックサーバーのホストに対応するキャッシュファイル
+    fn test_host() -> SpaceHost {
+        SpaceHost::parse_input("test.backlog.jp").unwrap()
+    }
+
+    /// テスト用のスペースに対応するキャッシュファイル
     fn cache_path(dir: &tempfile::TempDir) -> PathBuf {
-        dir.path().join(cache_file_name("http://127.0.0.1"))
+        dir.path().join(cache_file_name(&test_host()))
     }
 
     fn resolver(server: &MockServer, dir: &tempfile::TempDir) -> Resolver {
-        let client = BacklogClient::new(&server.base_url(), &test_api_key()).unwrap();
-        Resolver::new(
-            client,
-            Some(dir.path()),
-            &server.base_url(),
-            &test_api_key(),
-        )
+        let client = BacklogClient::new(&http_base_url(server), &test_api_key()).unwrap();
+        Resolver::new(client, Some(dir.path()), &test_host(), &test_api_key())
     }
 
     fn mock_get<'a>(
@@ -986,8 +1003,8 @@ mod tests {
             "users/myself",
             serde_json::json!({ "id": 7, "name": "me" }),
         );
-        let client = BacklogClient::new(&server.base_url(), &test_api_key()).unwrap();
-        let resolver = Resolver::new(client, None, &server.base_url(), &test_api_key());
+        let client = BacklogClient::new(&http_base_url(&server), &test_api_key()).unwrap();
+        let resolver = Resolver::new(client, None, &test_host(), &test_api_key());
         resolver.resolve_myself_id().await.unwrap();
         resolver.resolve_myself_id().await.unwrap();
         mock.assert_calls(1);
@@ -1022,30 +1039,13 @@ mod tests {
     /// スペース(ホスト)ごとにキャッシュファイル名が分かれ、混ざらない
     #[test]
     fn cache_file_name_differs_per_space() {
-        let a = cache_file_name("https://a.backlog.com");
-        let b = cache_file_name("https://b.backlog.jp");
-        assert_ne!(a, b);
-        assert_eq!(a, "resolver-a.backlog.com.json");
-        assert_eq!(b, "resolver-b.backlog.jp.json");
-    }
-
-    /// ファイル名として安全な文字(英数字・`.`・`-`)以外は `_` に置換する
-    #[test]
-    fn sanitize_for_filename_replaces_unsafe_characters() {
+        let name = |host: &str| cache_file_name(&SpaceHost::parse_input(host).unwrap());
+        assert_eq!(name("a.backlog.com"), "resolver-a.backlog.com.json");
+        assert_eq!(name("b.backlog.jp"), "resolver-b.backlog.jp.json");
         assert_eq!(
-            sanitize_for_filename("example.backlog.com"),
-            "example.backlog.com"
+            name("backlog.example.com:8443"),
+            "resolver-backlog.example.com%3A8443.json"
         );
-        assert_eq!(sanitize_for_filename("ex ample!host"), "ex_ample_host");
-        assert_eq!(sanitize_for_filename("a/b:c?d"), "a_b_c_d");
-        assert_eq!(sanitize_for_filename("[::1]"), "___1_");
-    }
-
-    /// URL としてホストが取れないときは "unknown" にまとめる(取り違えは、
-    /// フィンガープリント不一致で結局破棄されるので実害はない)
-    #[test]
-    fn cache_file_name_falls_back_to_unknown_for_unparseable_url() {
-        assert_eq!(cache_file_name("not a url"), "resolver-unknown.json");
     }
 
     #[test]
@@ -1353,6 +1353,40 @@ mod tests {
             .unwrap();
         project.assert_calls(1);
         statuses.assert_calls(2);
+    }
+
+    #[tokio::test]
+    async fn project_keys_are_cached_and_refreshable() {
+        let server = MockServer::start();
+        let mut mock = mock_get(&server, "projects", projects_json(&["PROJ", "old_one"]));
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = resolver(&server, &dir);
+
+        let (keys, cached) = resolver.project_keys(false).await.unwrap();
+        assert_eq!(keys, vec![pk("PROJ"), pk("OLD_ONE")]);
+        assert!(!cached);
+        let (_, cached) = resolver.project_keys(false).await.unwrap();
+        assert!(cached);
+        mock.assert_calls(1);
+
+        mock.delete();
+        mock_get(&server, "projects", projects_json(&["NEW"]));
+        let (keys, cached) = resolver.project_keys(true).await.unwrap();
+        assert_eq!(keys, vec![pk("NEW")]);
+        assert!(!cached);
+    }
+
+    #[tokio::test]
+    async fn project_keys_are_read_from_the_saved_cache() {
+        let server = MockServer::start();
+        let mock = mock_get(&server, "projects", projects_json(&["PROJ"]));
+        let dir = tempfile::tempdir().unwrap();
+        resolver(&server, &dir).project_keys(false).await.unwrap();
+
+        let (keys, cached) = resolver(&server, &dir).project_keys(false).await.unwrap();
+        assert_eq!(keys, vec![pk("PROJ")]);
+        assert!(cached);
+        mock.assert_calls(1);
     }
 
     #[tokio::test]

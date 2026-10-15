@@ -1,52 +1,15 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
+use common::{TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::json;
-
-/// テストごとに独立した設定・キャッシュ用のホームディレクトリ。
-/// 実行環境の設定ファイルや resolver キャッシュを読み書きすると、
-/// 開発者の手元の状態でテスト結果が変わってしまうため隔離する。
-struct TestHome(std::path::PathBuf);
-
-impl TestHome {
-    fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
-        Self(dir)
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// グローバル設定ファイル(`XDG_CONFIG_HOME/baloma/config.toml`)を書く。
-/// api:write は組み込みの初期値では拒否されるため、それを検証しないテストで使う。
-fn write_global_config(home: &TestHome, contents: &str) {
-    let path = home.0.join("config").join("baloma").join("config.toml");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, contents).unwrap();
-}
-
-fn baloma(home: &TestHome) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    cmd.env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("XDG_STATE_HOME", home.0.join("state"))
-        .env("APPDATA", home.0.join("roaming"))
-        .env("LOCALAPPDATA", home.0.join("local"))
-        .env_remove("BALOMA_DEFAULT_PROJECT");
-    cmd
-}
 
 #[test]
 fn api_get_pretty_prints_json() {
     let home = TestHome::new("api_get_pretty_prints_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let users_mock = server.mock(|when, then| {
         when.method(GET)
@@ -84,7 +47,7 @@ fn api_get_pretty_prints_json() {
 #[test]
 fn api_get_output_unchanged_with_json_flag() {
     let home = TestHome::new("api_get_output_unchanged_with_json_flag");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let users_mock = server.mock(|when, then| {
         when.method(GET)
@@ -118,11 +81,9 @@ fn api_get_output_unchanged_with_json_flag() {
 #[test]
 fn api_post_sends_form_body() {
     let home = TestHome::new("api_post_sends_form_body");
-    write_global_config(
-        &home,
-        "[permissions]\ndefault = [\"api:read\", \"api:write\"]\n",
-    );
-    let server = MockServer::start();
+    // api:write は組み込みの初期値では拒否される
+    home.write_global_config("permissions = [\"api:read\", \"api:write\"]\n");
+    let server = common::start_mock_server();
 
     let version_mock = server.mock(|when, then| {
         when.method(POST)
@@ -163,7 +124,7 @@ fn api_post_sends_form_body() {
 #[test]
 fn api_get_repeats_array_params_in_query() {
     let home = TestHome::new("api_get_repeats_array_params_in_query");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let issues_mock = server.mock(|when, then| {
         when.method(GET)
@@ -190,7 +151,7 @@ fn api_get_repeats_array_params_in_query() {
 #[test]
 fn api_not_found_returns_exit_code_4() {
     let home = TestHome::new("api_not_found_returns_exit_code_4");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let mock = server.mock(|when, then| {
         when.method(GET)
@@ -230,7 +191,7 @@ fn api_not_found_returns_exit_code_4() {
 #[test]
 fn api_non_json_response_writes_raw_bytes() {
     let home = TestHome::new("api_non_json_response_writes_raw_bytes");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let icon_mock = server.mock(|when, then| {
         when.method(GET)
@@ -256,7 +217,7 @@ fn api_non_json_response_writes_raw_bytes() {
 #[test]
 fn api_rejects_path_outside_api_v2_without_sending_request() {
     let home = TestHome::new("api_rejects_path_outside_api_v2");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let catch_all_mock = server.mock(|when, then| {
         when.method(GET);

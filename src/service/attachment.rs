@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use futures::future::try_join_all;
 use tokio::io::AsyncWriteExt;
 
-use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, Service, with_issue_context};
+use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, SpaceService};
 use crate::client::{BacklogClient, HeldResponse, IssueWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::models::{Attachment, UploadedAttachment};
@@ -79,14 +79,13 @@ pub(super) enum AttachmentNaming {
     PrefixedWithId,
 }
 
-impl Service {
+impl SpaceService {
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub(crate) async fn list_attachments(
         &self,
         input: AttachmentListInput,
     ) -> Result<AttachmentListResult, BalomaError> {
-        self.permissions()
-            .check_project(input.issue_key.project_key(), &[ATTACHMENT_READ])?;
+        self.check_project(input.issue_key.project_key(), &[ATTACHMENT_READ])?;
         let attachments = self.fetch_issue_attachments(&input.issue_key).await?;
         Ok(AttachmentListResult { attachments })
     }
@@ -98,7 +97,7 @@ impl Service {
         self.client
             .get_issue_attachments(issue_key)
             .await
-            .map_err(|err| with_issue_context(err, issue_key))
+            .map_err(|err| self.with_issue_context(err, issue_key))
     }
 
     pub(super) async fn download_issue_attachments(
@@ -135,8 +134,7 @@ impl Service {
         input: AttachmentDownloadInput,
     ) -> Result<AttachmentDownloadResult, BalomaError> {
         let issue_key = input.issue_key.clone();
-        self.permissions()
-            .check_project(issue_key.project_key(), &[ATTACHMENT_READ])?;
+        self.check_project(issue_key.project_key(), &[ATTACHMENT_READ])?;
         let all_attachments = self.fetch_issue_attachments(&issue_key).await?;
 
         let selected = select_attachments(&all_attachments, &input.selection)?;
@@ -163,8 +161,7 @@ impl Service {
         input: AttachAddInput,
     ) -> Result<AttachAddResult, BalomaError> {
         let issue_key = input.issue_key.clone();
-        self.permissions()
-            .check_project(issue_key.project_key(), &[ATTACHMENT_WRITE])?;
+        self.check_project(issue_key.project_key(), &[ATTACHMENT_WRITE])?;
         validate_attachment_files(&input.file_paths).await?;
 
         let existing = self.fetch_issue_attachments(&issue_key).await?;
@@ -181,7 +178,7 @@ impl Service {
             .client
             .update_issue(&issue_key, &write)
             .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))?;
 
         let files = registered_attachments(
             &uploaded,

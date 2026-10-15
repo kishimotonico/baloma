@@ -3,26 +3,28 @@ use std::path::PathBuf;
 use super::attachment::validate_attachment_files;
 use super::attachment::{AttachmentOperation, not_registered};
 use super::{
-    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, Service,
-    fetch_first, with_issue_context,
+    ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, SpaceService,
+    fetch_first,
 };
 use crate::client::{CommentQuery, CommentWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
 use crate::models::Comment;
 
-/// コメント編集系 API の 403 は、他人のコメントか存在しないコメント ID のときに返る。
-fn with_comment_edit_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
-    if err.kind == ErrorKind::Forbidden {
-        err.with_message_and_hint(
-            "コメントを編集できません",
-            Some(
-                "編集できるのは自分が投稿したコメントだけです。コメント ID を確認してください"
-                    .to_string(),
-            ),
-        )
-    } else {
-        with_issue_context(err, issue_key)
+impl SpaceService {
+    /// コメント編集系 API の 403 は、他人のコメントか存在しないコメント ID のときに返る。
+    fn with_comment_edit_context(&self, err: BalomaError, issue_key: &IssueKey) -> BalomaError {
+        if err.kind == ErrorKind::Forbidden {
+            err.with_message_and_hint(
+                "コメントを編集できません",
+                Some(
+                    "編集できるのは自分が投稿したコメントだけです。コメント ID を確認してください"
+                        .to_string(),
+                ),
+            )
+        } else {
+            self.with_issue_context(err, issue_key)
+        }
     }
 }
 
@@ -87,15 +89,14 @@ pub(crate) struct CommentAddResult {
     pub unresolved_mentions: Vec<Unresolved>,
 }
 
-impl Service {
+impl SpaceService {
     #[tracing::instrument(skip_all, fields(issue = %input.issue_key))]
     pub(crate) async fn list_comments(
         &self,
         input: CommentListInput,
     ) -> Result<CommentListResult, BalomaError> {
         let issue_key = &input.issue_key;
-        self.permissions()
-            .check_project(issue_key.project_key(), &[COMMENT_READ])?;
+        self.check_project(issue_key.project_key(), &[COMMENT_READ])?;
 
         let count = match input.limit {
             Limit::All => {
@@ -138,7 +139,7 @@ impl Service {
         self.client
             .get_issue_comments(issue_key, query)
             .await
-            .map_err(|err| with_issue_context(err, issue_key))
+            .map_err(|err| self.with_issue_context(err, issue_key))
     }
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
@@ -180,8 +181,7 @@ impl Service {
         if !input.attachment_paths.is_empty() {
             required.push(ATTACHMENT_WRITE);
         }
-        self.permissions()
-            .check_project(issue_key.project_key(), &required)?;
+        self.check_project(issue_key.project_key(), &required)?;
         validate_attachment_files(&input.attachment_paths).await?;
         let notified_user_ids = self
             .resolve_notify_ids(issue_key.project_key(), &input.notify)
@@ -203,7 +203,7 @@ impl Service {
             .client
             .add_comment(&issue_key, &write)
             .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))?;
 
         // changeLog にはサイズがないので、ファイル名で1対1に消し込む
         let mut remaining = comment.attachments().map(|a| &a.name).collect::<Vec<_>>();
@@ -246,8 +246,7 @@ impl Service {
         input: CommentEditInput,
     ) -> Result<CommentEditResult, BalomaError> {
         let issue_key = input.issue_key.clone();
-        self.permissions()
-            .check_project(issue_key.project_key(), &[COMMENT_WRITE])?;
+        self.check_project(issue_key.project_key(), &[COMMENT_WRITE])?;
         if input.content.is_none() && input.notify.is_empty() {
             return Err(BalomaError::invalid_request(
                 "コメント本文も通知先も指定されていません",
@@ -275,7 +274,7 @@ impl Service {
                     .client
                     .update_comment_content(&issue_key, input.comment_id, &content)
                     .await
-                    .map_err(|err| with_comment_edit_context(err, &issue_key))?;
+                    .map_err(|err| self.with_comment_edit_context(err, &issue_key))?;
                 (comment, unresolved)
             }
             None => {
@@ -283,7 +282,7 @@ impl Service {
                     .client
                     .get_comment(&issue_key, input.comment_id)
                     .await
-                    .map_err(|err| with_comment_edit_context(err, &issue_key))?;
+                    .map_err(|err| self.with_comment_edit_context(err, &issue_key))?;
                 (comment, Vec::new())
             }
         };
@@ -304,7 +303,7 @@ impl Service {
                     if body_updated {
                         after_body_updated(err)
                     } else {
-                        with_comment_edit_context(err, &issue_key)
+                        self.with_comment_edit_context(err, &issue_key)
                     }
                 })?
         };

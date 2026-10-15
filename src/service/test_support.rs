@@ -15,17 +15,17 @@ pub(super) fn first(count: u32) -> Limit {
     Limit::First(count.to_string().parse().unwrap())
 }
 
-/// resolver キャッシュを専用の一時ディレクトリに置く Service。
-/// フィールドは宣言順に破棄されるので、Service(Drop でキャッシュを保存する)が先に破棄される
+/// resolver キャッシュを専用の一時ディレクトリに置く SpaceService。
+/// フィールドは宣言順に破棄されるので、SpaceService(Drop でキャッシュを保存する)が先に破棄される
 pub(super) struct TestService {
-    service: Service,
+    service: SpaceService,
     _cache_dir: tempfile::TempDir,
 }
 
 impl Deref for TestService {
-    type Target = Service;
+    type Target = SpaceService;
 
-    fn deref(&self) -> &Service {
+    fn deref(&self) -> &SpaceService {
         &self.service
     }
 }
@@ -38,14 +38,40 @@ pub(super) fn service_for(server: &MockServer) -> TestService {
     }
 }
 
-pub(super) fn service_with_cache_dir(server: &MockServer, cache_dir: &Path) -> Service {
-    Service::with_credentials(
-        server.base_url(),
-        ApiKey::new("test-key"),
-        Some(cache_dir),
-        std::sync::Arc::new(|_| {}),
+/// 権限は既定(組み込みの初期値)のまま。接続先はモックサーバー(平文 http)
+pub(super) fn service_with_cache_dir(server: &MockServer, cache_dir: &Path) -> SpaceService {
+    space_for(
+        "test.backlog.jp",
+        server,
+        cache_dir,
+        PermissionLayers::default(),
     )
-    .unwrap()
+}
+
+/// ホスト `host` として扱う、接続先がモックサーバーのスペース
+pub(super) fn space_for(
+    host: &str,
+    server: &MockServer,
+    cache_dir: &Path,
+    permissions: PermissionLayers,
+) -> SpaceService {
+    let api_key = ApiKey::new("test-key");
+    let client = BacklogClient::new(&crate::test_util::http_base_url(server), &api_key).unwrap();
+    SpaceService::with_client(
+        SpaceHost::parse_input(host).unwrap(),
+        client,
+        &api_key,
+        config::default_done_statuses(),
+        permissions,
+        Some(cache_dir),
+    )
+}
+
+pub(super) fn service_of(spaces: Vec<SpaceService>) -> Service {
+    Service {
+        spaces,
+        default_project: None,
+    }
 }
 
 pub(super) fn issue_json(key: &str, id: u64) -> serde_json::Value {
@@ -244,7 +270,7 @@ pub(super) fn update_input_with_summary(summary: &str) -> IssueUpdateInput {
 /// PROJ に種別「タスク」、件名「新機能」で作成する
 pub(super) fn create_input(fields: IssueFields) -> IssueCreateInput {
     IssueCreateInput {
-        project: Some("PROJ".parse().unwrap()),
+        project: "PROJ".parse().unwrap(),
         issue_type: "タスク".to_string(),
         summary: "新機能".to_string(),
         priority: None,

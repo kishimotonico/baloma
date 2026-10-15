@@ -1,36 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
+use common::{TestHome, baloma};
 use serde_json::Value;
-
-/// テストごとに独立した設定・キャッシュ用のホームディレクトリ。
-struct TestHome(std::path::PathBuf);
-
-impl TestHome {
-    fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
-        Self(dir)
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn baloma(home: &TestHome) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    cmd.env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("XDG_STATE_HOME", home.0.join("state"))
-        .env("APPDATA", home.0.join("roaming"))
-        .env("LOCALAPPDATA", home.0.join("local"))
-        .env_remove("BALOMA_DEFAULT_PROJECT");
-    cmd
-}
 
 #[test]
 fn unknown_flag_with_json_returns_usage_error_envelope() {
@@ -109,8 +82,7 @@ fn parse_failure_is_recorded_in_the_log_file() {
         .expect("baloma を実行できません");
     assert_eq!(output.status.code(), Some(2));
 
-    let log_dir = home.0.join("state/baloma/logs");
-    let entries: Vec<_> = std::fs::read_dir(&log_dir)
+    let entries: Vec<_> = std::fs::read_dir(home.log_dir())
         .expect("ログディレクトリが作られていません")
         .filter_map(|e| e.ok())
         .collect();

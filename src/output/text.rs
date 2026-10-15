@@ -3,9 +3,9 @@
 use anstyle::{AnsiColor, Color, Style};
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::{ConfigSource, LoadedConfig};
-
-use crate::models::{Attachment, Comment, Issue, User};
+use super::SpaceStatus;
+use crate::config::ConfigSource;
+use crate::models::{Attachment, Comment, Issue};
 use crate::permission::{
     LayerSource, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget, Resource,
     all_permissions,
@@ -136,57 +136,74 @@ pub(crate) fn export_lines(exports: &[ExportedIssue]) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn auth_status_lines(loaded: &LoadedConfig, user: &User) -> Vec<String> {
+/// `auth status` のテキスト表示。スペースごとに、ホスト・API キーの出どころ・ユーザー(失敗したらエラー)。
+pub(crate) fn auth_status_lines(statuses: &[SpaceStatus]) -> Vec<String> {
     let mut lines = Vec::new();
-
-    if let Some(url) = &loaded.space_url {
-        lines.push(format!("スペース: {}", url.value));
+    for (index, status) in statuses.iter().enumerate() {
+        if index > 0 {
+            lines.push(String::new());
+        }
+        lines.push(format!("スペース: {}", status.host));
+        lines.push(format!(
+            "APIキー: 設定済み ({})",
+            match status.source {
+                ConfigSource::Env => "環境変数",
+                ConfigSource::File => "認証情報ファイル",
+            }
+        ));
+        match &status.user {
+            Ok(user) => lines.push(format!("ユーザー: {} ({})", user.name, user.display_id())),
+            Err(error) => lines.push(format!(
+                "エラー: {}: {}",
+                error.code(),
+                sanitize_single_line(&error.message)
+            )),
+        }
     }
-
-    let source = match loaded.api_key.as_ref().map(|key| key.source) {
-        Some(ConfigSource::Env) => " (環境変数)",
-        Some(ConfigSource::File) => " (設定ファイル)",
-        None => "",
-    };
-    lines.push(format!("APIキー: 設定済み{source}"));
-    lines.push(format!("ユーザー: {} ({})", user.name, user.display_id()));
-
-    match &loaded.default_project {
-        Some(project) => lines.push(format!("既定プロジェクト: {}", project.value)),
-        None => lines.push("既定プロジェクト: 未設定".to_string()),
-    }
-
     lines
 }
 
 /// stats コマンドのテキスト表示。
 pub(crate) fn stats_lines(stats: &StatsResult) -> Vec<String> {
-    if stats.total_requests == 0 {
+    if stats.spaces.is_empty() {
         return vec!["集計対象のリクエストログがありません".to_string()];
     }
 
-    let mut lines = vec![format!("総リクエスト数: {}", stats.total_requests)];
+    let mut lines = Vec::new();
+    for (index, space) in stats.spaces.iter().enumerate() {
+        if index > 0 {
+            lines.push(String::new());
+        }
+        lines.push(match space.space.as_deref() {
+            Some(host) => format!("スペース: {host}"),
+            None => "スペース不明".to_string(),
+        });
+        lines.push(format!("総リクエスト数: {}", space.total_requests));
 
-    lines.push("コマンド別:".to_string());
-    for (command, count) in &stats.by_command {
-        lines.push(format!("  {command}: {count}"));
-    }
+        lines.push("コマンド別:".to_string());
+        for (command, count) in &space.by_command {
+            lines.push(format!("  {command}: {count}"));
+        }
 
-    lines.push("HTTPステータス別:".to_string());
-    for (status, count) in &stats.by_status {
-        let label = if status == "429" {
-            "429 (レートリミット)".to_string()
-        } else {
-            status.clone()
-        };
-        lines.push(format!("  {label}: {count}"));
+        lines.push("HTTPステータス別:".to_string());
+        for (status, count) in &space.by_status {
+            let label = if status == "429" {
+                "429 (レートリミット)".to_string()
+            } else {
+                status.clone()
+            };
+            lines.push(format!("  {label}: {count}"));
+        }
     }
 
     lines
 }
 
-/// `permission show` の表示。読み込んだ設定ファイルと、対象ごとの権限の表
-pub(crate) fn permission_show_lines(layers: &PermissionLayers) -> Vec<String> {
+/// `permission show` の表示。読み込んだ設定ファイルと、`targets` ごとの権限の表。
+pub(crate) fn permission_show_lines(
+    layers: &PermissionLayers,
+    targets: &[PermissionTarget],
+) -> Vec<String> {
     let path_label = |path: Option<&std::path::Path>| {
         path.map_or("なし".to_string(), |path| path.display().to_string())
     };
@@ -198,10 +215,10 @@ pub(crate) fn permission_show_lines(layers: &PermissionLayers) -> Vec<String> {
         format!("ローカル設定: {}", path_label(layers.local_config_path())),
     ];
 
-    for target in layers.targets() {
+    for target in targets {
         lines.push(String::new());
         lines.push(target.to_string());
-        lines.extend(permission_table_lines(&target, &layers.breakdown(&target)));
+        lines.extend(permission_table_lines(target, &layers.breakdown(target)));
     }
     lines
 }
@@ -256,7 +273,8 @@ pub(crate) fn permission_table_lines(
     let rows: Vec<Permission> = all_permissions()
         .into_iter()
         .filter(|permission| {
-            matches!(target, PermissionTarget::Default) || permission.resource() != Resource::Api
+            !matches!(target, PermissionTarget::Project(..))
+                || permission.resource() != Resource::Api
         })
         .collect();
     let name_width = rows
@@ -265,20 +283,14 @@ pub(crate) fn permission_table_lines(
         .max()
         .unwrap_or(0);
 
-    let from_default = |source: LayerSource| {
-        matches!(target, PermissionTarget::Project(_)) && source != LayerSource::Project
-    };
-    let default_layers: Vec<&str> = [
-        Some(("グローバル", breakdown.global.source)),
-        breakdown
-            .local
-            .as_ref()
-            .map(|local| ("ローカル", local.source)),
+    let inherited: Vec<(&str, LayerSource)> = [
+        ("グローバル", Some(&breakdown.global)),
+        ("ローカル", breakdown.local.as_ref()),
     ]
     .into_iter()
-    .flatten()
-    .filter(|(_, source)| from_default(*source))
-    .map(|(name, _)| name)
+    .filter_map(|(name, layer)| Some((name, layer?)))
+    .filter(|(_, layer)| layer.is_inherited_by(target))
+    .map(|(name, layer)| (name, layer.source))
     .collect();
     let headers = ["グローバル", "ローカル", "有効"];
 
@@ -316,19 +328,36 @@ pub(crate) fn permission_table_lines(
         lines.push(line);
     }
 
-    if !default_layers.is_empty() {
-        lines.push(format!(
-            "{TABLE_INDENT}{STYLE_DIM}{}は default を使用{STYLE_DIM:#}",
-            default_layers.join("・")
-        ));
+    if let Some(note) = inherited_note(&inherited) {
+        lines.push(format!("{TABLE_INDENT}{STYLE_DIM}{note}{STYLE_DIM:#}"));
     }
     lines
+}
+
+/// 広い範囲の設定を使う層の注記。例: 「グローバルは全体の既定、ローカルはスペースの既定を使用」
+fn inherited_note(inherited: &[(&str, LayerSource)]) -> Option<String> {
+    let mut groups: Vec<(LayerSource, Vec<&str>)> = Vec::new();
+    for (name, source) in inherited {
+        match groups.iter_mut().find(|(group, _)| group == source) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((*source, vec![name])),
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = groups
+        .iter()
+        .map(|(source, names)| format!("{}は{}", names.join("・"), source.label()))
+        .collect();
+    Some(format!("{}を使用", parts.join("、")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{IssueType, Priority, Status};
+    use crate::models::{IssueType, Priority, Status, User};
+    use crate::space::SpaceHost;
 
     fn user(id: u64, user_id: &str, name: &str) -> User {
         User {
@@ -495,24 +524,44 @@ mod tests {
         );
     }
 
-    fn permission_layers(
-        global: &[(&str, &[&str])],
-        local: Option<&[(&str, &[&str])]>,
-    ) -> PermissionLayers {
+    fn host(value: &str) -> SpaceHost {
+        SpaceHost::parse_config(value).unwrap()
+    }
+
+    fn acme() -> SpaceHost {
+        host("acme.backlog.jp")
+    }
+
+    fn common() -> PermissionTarget {
+        PermissionTarget::Common
+    }
+
+    fn space() -> PermissionTarget {
+        PermissionTarget::Space(acme())
+    }
+
+    fn project(key: &str) -> PermissionTarget {
+        PermissionTarget::Project(acme(), key.parse().unwrap())
+    }
+
+    type Entries<'a> = &'a [(PermissionTarget, &'a [&'a str])];
+
+    fn permission_layers(global: Entries, local: Option<Entries>) -> PermissionLayers {
         use crate::permission::{Layer, PermissionConfig};
-        let layer = |entries: &[(&str, &[&str])]| {
-            let raw = entries
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
-                .collect();
+        let layer = |entries: Entries| {
+            let mut permissions = PermissionConfig::default();
+            for (target, items) in entries {
+                permissions.set_entry(target, items.iter().map(|s| s.parse().unwrap()).collect());
+            }
             Layer {
                 path: "config.toml".into(),
-                permissions: Some(PermissionConfig::parse(&raw).unwrap()),
+                permissions,
             }
         };
         PermissionLayers {
             global: Some(layer(global)),
             local: local.map(layer),
+            ..PermissionLayers::default()
         }
     }
 
@@ -529,12 +578,12 @@ mod tests {
     }
 
     #[test]
-    fn permission_table_exact_layout_for_default_target() {
+    fn permission_table_exact_layout_for_common_target() {
         let layers = permission_layers(
-            &[("default", &["issue:read", "api:read"])],
-            Some(&[("default", &["issue:read", "issue:write"])]),
+            &[(common(), &["issue:read", "api:read"])],
+            Some(&[(common(), &["issue:read", "issue:write"])]),
         );
-        let lines = plain_table(&layers, &PermissionTarget::Default);
+        let lines = plain_table(&layers, &common());
 
         assert_eq!(lines.len(), 1 + 8);
         assert_eq!(
@@ -573,10 +622,13 @@ mod tests {
     #[test]
     fn permission_table_columns_align_by_display_width() {
         let layers = permission_layers(
-            &[("default", &["issue:read"]), ("MYAPP", &["issue:read"])],
-            Some(&[("MYAPP", &["issue:read", "comment:read"])]),
+            &[
+                (common(), &["issue:read"]),
+                (project("MYAPP"), &["issue:read"]),
+            ],
+            Some(&[(project("MYAPP"), &["issue:read", "comment:read"])]),
         );
-        for target in layers.targets() {
+        for target in layers.targets(&[]) {
             let lines = plain_table(&layers, &target);
             let header = &lines[0];
             let cols = ["グローバル", "ローカル", "有効"].map(|h| {
@@ -603,53 +655,112 @@ mod tests {
     }
 
     #[test]
-    fn permission_table_notes_default_origin() {
+    fn permission_table_notes_the_scope_it_inherits_from() {
         let layers = permission_layers(
-            &[("default", &["issue:read"]), ("MYAPP", &["issue:read"])],
-            Some(&[("default", &["issue:read"]), ("INFRA", &["issue:read"])]),
+            &[
+                (common(), &["issue:read"]),
+                (project("MYAPP"), &["issue:read"]),
+                (space(), &["issue:read"]),
+            ],
+            Some(&[
+                (common(), &["issue:read"]),
+                (project("INFRA"), &["issue:read"]),
+            ]),
         );
-        let project = |key: &str| PermissionTarget::Project(key.parse().unwrap());
 
-        // MYAPP: グローバルは個別設定、ローカルは default から
+        // MYAPP: グローバルは個別設定、ローカルは全体の既定から
         let myapp = plain_table(&layers, &project("MYAPP"));
         assert_eq!(myapp[0], "                    グローバル  ローカル  有効");
-        assert_eq!(myapp.last().unwrap(), "  ローカルは default を使用");
-        // INFRA: グローバルは default から、ローカルは個別設定
+        assert_eq!(myapp.last().unwrap(), "  ローカルは全体の既定を使用");
+        // INFRA: グローバルはスペースの既定から、ローカルは個別設定
         let infra = plain_table(&layers, &project("INFRA"));
-        assert_eq!(infra.last().unwrap(), "  グローバルは default を使用");
-        // 両層とも default から
+        assert_eq!(infra.last().unwrap(), "  グローバルはスペースの既定を使用");
+        // 別々の範囲から
         let other = plain_table(&layers, &project("OTHER"));
         assert_eq!(
             other.last().unwrap(),
-            "  グローバル・ローカルは default を使用"
+            "  グローバルはスペースの既定、ローカルは全体の既定を使用"
         );
-        // default 対象には付けない
-        let default = plain_table(&layers, &PermissionTarget::Default);
-        assert!(default.iter().all(|line| !line.contains("default を使用")));
+        // 同じ範囲から
+        let myco = PermissionTarget::Project(host("myco.backlog.com"), "OTHER".parse().unwrap());
+        assert_eq!(
+            plain_table(&layers, &myco).last().unwrap(),
+            "  グローバル・ローカルは全体の既定を使用"
+        );
+        // スペースの既定は、グローバルに自分の範囲の設定があれば注記に出ない
+        let space_lines = plain_table(&layers, &space());
+        assert_eq!(space_lines.last().unwrap(), "  ローカルは全体の既定を使用");
+        let myco_space = plain_table(&layers, &PermissionTarget::Space(host("myco.backlog.com")));
+        assert_eq!(
+            myco_space.last().unwrap(),
+            "  グローバル・ローカルは全体の既定を使用"
+        );
+        // 全体の既定には付けない
+        let common_lines = plain_table(&layers, &common());
+        assert!(common_lines.iter().all(|line| !line.contains("を使用")));
     }
 
     #[test]
-    fn permission_table_marks_builtin_global_as_default_and_unrestricted_local() {
+    fn permission_table_has_api_rows_for_common_and_space_only() {
         let layers = PermissionLayers::default();
-        let target = PermissionTarget::Project("MYAPP".parse().unwrap());
+        for target in [common(), space()] {
+            let lines = plain_table(&layers, &target);
+            assert!(lines.iter().any(|line| line.contains("api:read")));
+        }
+        let lines = plain_table(&layers, &project("MYAPP"));
+        assert!(lines.iter().all(|line| !line.contains("api:")));
+    }
+
+    #[test]
+    fn permission_table_marks_builtin_global_and_unrestricted_local() {
+        let layers = PermissionLayers::default();
+        let target = project("MYAPP");
         let lines = plain_table(&layers, &target);
 
         // api は個別設定の表に出ない(見出し + 6 行 + 注記)
         assert_eq!(lines.len(), 1 + 6 + 1);
         assert!(lines.iter().all(|line| !line.contains("api:")));
         assert!(lines[1..7].iter().all(|line| line.contains('·')));
-        assert_eq!(lines[7], "  グローバルは default を使用");
+        assert_eq!(lines[7], "  グローバルは組み込みの初期値を使用");
 
         // ローカル層が制限する対象には · を付けない
-        let restricted = permission_layers(&[], Some(&[("default", &["issue:read"])]));
+        let restricted = permission_layers(&[], Some(&[(common(), &["issue:read"])]));
         let lines = plain_table(&restricted, &target);
         assert!(lines.iter().all(|line| !line.contains('·')));
     }
 
     #[test]
+    fn permission_show_lists_common_first_then_each_space() {
+        let layers = permission_layers(&[(project("CLIENT"), &["issue:read"])], None);
+        let known = [host("myco.backlog.com")];
+
+        let lines: Vec<String> = permission_show_lines(&layers, &layers.targets(&known))
+            .iter()
+            .map(|line| anstream::adapter::strip_str(line).to_string())
+            .collect();
+
+        let headings: Vec<&str> = lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+            .collect();
+        assert_eq!(
+            headings,
+            vec![
+                "グローバル設定: config.toml",
+                "ローカル設定: なし",
+                "全体の既定",
+                "acme.backlog.jp: 既定",
+                "acme.backlog.jp: CLIENT",
+                "myco.backlog.com: 既定",
+            ]
+        );
+    }
+
+    #[test]
     fn permission_table_colors_only_effective_column() {
-        let layers = permission_layers(&[("default", &["issue:read"])], None);
-        let target = PermissionTarget::Default;
+        let layers = permission_layers(&[(common(), &["issue:read"])], None);
+        let target = common();
         let lines = permission_table_lines(&target, &layers.breakdown(&target));
 
         let green = "\u{1b}[32m✓\u{1b}[0m";

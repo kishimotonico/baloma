@@ -6,26 +6,41 @@ use std::path::Path;
 use jiff::{Span, Timestamp, Zoned};
 
 use crate::logging::{
-    COMMAND_FIELD, HTTP_REQUEST_FAILED_MESSAGE, HTTP_REQUEST_MESSAGE, INVOCATION_SPAN,
+    COMMAND_FIELD, HTTP_REQUEST_FAILED_MESSAGE, HTTP_REQUEST_MESSAGE, INVOCATION_SPAN, SPACE_FIELD,
     STATUS_FIELD, parse_log_date,
 };
 
 const STATUS_ERROR: &str = "error";
 
+/// スペース1つ分の集計。`space` が `None` はスペースを記録していない古いログ行
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StatsResult {
+pub(crate) struct SpaceStats {
+    pub space: Option<String>,
     pub total_requests: u64,
     pub by_command: BTreeMap<String, u64>,
     pub by_status: BTreeMap<String, u64>,
 }
 
-impl StatsResult {
-    pub(crate) fn empty() -> Self {
+impl SpaceStats {
+    fn new(space: Option<String>) -> Self {
         Self {
+            space,
             total_requests: 0,
             by_command: BTreeMap::new(),
             by_status: BTreeMap::new(),
         }
+    }
+}
+
+/// ホストの昇順に並べ、スペース不明は最後に置く
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StatsResult {
+    pub spaces: Vec<SpaceStats>,
+}
+
+impl StatsResult {
+    pub(crate) fn empty() -> Self {
+        Self { spaces: Vec::new() }
     }
 }
 
@@ -41,7 +56,7 @@ pub(crate) fn aggregate(log_dir: &Path, since: Span) -> StatsResult {
         Err(_) => return StatsResult::empty(),
     };
 
-    let mut result = StatsResult::empty();
+    let mut by_space: BTreeMap<Option<String>, SpaceStats> = BTreeMap::new();
 
     for entry in entries.flatten() {
         let file_name = entry.file_name().to_string_lossy().to_string();
@@ -65,14 +80,20 @@ pub(crate) fn aggregate(log_dir: &Path, since: Span) -> StatsResult {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
-            process_line(&value, since_ts, &mut result);
+            process_line(&value, since_ts, &mut by_space);
         }
     }
 
-    result
+    let mut spaces: Vec<SpaceStats> = by_space.into_values().collect();
+    spaces.sort_by(|a, b| (a.space.is_none(), &a.space).cmp(&(b.space.is_none(), &b.space)));
+    StatsResult { spaces }
 }
 
-fn process_line(line: &serde_json::Value, since_ts: Timestamp, result: &mut StatsResult) {
+fn process_line(
+    line: &serde_json::Value,
+    since_ts: Timestamp,
+    by_space: &mut BTreeMap<Option<String>, SpaceStats>,
+) {
     let Some(message) = line_message(line) else {
         return;
     };
@@ -94,9 +115,19 @@ fn process_line(line: &serde_json::Value, since_ts: Timestamp, result: &mut Stat
         line_status(line).unwrap_or_else(|| STATUS_ERROR.to_string())
     };
 
-    result.total_requests += 1;
-    *result.by_command.entry(command).or_insert(0) += 1;
-    *result.by_status.entry(status).or_insert(0) += 1;
+    let space = line_space(line);
+    let stats = by_space
+        .entry(space.clone())
+        .or_insert_with(|| SpaceStats::new(space));
+    stats.total_requests += 1;
+    *stats.by_command.entry(command).or_insert(0) += 1;
+    *stats.by_status.entry(status).or_insert(0) += 1;
+}
+
+fn line_space(line: &serde_json::Value) -> Option<String> {
+    line.get(SPACE_FIELD)
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
 }
 
 fn line_message(line: &serde_json::Value) -> Option<&str> {
@@ -139,18 +170,39 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let today = Zoned::now().date().to_string();
         write_test_log(&temp.path().join(format!("baloma-{today}.log")), || {
-            log_http_response("GET", "/api/v2/issues", 200, Duration::from_millis(5));
-            log_http_response("GET", "/api/v2/issues", 429, Duration::from_millis(5));
-            log_http_failure("GET", "/api/v2/issues", Duration::from_millis(5), "timeout");
+            let space = "acme.backlog.jp";
+            log_http_response(
+                space,
+                "GET",
+                "/api/v2/issues",
+                200,
+                Duration::from_millis(5),
+            );
+            log_http_response(
+                space,
+                "GET",
+                "/api/v2/issues",
+                429,
+                Duration::from_millis(5),
+            );
+            log_http_failure(
+                space,
+                "GET",
+                "/api/v2/issues",
+                Duration::from_millis(5),
+                "timeout",
+            );
         });
 
         let result = aggregate(temp.path(), 24.hours());
 
-        assert_eq!(result.total_requests, 3);
-        assert_eq!(result.by_command.get("api"), Some(&3));
-        assert_eq!(result.by_status.get("200"), Some(&1));
-        assert_eq!(result.by_status.get("429"), Some(&1));
-        assert_eq!(result.by_status.get(STATUS_ERROR), Some(&1));
+        assert_eq!(result.spaces.len(), 1);
+        let stats = &result.spaces[0];
+        assert_eq!(stats.total_requests, 3);
+        assert_eq!(stats.by_command.get("api"), Some(&3));
+        assert_eq!(stats.by_status.get("200"), Some(&1));
+        assert_eq!(stats.by_status.get("429"), Some(&1));
+        assert_eq!(stats.by_status.get(STATUS_ERROR), Some(&1));
     }
 
     fn write_log(path: &Path, lines: &[&str]) {
@@ -194,13 +246,56 @@ mod tests {
 
         let result = aggregate(temp.path(), 24.hours());
 
-        assert_eq!(result.total_requests, 4);
-        assert_eq!(result.by_command.get("issue list"), Some(&2));
-        assert_eq!(result.by_command.get("auth status"), Some(&1));
-        assert_eq!(result.by_command.get("api"), Some(&1));
-        assert_eq!(result.by_status.get("200"), Some(&2));
-        assert_eq!(result.by_status.get("429"), Some(&1));
-        assert_eq!(result.by_status.get(STATUS_ERROR), Some(&1));
+        assert_eq!(result.spaces.len(), 1);
+        let stats = &result.spaces[0];
+        assert_eq!(stats.space, None);
+        assert_eq!(stats.total_requests, 4);
+        assert_eq!(stats.by_command.get("issue list"), Some(&2));
+        assert_eq!(stats.by_command.get("auth status"), Some(&1));
+        assert_eq!(stats.by_command.get("api"), Some(&1));
+        assert_eq!(stats.by_status.get("200"), Some(&2));
+        assert_eq!(stats.by_status.get("429"), Some(&1));
+        assert_eq!(stats.by_status.get(STATUS_ERROR), Some(&1));
+    }
+
+    #[test]
+    fn aggregate_groups_by_space_with_unknown_last() {
+        let temp = tempfile::tempdir().unwrap();
+        let today = Zoned::now().date().to_string();
+        let log_path = temp.path().join(format!("baloma-{today}.log"));
+        let ts = Zoned::now().timestamp().to_string();
+        let with_space = |space: &str, command: &str, status: u64, message: &str| {
+            let mut value: serde_json::Value =
+                serde_json::from_str(&http_request_line(&ts, command, status, message)).unwrap();
+            value["space"] = space.into();
+            value.to_string()
+        };
+
+        write_log(
+            &log_path,
+            &[
+                &http_request_line(&ts, "issue list", 200, HTTP_REQUEST_MESSAGE),
+                &with_space("b.backlog.com", "issue list", 200, HTTP_REQUEST_MESSAGE),
+                &with_space("a.backlog.jp", "issue list", 200, HTTP_REQUEST_MESSAGE),
+                &with_space("a.backlog.jp", "issue view", 429, HTTP_REQUEST_MESSAGE),
+                &with_space("a.backlog.jp", "api", 0, HTTP_REQUEST_FAILED_MESSAGE),
+            ],
+        );
+
+        let result = aggregate(temp.path(), 24.hours());
+
+        let spaces: Vec<Option<&str>> = result.spaces.iter().map(|s| s.space.as_deref()).collect();
+        assert_eq!(spaces, [Some("a.backlog.jp"), Some("b.backlog.com"), None]);
+        let a = &result.spaces[0];
+        assert_eq!(a.total_requests, 3);
+        assert_eq!(a.by_command.get("issue list"), Some(&1));
+        assert_eq!(a.by_command.get("issue view"), Some(&1));
+        assert_eq!(a.by_command.get("api"), Some(&1));
+        assert_eq!(a.by_status.get("200"), Some(&1));
+        assert_eq!(a.by_status.get("429"), Some(&1));
+        assert_eq!(a.by_status.get(STATUS_ERROR), Some(&1));
+        assert_eq!(result.spaces[1].total_requests, 1);
+        assert_eq!(result.spaces[2].total_requests, 1);
     }
 
     #[test]
@@ -221,8 +316,9 @@ mod tests {
 
         let result = aggregate(temp.path(), 24.hours());
 
-        assert_eq!(result.total_requests, 1);
-        assert_eq!(result.by_command.get("issue list"), Some(&1));
+        assert_eq!(result.spaces.len(), 1);
+        assert_eq!(result.spaces[0].total_requests, 1);
+        assert_eq!(result.spaces[0].by_command.get("issue list"), Some(&1));
     }
 
     #[test]
@@ -243,7 +339,8 @@ mod tests {
 
         let result = aggregate(temp.path(), 24.hours());
 
-        assert_eq!(result.total_requests, 1);
+        assert_eq!(result.spaces.len(), 1);
+        assert_eq!(result.spaces[0].total_requests, 1);
     }
 
     #[test]
@@ -271,6 +368,6 @@ mod tests {
         );
 
         let result = aggregate(temp.path(), 24.hours());
-        assert_eq!(result.total_requests, 0);
+        assert_eq!(result, StatsResult::empty());
     }
 }

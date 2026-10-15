@@ -1,41 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
+use common::{TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::json;
-
-/// テストごとに独立した設定・キャッシュ用のホームディレクトリ。
-/// 実行環境の設定ファイルや resolver キャッシュを読み書きすると、
-/// 開発者の手元の状態でテスト結果が変わってしまうため隔離する。
-struct TestHome(std::path::PathBuf);
-
-impl TestHome {
-    fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
-        Self(dir)
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn baloma(home: &TestHome) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    // directories クレートが参照する各プラットフォームのベースディレクトリを
-    // すべてテスト用に差し替える
-    cmd.env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("XDG_STATE_HOME", home.0.join("state"))
-        .env("APPDATA", home.0.join("roaming"))
-        .env("LOCALAPPDATA", home.0.join("local"))
-        .env_remove("BALOMA_DEFAULT_PROJECT");
-    cmd
-}
 
 fn issue_json(
     key: &str,
@@ -123,7 +92,7 @@ fn project_mocks(server: &MockServer) {
 #[test]
 fn issue_list_basic_text() {
     let home = TestHome::new("issue_list_basic_text");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     project_mocks(&server);
 
     let issues_mock = server.mock(|when, then| {
@@ -157,7 +126,7 @@ fn issue_list_basic_text() {
 #[test]
 fn issue_list_include_done_only_fetches_project_metadata() {
     let home = TestHome::new("issue_list_include_done_only_fetches_project_metadata");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let project_mock = server.mock(|when, then| {
         when.method(GET)
@@ -200,7 +169,7 @@ fn issue_list_include_done_only_fetches_project_metadata() {
 #[test]
 fn issue_list_has_more_json() {
     let home = TestHome::new("issue_list_has_more_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     project_mocks(&server);
 
     let issues: Vec<_> = (1..=21_u64)
@@ -237,7 +206,7 @@ fn issue_list_has_more_json() {
 #[test]
 fn issue_list_has_more_text_note() {
     let home = TestHome::new("issue_list_has_more_text_note");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     project_mocks(&server);
 
     let issues: Vec<_> = (1..=21_u64)
@@ -270,7 +239,7 @@ fn issue_list_has_more_text_note() {
 #[test]
 fn issue_list_with_status_and_assignee_filters() {
     let home = TestHome::new("issue_list_with_status_and_assignee_filters");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     project_mocks(&server);
 
     server.mock(|when, then| {
@@ -317,7 +286,7 @@ fn issue_list_with_status_and_assignee_filters() {
 #[test]
 fn issue_list_all_paginates() {
     let home = TestHome::new("issue_list_all_paginates");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     project_mocks(&server);
 
     let page1: Vec<_> = (1..=100_u64)
@@ -368,7 +337,7 @@ fn issue_list_all_paginates() {
 #[test]
 fn issue_list_count_100_probes_next_page_and_reports_more() {
     let home = TestHome::new("issue_list_count_100_probes_next_page_and_reports_more");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     project_mocks(&server);
 
     let issues: Vec<_> = (1..=100_u64)
@@ -422,7 +391,7 @@ fn issue_list_count_100_probes_next_page_and_reports_more() {
 #[test]
 fn issue_list_count_100_reports_no_more_at_exact_boundary() {
     let home = TestHome::new("issue_list_count_100_reports_no_more_at_exact_boundary");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     project_mocks(&server);
 
     let issues: Vec<_> = (1..=100_u64)
@@ -475,7 +444,7 @@ fn issue_list_count_100_reports_no_more_at_exact_boundary() {
 #[test]
 fn issue_view_text_and_json() {
     let home = TestHome::new("issue_view_text_and_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let issue_body = json!({
         "id": 1,
@@ -541,7 +510,7 @@ fn issue_view_text_and_json() {
 #[test]
 fn comment_list_has_more_and_all_pagination() {
     let home = TestHome::new("comment_list_has_more_and_all_pagination");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     fn comment(id: u64, content: impl Into<String>) -> serde_json::Value {
         let content = content.into();
@@ -635,7 +604,7 @@ fn comment_list_has_more_and_all_pagination() {
 #[test]
 fn comment_list_count_100_probes_boundary_and_reports_more() {
     let home = TestHome::new("comment_list_count_100_probes_boundary_and_reports_more");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let comments: Vec<_> = (1..=100_u64)
         .map(|i| comment_json(i, &format!("本文{i}")))
@@ -681,7 +650,7 @@ fn comment_list_count_100_probes_boundary_and_reports_more() {
 #[test]
 fn comment_list_count_100_reports_no_more_at_exact_boundary() {
     let home = TestHome::new("comment_list_count_100_reports_no_more_at_exact_boundary");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let comments: Vec<_> = (1..=100_u64)
         .map(|i| comment_json(i, &format!("本文{i}")))
@@ -726,7 +695,7 @@ fn comment_list_count_100_reports_no_more_at_exact_boundary() {
 #[test]
 fn project_required_when_no_default() {
     let home = TestHome::new("project_required_when_no_default");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let output = baloma(&home)
         .args(["issue", "list"])
@@ -744,7 +713,7 @@ fn project_required_when_no_default() {
 #[test]
 fn issue_view_not_found_shows_contextual_message() {
     let home = TestHome::new("issue_view_not_found");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let view_mock = server.mock(|when, then| {
         when.method(GET)
@@ -764,7 +733,10 @@ fn issue_view_not_found_shows_contextual_message() {
 
     assert_eq!(output.status.code(), Some(4));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("課題が見つかりません: PROJ-999"));
+    assert!(stderr.contains(&format!(
+        "課題が見つかりません: {} の PROJ-999",
+        server.address()
+    )));
     assert!(stderr.contains("課題キーを確認するか、baloma issue list で一覧を確認してください"));
     assert!(stderr.contains("API からの詳細: No issue."));
     view_mock.assert();
@@ -783,7 +755,7 @@ fn attachment_json(id: u64, name: &str, size: u64, created: &str) -> serde_json:
 #[test]
 fn attach_list_json_format() {
     let home = TestHome::new("attach_list_json_format");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let list_mock = server.mock(|when, then| {
         when.method(GET)
@@ -818,7 +790,7 @@ fn attach_list_json_format() {
 #[test]
 fn attach_download_japanese_filename() {
     let home = TestHome::new("attach_download_japanese");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("downloads");
     std::fs::create_dir_all(&output_dir).unwrap();
 
@@ -877,7 +849,7 @@ fn attach_download_japanese_filename() {
 #[test]
 fn attach_download_name_ambiguous_error() {
     let home = TestHome::new("attach_download_name_ambiguous");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     server.mock(|when, then| {
         when.method(GET)
@@ -912,7 +884,7 @@ fn attach_download_name_ambiguous_error() {
 #[test]
 fn attach_download_rejects_existing_file() {
     let home = TestHome::new("attach_download_rejects_existing");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("downloads");
     std::fs::create_dir_all(&output_dir).unwrap();
     std::fs::write(output_dir.join("design.png"), b"existing").unwrap();
@@ -966,7 +938,7 @@ fn attach_download_rejects_existing_file() {
 #[test]
 fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
     let home = TestHome::new("attach_download_interrupted");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let output_dir = home.0.join("downloads");
     std::fs::create_dir_all(&output_dir).unwrap();
 
@@ -1104,7 +1076,7 @@ fn created_issue_response() -> serde_json::Value {
 #[test]
 fn issue_create_text_and_json() {
     let home = TestHome::new("issue_create_text_and_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     write_project_mocks(&server);
 
     let create_mock = server.mock(|when, then| {
@@ -1166,7 +1138,7 @@ fn issue_create_text_and_json() {
 #[test]
 fn issue_update_text_and_json() {
     let home = TestHome::new("issue_update_text_and_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     project_mocks(&server);
 
     let mut updated = created_issue_response();
@@ -1229,7 +1201,7 @@ fn issue_update_text_and_json() {
 #[test]
 fn issue_update_without_changes_errors() {
     let home = TestHome::new("issue_update_without_changes_errors");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let output = baloma(&home)
         .args(["issue", "update", "PROJ-99"])
@@ -1247,7 +1219,7 @@ fn issue_update_without_changes_errors() {
 #[test]
 fn issue_create_sends_parent_and_dates() {
     let home = TestHome::new("issue_create_sends_parent_and_dates");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     write_project_mocks(&server);
 
     server.mock(|when, then| {
@@ -1314,7 +1286,7 @@ fn issue_create_sends_parent_and_dates() {
 #[test]
 fn issue_create_rejects_invalid_due_date() {
     let home = TestHome::new("issue_create_rejects_invalid_due_date");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     write_project_mocks(&server);
 
     let output = baloma(&home)
@@ -1344,7 +1316,7 @@ fn issue_create_rejects_invalid_due_date() {
 #[test]
 fn issue_update_sends_resolution_parent_and_clears_due_date() {
     let home = TestHome::new("issue_update_sends_resolution_parent_and_clears_due_date");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     write_project_mocks(&server);
 
     server.mock(|when, then| {
@@ -1406,7 +1378,7 @@ fn issue_update_sends_resolution_parent_and_clears_due_date() {
 #[test]
 fn issue_update_resolution_not_found_lists_candidates() {
     let home = TestHome::new("issue_update_resolution_not_found_lists_candidates");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     write_project_mocks(&server);
 
     let output = baloma(&home)
@@ -1425,7 +1397,7 @@ fn issue_update_resolution_not_found_lists_candidates() {
 #[test]
 fn issue_comment_add_text_and_json() {
     let home = TestHome::new("issue_comment_add_text_and_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let comment_mock = server.mock(|when, then| {
         when.method(POST)
@@ -1492,7 +1464,7 @@ fn issue_comment_add_text_and_json() {
 #[test]
 fn issue_comment_edit_text_and_json() {
     let home = TestHome::new("issue_comment_edit_text_and_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let patch_mock = server.mock(|when, then| {
         when.method(PATCH)
@@ -1547,7 +1519,7 @@ fn issue_comment_edit_text_and_json() {
 #[test]
 fn issue_comment_mention_warnings_go_to_stderr_only() {
     let home = TestHome::new("issue_comment_mention_warnings");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     server.mock(|when, then| {
         when.method(GET)
@@ -1625,7 +1597,7 @@ fn issue_comment_mention_warnings_go_to_stderr_only() {
 #[test]
 fn issue_comment_add_no_mention_sends_text_as_is() {
     let home = TestHome::new("issue_comment_add_no_mention");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let post_mock = server.mock(|when, then| {
         when.method(POST)
@@ -1659,7 +1631,7 @@ fn issue_comment_add_no_mention_sends_text_as_is() {
 #[test]
 fn issue_comment_edit_without_body_or_notify_is_usage_error() {
     let home = TestHome::new("issue_comment_edit_without_body_or_notify");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let output = baloma(&home)
         .args(["issue", "comment", "edit", "PROJ-123", "456"])
@@ -1676,7 +1648,7 @@ fn issue_comment_edit_without_body_or_notify_is_usage_error() {
 #[test]
 fn issue_attach_add_text_and_json() {
     let home = TestHome::new("issue_attach_add_text_and_json");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let dir = tempfile::tempdir().unwrap();
     let file_path = dir.path().join("screenshot.png");
     std::fs::write(&file_path, b"png-data").unwrap();
@@ -1760,7 +1732,7 @@ fn issue_view_rejects_invalid_issue_key_without_sending_request() {
     // 課題キーは clap の value_parser で検証するため、`../...` のような不正な
     // 入力は HTTP リクエストを送らずに失敗するべき(別エンドポイントへ到達しない)
     let home = TestHome::new("issue_view_rejects_invalid_issue_key");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let catch_all_mock = server.mock(|when, then| {
         when.method(GET);
@@ -1783,7 +1755,7 @@ fn issue_view_rejects_invalid_issue_key_without_sending_request() {
 #[test]
 fn issue_update_rejects_invalid_parent_without_sending_request() {
     let home = TestHome::new("issue_update_rejects_invalid_parent");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let catch_all_mock = server.mock(|when, then| {
         when.method(GET);
@@ -1811,7 +1783,7 @@ fn issue_update_rejects_invalid_parent_without_sending_request() {
 #[test]
 fn issue_export_rejects_invalid_issue_key_without_sending_request() {
     let home = TestHome::new("issue_export_rejects_invalid_issue_key");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let catch_all_mock = server.mock(|when, then| {
         when.method(GET);

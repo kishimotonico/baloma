@@ -1,6 +1,6 @@
 use clap::{Args, Subcommand};
 
-use super::open_service;
+use super::{SpaceArg, open_service};
 
 use crate::environment::{AppPaths, Environment};
 use crate::error::BalomaError;
@@ -10,9 +10,10 @@ use crate::output::{Meta, Output, json, text};
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, AttachmentSelection, Clearable,
     CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date,
-    ExportInput, Hours, IssueCreateInput, IssueFields, IssueKey, IssueListInput, IssueUpdateInput,
-    Limit, ProjectKey, StatusFilter,
+    ExportDestination, ExportInput, Hours, IssueCreateInput, IssueFields, IssueKey, IssueListInput,
+    IssueUpdateInput, Limit, ProjectKey, SpaceService, StatusFilter,
 };
+use crate::space::SpaceHost;
 
 /// 状態・種別・優先度・担当者・カスタム属性など、名前で指定するオプション向けの案内
 macro_rules! long_about_with_name_resolver_note {
@@ -83,12 +84,18 @@ pub(crate) struct ListArgs {
     /// 自動ページングで全件取得(`--count` と併用不可)
     #[arg(long, conflicts_with = "count")]
     pub all: bool,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
 pub(crate) struct ViewArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
@@ -115,6 +122,9 @@ pub(crate) struct CreateArgs {
     /// 本文の @名前 をメンションに変換しない
     #[arg(long)]
     pub no_mention: bool,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
@@ -156,6 +166,9 @@ pub(crate) struct UpdateArgs {
     /// 本文とコメントの @名前 をメンションに変換しない
     #[arg(long)]
     pub no_mention: bool,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 /// create と update で共通の属性オプション
@@ -306,6 +319,9 @@ pub(crate) struct CommentAddArgs {
     /// 本文の @名前 をメンションに変換しない
     #[arg(long)]
     pub no_mention: bool,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
@@ -337,6 +353,9 @@ pub(crate) struct CommentEditArgs {
     /// 本文の @名前 をメンションに変換しない
     #[arg(long)]
     pub no_mention: bool,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
@@ -351,6 +370,9 @@ pub(crate) struct CommentListArgs {
     /// 全件取得(`--count` と併用不可)
     #[arg(long, conflicts_with = "count")]
     pub all: bool,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
@@ -377,12 +399,18 @@ pub(crate) struct AttachAddArgs {
     /// 添付するファイル(1つ以上)
     #[arg(required = true)]
     pub files: Vec<std::path::PathBuf>,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
 pub(crate) struct AttachListArgs {
     /// 課題キー(例: PROJ-123)
     pub issue_key: IssueKey,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
@@ -410,6 +438,9 @@ pub(crate) struct AttachDownloadArgs {
     /// 保存先ディレクトリ(既定はカレントディレクトリ)
     #[arg(short = 'o', default_value = ".")]
     pub output: std::path::PathBuf,
+
+    #[command(flatten)]
+    pub space: SpaceArg,
 }
 
 #[derive(Args)]
@@ -418,7 +449,7 @@ pub(crate) struct ExportArgs {
     #[arg(required = true)]
     pub issue_keys: Vec<IssueKey>,
 
-    /// 出力先ディレクトリ(既定は ~/.cache/baloma/export/)
+    /// 出力先ディレクトリ(既定は ~/.cache/baloma/export/<ホスト>/)
     #[arg(short = 'o')]
     pub output: Option<std::path::PathBuf>,
 
@@ -429,6 +460,10 @@ pub(crate) struct ExportArgs {
     /// 既定で省略されるコメント(本文のない操作履歴)も含める
     #[arg(long)]
     pub full: bool,
+
+    /// すべての課題の対象スペース(ホスト名または URL。省略時は課題キーごとに自動で決める)
+    #[arg(long = "space", value_name = super::SPACE_VALUE_NAME, value_parser = super::parse_space_host)]
+    pub space: Option<SpaceHost>,
 }
 
 pub(super) async fn run(
@@ -506,10 +541,13 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
     } else {
         StatusFilter::NotDone
     };
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let (project, service) = services
+        .for_project_or_default(args.project, args.space.space.as_ref())
+        .await?;
     let result = service
         .list_issues(IssueListInput {
-            project: args.project,
+            project,
             status,
             assignees: args.assignee,
             keyword: args.keyword,
@@ -519,7 +557,7 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
 
     let space_url = service.space_url();
     output.write(
-        Meta::page(result.issues.len(), result.has_more),
+        Meta::page(result.issues.len(), result.has_more).in_space(Some(service.host())),
         || {
             result
                 .issues
@@ -539,21 +577,25 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
 }
 
 async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let issue = service.get_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
     output.write(
-        Meta::none(),
+        Meta::none().in_space(Some(service.host())),
         || json::IssueJson::new(&issue, space_url),
         || text::issue_view_lines(&issue, space_url),
     )
 }
 
 /// 作成・更新した課題。テキストでは課題キーだけを出す
-fn write_issue(output: &Output, issue: &Issue, space_url: &str) -> Result<(), BalomaError> {
+fn write_issue(output: &Output, issue: &Issue, service: &SpaceService) -> Result<(), BalomaError> {
+    let space_url = service.space_url();
     output.write(
-        Meta::none(),
+        Meta::none().in_space(Some(service.host())),
         || json::IssueJson::new(issue, space_url),
         || vec![issue.issue_key.to_string()],
     )
@@ -563,11 +605,12 @@ fn write_issue(output: &Output, issue: &Issue, space_url: &str) -> Result<(), Ba
 fn write_comment(
     output: &Output,
     comment: &Comment,
-    space_url: &str,
+    service: &SpaceService,
     issue_key: &IssueKey,
 ) -> Result<(), BalomaError> {
+    let space_url = service.space_url();
     output.write(
-        Meta::none(),
+        Meta::none().in_space(Some(service.host())),
         || json::CommentJson::new(comment, space_url, issue_key),
         || vec![issue_key.comment_url(space_url, comment.id)],
     )
@@ -578,17 +621,21 @@ async fn issue_create(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
+    let fields = args.fields.into_fields(args.no_mention).await?;
+    let services = open_service(env, output)?;
+    let (project, service) = services
+        .for_project_or_default(args.project, args.space.space.as_ref())
+        .await?;
     let input = IssueCreateInput {
-        project: args.project,
+        project,
         issue_type: args.issue_type,
         summary: args.summary,
         priority: args.priority,
-        fields: args.fields.into_fields(args.no_mention).await?,
+        fields,
     };
-    let service = open_service(env, output)?;
     let result = service.create_issue(input).await?;
 
-    write_issue(output, &result.issue, service.space_url())?;
+    write_issue(output, &result.issue, service)?;
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
 
     Ok(())
@@ -599,6 +646,7 @@ async fn issue_update(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
+    let space = args.space;
     let input = IssueUpdateInput {
         issue_key: args.issue_key,
         summary: args.summary,
@@ -609,10 +657,13 @@ async fn issue_update(
         comment: resolve_body_content(args.comment, args.comment_file).await?,
         fields: args.fields.into_fields(args.no_mention).await?,
     };
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services
+        .for_issue(&input.issue_key, space.space.as_ref())
+        .await?;
     let result = service.update_issue(input).await?;
 
-    write_issue(output, &result.issue, service.space_url())?;
+    write_issue(output, &result.issue, service)?;
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue update");
     report_unresolved_mentions(
         output,
@@ -628,7 +679,10 @@ async fn comment_list(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let issue_key = args.issue_key.clone();
     let result = service
         .list_comments(CommentListInput {
@@ -639,7 +693,7 @@ async fn comment_list(
 
     let space_url = service.space_url();
     output.write(
-        Meta::page(result.comments.len(), result.has_more),
+        Meta::page(result.comments.len(), result.has_more).in_space(Some(service.host())),
         || {
             result
                 .comments
@@ -671,7 +725,10 @@ async fn comment_add(
         )
     })?;
 
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .add_comment(CommentAddInput {
             issue_key: args.issue_key,
@@ -682,12 +739,7 @@ async fn comment_add(
         })
         .await?;
 
-    write_comment(
-        output,
-        &result.comment,
-        service.space_url(),
-        &result.issue_key,
-    )?;
+    write_comment(output, &result.comment, service, &result.issue_key)?;
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue comment edit");
 
     Ok(())
@@ -700,7 +752,10 @@ async fn comment_edit(
 ) -> Result<(), BalomaError> {
     let content = resolve_body_content(args.body, args.body_file).await?;
 
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .edit_comment(CommentEditInput {
             issue_key: args.issue_key.clone(),
@@ -711,12 +766,7 @@ async fn comment_edit(
         })
         .await?;
 
-    write_comment(
-        output,
-        &result.comment,
-        service.space_url(),
-        &args.issue_key,
-    )?;
+    write_comment(output, &result.comment, service, &args.issue_key)?;
     report_unresolved_mentions(output, &result.unresolved_mentions, "issue comment edit");
 
     Ok(())
@@ -751,7 +801,10 @@ async fn attach_list(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .list_attachments(AttachmentListInput {
             issue_key: args.issue_key,
@@ -759,7 +812,7 @@ async fn attach_list(
         .await?;
 
     output.write(
-        Meta::count(result.attachments.len()),
+        Meta::count(result.attachments.len()).in_space(Some(service.host())),
         || {
             result
                 .attachments
@@ -776,7 +829,10 @@ async fn attach_add(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .add_attachments(AttachAddInput {
             issue_key: args.issue_key,
@@ -785,7 +841,7 @@ async fn attach_add(
         .await?;
 
     output.write(
-        Meta::count(result.files.len()),
+        Meta::count(result.files.len()).in_space(Some(service.host())),
         || {
             result
                 .files
@@ -797,16 +853,18 @@ async fn attach_add(
     )
 }
 
-fn export_output_dir(
+fn export_destination(
     output: Option<std::path::PathBuf>,
     paths: &AppPaths,
-) -> Result<std::path::PathBuf, BalomaError> {
-    output.or_else(|| paths.export_dir()).ok_or_else(|| {
-        BalomaError::invalid_request(
+) -> Result<ExportDestination, BalomaError> {
+    match (output, paths.export_dir()) {
+        (Some(dir), _) => Ok(ExportDestination::Dir(dir)),
+        (None, Some(base)) => Ok(ExportDestination::PerSpace(base)),
+        (None, None) => Err(BalomaError::invalid_request(
             "エクスポートの既定の出力先を決められません",
             Some("-o で出力先のディレクトリを指定してください".to_string()),
-        )
-    })
+        )),
+    }
 }
 
 async fn issue_export(
@@ -814,20 +872,29 @@ async fn issue_export(
     env: &Environment,
     output: &Output,
 ) -> Result<(), BalomaError> {
-    let service = open_service(env, output)?;
-    let output_dir = export_output_dir(args.output, &env.paths)?;
+    let services = open_service(env, output)?;
+    let destination = export_destination(args.output, &env.paths)?;
 
-    let result = service
+    let result = services
         .export_issues(ExportInput {
             issue_keys: args.issue_keys,
-            output_dir,
+            space: args.space,
+            destination,
             no_attachments: args.no_attachments,
             full: args.full,
         })
         .await?;
 
+    // スペースが混ざるときは meta.space を出さず、各項目の space で見分ける
+    let first = result.exports.first().map(|exported| &exported.space);
+    let single_space = result
+        .exports
+        .iter()
+        .all(|exported| Some(&exported.space) == first)
+        .then_some(first)
+        .flatten();
     output.write(
-        Meta::count(result.exports.len()),
+        Meta::count(result.exports.len()).in_space(single_space),
         || {
             result
                 .exports
@@ -852,7 +919,10 @@ async fn attach_download(
             names: args.names,
         }
     };
-    let service = open_service(env, output)?;
+    let services = open_service(env, output)?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .download_attachments(AttachmentDownloadInput {
             issue_key: args.issue_key,
@@ -862,7 +932,7 @@ async fn attach_download(
         .await?;
 
     output.write(
-        Meta::count(result.files.len()),
+        Meta::count(result.files.len()).in_space(Some(service.host())),
         || {
             result
                 .files
@@ -878,14 +948,16 @@ async fn attach_download(
 mod tests {
     use std::path::PathBuf;
 
-    use super::export_output_dir;
+    use super::export_destination;
     use crate::cli::Cli;
     use crate::environment::AppPaths;
     use crate::error::ErrorKind;
+    use crate::service::ExportDestination;
 
     fn paths(cache_dir: Option<&str>) -> AppPaths {
         AppPaths {
             config_file: None,
+            credentials_file: None,
             cache_dir: cache_dir.map(PathBuf::from),
             log_dir: None,
             home: None,
@@ -895,25 +967,60 @@ mod tests {
 
     #[test]
     fn export_dir_prefers_output_option() {
-        let dir = export_output_dir(Some(PathBuf::from("out")), &paths(None)).unwrap();
-        assert_eq!(dir, PathBuf::from("out"));
+        let dir = export_destination(Some(PathBuf::from("out")), &paths(None)).unwrap();
+        assert_eq!(dir, ExportDestination::Dir(PathBuf::from("out")));
     }
 
     #[test]
-    fn export_dir_falls_back_to_cache_dir() {
-        let dir = export_output_dir(None, &paths(Some("/cache"))).unwrap();
-        assert_eq!(dir, PathBuf::from("/cache/export"));
+    fn export_dir_falls_back_to_per_space_dirs_in_cache_dir() {
+        let dir = export_destination(None, &paths(Some("/cache"))).unwrap();
+        assert_eq!(
+            dir,
+            ExportDestination::PerSpace(PathBuf::from("/cache/export"))
+        );
     }
 
     #[test]
     fn export_without_any_dir_is_an_error_with_output_hint() {
-        let err = export_output_dir(None, &paths(None)).unwrap_err();
+        let err = export_destination(None, &paths(None)).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
         assert!(err.hint.unwrap().contains("-o"));
     }
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         crate::cli::parse_from(args).map(|(cli, _)| cli)
+    }
+
+    #[test]
+    fn space_option_normalizes_urls_and_rejects_http() {
+        let cli = parse(&[
+            "baloma",
+            "issue",
+            "view",
+            "PROJ-1",
+            "--space",
+            "https://Acme.backlog.jp/",
+        ])
+        .unwrap();
+        let crate::cli::Command::Issue(args) = cli.command else {
+            panic!("issue サブコマンドであるべき");
+        };
+        let super::IssueCommand::View(view) = args.command else {
+            panic!("view サブコマンドであるべき");
+        };
+        assert_eq!(view.space.space.unwrap().as_str(), "acme.backlog.jp");
+
+        let err = parse(&[
+            "baloma",
+            "issue",
+            "view",
+            "PROJ-1",
+            "--space",
+            "http://acme.backlog.jp",
+        ])
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("http:// は使えません"));
     }
 
     #[test]

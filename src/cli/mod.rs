@@ -6,13 +6,14 @@ mod permission;
 mod permission_edit;
 mod stats;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::config;
 use crate::environment::Environment;
 use crate::error::BalomaError;
 use crate::output::{Output, OutputFormat};
 use crate::service::Service;
+use crate::space::SpaceHost;
 
 /// clap の既定テンプレートは英語の見出しを含むため、見出しごと日本語で組み立てる。
 /// 組み込みの `-h` / `-V` も無効化して日本語の説明で定義し直している。
@@ -131,11 +132,30 @@ pub async fn run(cli: Cli, env: &Environment, output: &Output) -> Result<(), Bal
     result.map_err(hint::with_cli_hint)
 }
 
+/// `issue` の各コマンドが受ける `--space`。指定しなければプロジェクトキーから自動で決まる。
+#[derive(Args)]
+pub(crate) struct SpaceArg {
+    /// 対象のスペース(ホスト名または URL。省略時はプロジェクトキーから自動で決める)
+    #[arg(long = "space", value_name = SPACE_VALUE_NAME, value_parser = parse_space_host)]
+    pub space: Option<SpaceHost>,
+}
+
+/// `--space` の値名。説明は「ホスト名または URL」で揃える。
+const SPACE_VALUE_NAME: &str = "ホスト";
+
+/// `--space` の value_parser。hint の内容も clap のエラーメッセージに含める。
+fn parse_space_host(value: &str) -> Result<SpaceHost, String> {
+    SpaceHost::parse_input(value).map_err(|err| match err.hint {
+        Some(hint) => format!("{}({hint})", err.message),
+        None => err.message,
+    })
+}
+
 /// 設定を読み込んで Service を作る。
 fn open_service(env: &Environment, output: &Output) -> Result<Service, BalomaError> {
-    let loaded = config::load(&env.paths, &env.vars)?;
-    Service::from_loaded(
-        &loaded,
+    let settings = config::load(&env.paths, &env.vars)?;
+    Service::open(
+        &settings,
         env.paths.cache_dir.as_deref(),
         output.rate_limit_notice(),
     )

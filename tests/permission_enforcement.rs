@@ -1,46 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
+use common::{TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::{Value, json};
-
-/// テストごとに独立した設定・キャッシュ用のホームディレクトリ。
-/// 実行環境の設定ファイルや resolver キャッシュを読み書きすると、
-/// 開発者の手元の状態でテスト結果が変わってしまうため隔離する。
-struct TestHome(std::path::PathBuf);
-
-impl TestHome {
-    fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
-        Self(dir)
-    }
-
-    /// グローバル設定ファイル(`XDG_CONFIG_HOME/baloma/config.toml`)を書く。
-    fn write_global_config(&self, contents: &str) {
-        let path = self.0.join("config").join("baloma").join("config.toml");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, contents).unwrap();
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn baloma(home: &TestHome) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    cmd.env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("XDG_STATE_HOME", home.0.join("state"))
-        .env("APPDATA", home.0.join("roaming"))
-        .env("LOCALAPPDATA", home.0.join("local"))
-        .env_remove("BALOMA_DEFAULT_PROJECT");
-    cmd
-}
 
 /// `.baloma.toml` を持つローカルリポジトリ用ディレクトリ。探索境界を固定するため
 /// `.git` ディレクトリも作る(開発者環境で `/tmp/.git` が存在することがあるため)。
@@ -86,9 +50,9 @@ fn issue_update_denied_when_local_config_is_read_only() {
     let repo = LocalRepo::new(
         &home,
         "read_only",
-        "[permissions]\ndefault = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
+        "permissions = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
     );
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -112,18 +76,118 @@ fn issue_update_denied_when_local_config_is_read_only() {
     assert_eq!(output.status.code(), Some(5));
     let error = parse_error(&output);
     assert_eq!(error["error"]["code"], "permission_denied");
-    assert!(error["error"]["message"].as_str().unwrap().contains("PROJ"));
+    // どのスペースのどのプロジェクトかを示す
+    assert_eq!(
+        error["error"]["message"],
+        format!(
+            "{} の PROJ では issue:write が許可されていません",
+            common::host(&server)
+        )
+    );
     catch_all.assert_calls(0);
+}
+
+fn api_get(home: &TestHome, repo: &LocalRepo, server: &MockServer) -> std::process::Output {
+    baloma(home)
+        .current_dir(&repo.0)
+        .args(["--json", "api", "/users"])
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap()
+}
+
+/// ローカルに別のスペースの設定だけを書いても、このスペースはローカルでは制限されない。
+#[test]
+fn local_settings_for_another_space_do_not_restrict_this_space() {
+    let home = TestHome::new("local_settings_for_another_space");
+    let repo = LocalRepo::new(
+        &home,
+        "other_space",
+        "[spaces.\"other.backlog.jp\"]\npermissions = []\n",
+    );
+    let server = common::start_mock_server();
+    let users_mock = server.mock(|when, then| {
+        when.method(GET).path("/api/v2/users");
+        then.status(200).json_body(json!([]));
+    });
+
+    let output = api_get(&home, &repo, &server);
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    users_mock.assert();
+}
+
+/// ローカル全体の `permissions = []` は、個別設定のないスペースとプロジェクトをすべて拒否する。
+#[test]
+fn local_empty_common_permissions_deny_everything_without_individual_setting() {
+    let home = TestHome::new("local_empty_common_permissions");
+    let repo = LocalRepo::new(&home, "empty_common", "permissions = []\n");
+    let server = common::start_mock_server();
+    let catch_all = server.mock(|when, then| {
+        when.any_request();
+        then.status(500).json_body(json!({"unexpected": true}));
+    });
+
+    let output = api_get(&home, &repo, &server);
+
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(
+        parse_error(&output)["error"]["message"],
+        format!(
+            "{} では api:read が許可されていません",
+            common::host(&server)
+        )
+    );
+    catch_all.assert_calls(0);
+}
+
+/// スペースの設定は、そのホストのスペースにだけ当たる。
+#[test]
+fn space_permissions_apply_only_to_that_space() {
+    let home = TestHome::new("space_permissions_apply_only_to_that_space");
+    let allowed = common::start_mock_server();
+    let other = common::start_mock_server();
+    home.write_global_config(&format!(
+        "[spaces.\"{}\"]\npermissions = [\"api:read\", \"api:write\"]\n",
+        common::host(&allowed)
+    ));
+    let allowed_mock = allowed.mock(|when, then| {
+        when.method(POST).path("/api/v2/users");
+        then.status(200).json_body(json!({}));
+    });
+    let other_mock = other.mock(|when, then| {
+        when.method(POST).path("/api/v2/users");
+        then.status(200).json_body(json!({}));
+    });
+    let post = |server: &MockServer| {
+        baloma(&home)
+            .args(["--json", "api", "-X", "POST", "/users"])
+            .env("BALOMA_SPACE_URL", server.base_url())
+            .env("BALOMA_API_KEY", "test-key")
+            .output()
+            .unwrap()
+    };
+
+    assert!(post(&allowed).status.success());
+    allowed_mock.assert_calls(1);
+
+    // 設定のない別のスペースは組み込みの初期値(api:write は拒否)
+    assert_eq!(post(&other).status.code(), Some(5));
+    other_mock.assert_calls(0);
 }
 
 #[test]
 fn comment_add_with_attach_denied_without_attachment_write() {
     let home = TestHome::new("comment_add_with_attach_denied_without_attachment_write");
-    home.write_global_config(concat!(
-        "[permissions]\n",
-        "default = [\"issue:read\", \"issue:write\", \"comment:read\", \"comment:write\", \"attachment:read\"]\n",
-    ));
-    let server = MockServer::start();
+    home.write_global_config(
+        "permissions = [\"issue:read\", \"issue:write\", \"comment:read\", \"comment:write\", \"attachment:read\"]\n",
+    );
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -166,12 +230,11 @@ fn comment_add_with_attach_denied_without_attachment_write() {
 fn issue_export_fetches_nothing_when_one_of_multiple_projects_is_denied() {
     let home =
         TestHome::new("issue_export_fetches_nothing_when_one_of_multiple_projects_is_denied");
-    home.write_global_config(concat!(
-        "[permissions]\n",
-        "default = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
-        "SECOND = []\n",
+    let server = common::start_mock_server();
+    home.write_global_config(&format!(
+        "permissions = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n[spaces.\"{}\"]\nprojects.SECOND.permissions = []\n",
+        common::host(&server)
     ));
-    let server = MockServer::start();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -209,11 +272,8 @@ fn issue_export_fetches_nothing_when_one_of_multiple_projects_is_denied() {
 #[test]
 fn issue_export_no_attachments_does_not_require_attachment_read() {
     let home = TestHome::new("issue_export_no_attachments_does_not_require_attachment_read");
-    home.write_global_config(concat!(
-        "[permissions]\n",
-        "default = [\"issue:read\", \"comment:read\"]\n",
-    ));
-    let server = MockServer::start();
+    home.write_global_config("permissions = [\"issue:read\", \"comment:read\"]\n");
+    let server = common::start_mock_server();
 
     server.mock(|when, then| {
         when.method(GET)
@@ -273,7 +333,7 @@ fn issue_export_no_attachments_does_not_require_attachment_read() {
 #[test]
 fn api_post_denied_by_builtin_default_while_get_is_allowed() {
     let home = TestHome::new("api_post_denied_by_builtin_default_while_get_is_allowed");
-    let server = MockServer::start();
+    let server = common::start_mock_server();
 
     let users_mock = server.mock(|when, then| {
         when.method(GET)
@@ -325,17 +385,16 @@ fn api_post_denied_by_builtin_default_while_get_is_allowed() {
 fn effective_permissions_are_intersection_of_global_and_local_default() {
     let home = TestHome::new("effective_permissions_are_intersection_of_global_and_local_default");
     // グローバルは issue の読み書きを許可
-    home.write_global_config(concat!(
-        "[permissions]\n",
-        "default = [\"issue:read\", \"issue:write\", \"comment:read\", \"comment:write\", \"attachment:read\", \"attachment:write\"]\n",
-    ));
+    home.write_global_config(
+        "permissions = [\"issue:read\", \"issue:write\", \"comment:read\", \"comment:write\", \"attachment:read\", \"attachment:write\"]\n",
+    );
     // ローカルは読み取りだけに絞る(積集合で issue:write は失われる)
     let repo = LocalRepo::new(
         &home,
         "intersection",
-        "[permissions]\ndefault = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
+        "permissions = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
     );
-    let server = MockServer::start();
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -368,12 +427,11 @@ fn effective_permissions_are_intersection_of_global_and_local_default() {
 #[test]
 fn issue_create_with_parent_in_other_project_succeeds_with_write_only() {
     let home = TestHome::new("issue_create_with_parent_in_other_project_succeeds_with_write_only");
-    home.write_global_config(concat!(
-        "[permissions]\n",
-        "default = []\n",
-        "TARGET = [\"issue:write\"]\n",
+    let server = common::start_mock_server();
+    home.write_global_config(&format!(
+        "permissions = []\n[spaces.\"{}\"]\nprojects.TARGET.permissions = [\"issue:write\"]\n",
+        common::host(&server)
     ));
-    let server = MockServer::start();
 
     server.mock(|when, then| {
         when.method(GET)
@@ -445,12 +503,11 @@ fn issue_create_with_parent_in_other_project_succeeds_with_write_only() {
 #[test]
 fn issue_update_with_parent_in_other_project_succeeds_with_write_only() {
     let home = TestHome::new("issue_update_with_parent_in_other_project_succeeds_with_write_only");
-    home.write_global_config(concat!(
-        "[permissions]\n",
-        "default = []\n",
-        "TARGET = [\"issue:write\"]\n",
+    let server = common::start_mock_server();
+    home.write_global_config(&format!(
+        "permissions = []\n[spaces.\"{}\"]\nprojects.TARGET.permissions = [\"issue:write\"]\n",
+        common::host(&server)
     ));
-    let server = MockServer::start();
 
     let parent_mock = server.mock(|when, then| {
         when.method(GET)
@@ -497,12 +554,11 @@ fn issue_update_with_parent_in_other_project_succeeds_with_write_only() {
 #[test]
 fn issue_attach_add_succeeds_with_attachment_write_only() {
     let home = TestHome::new("issue_attach_add_succeeds_with_attachment_write_only");
-    home.write_global_config(concat!(
-        "[permissions]\n",
-        "default = []\n",
-        "PROJ = [\"attachment:write\"]\n",
+    let server = common::start_mock_server();
+    home.write_global_config(&format!(
+        "permissions = []\n[spaces.\"{}\"]\nprojects.PROJ.permissions = [\"attachment:write\"]\n",
+        common::host(&server)
     ));
-    let server = MockServer::start();
 
     let file_path = home.0.join("upload.txt");
     std::fs::write(&file_path, b"hello").unwrap();
@@ -562,8 +618,8 @@ fn issue_attach_add_succeeds_with_attachment_write_only() {
 #[test]
 fn commands_are_denied_without_calling_api_when_permission_is_missing() {
     let home = TestHome::new("commands_are_denied_without_calling_api_when_permission_is_missing");
-    let repo = LocalRepo::new(&home, "deny_all", "[permissions]\ndefault = []\n");
-    let server = MockServer::start();
+    let repo = LocalRepo::new(&home, "deny_all", "permissions = []\n");
+    let server = common::start_mock_server();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
@@ -694,12 +750,11 @@ fn commands_are_denied_without_calling_api_when_permission_is_missing() {
 #[test]
 fn issue_export_permission_denied_reports_all_keys_as_pending() {
     let home = TestHome::new("issue_export_permission_denied_reports_all_keys_as_pending");
-    home.write_global_config(concat!(
-        "[permissions]\n",
-        "default = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n",
-        "SECOND = []\n",
+    let server = common::start_mock_server();
+    home.write_global_config(&format!(
+        "permissions = [\"issue:read\", \"comment:read\", \"attachment:read\"]\n[spaces.\"{}\"]\nprojects.SECOND.permissions = []\n",
+        common::host(&server)
     ));
-    let server = MockServer::start();
     let catch_all = server.mock(|when, then| {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));

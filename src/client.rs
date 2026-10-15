@@ -22,6 +22,7 @@ use crate::models::{
     Resolution, Status, Team, UploadedAttachment, User, Version,
 };
 use crate::secrets::{ApiKey, mask_secrets};
+use crate::space::SpaceHost;
 
 const MAX_CONCURRENT_REQUESTS: usize = 4;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
@@ -127,6 +128,8 @@ pub(crate) type RateLimitNotice = Arc<dyn Fn(u64) + Send + Sync>;
 pub(crate) struct BacklogClient {
     http: Client,
     base_url: Url,
+    /// ログに記録するスペース
+    space: SpaceHost,
     api_key: ApiKey,
     rate_limit_notice: Option<RateLimitNotice>,
 }
@@ -140,7 +143,21 @@ impl std::fmt::Debug for BacklogClient {
 }
 
 impl BacklogClient {
+    /// スペースのクライアント。接続は https 固定。
+    pub(crate) fn for_space(host: &SpaceHost, api_key: &ApiKey) -> Result<Self, BalomaError> {
+        Self::connect(&host.base_url(), host.clone(), api_key)
+    }
+
+    /// 接続先を URL で指定する。単体テストのモックサーバー(http)用。
+    #[cfg(test)]
     pub(crate) fn new(space_url: &str, api_key: &ApiKey) -> Result<Self, BalomaError> {
+        let authority = space_url
+            .split_once("://")
+            .map_or(space_url, |(_, rest)| rest);
+        Self::connect(space_url, SpaceHost::parse_input(authority)?, api_key)
+    }
+
+    fn connect(space_url: &str, space: SpaceHost, api_key: &ApiKey) -> Result<Self, BalomaError> {
         let base = format!("{}/api/v2/", space_url.trim_end_matches('/'));
         let base_url = Url::parse(&base)
             .map_err(|e| BalomaError::config_invalid(format!("スペース URL が不正です: {e}")))?;
@@ -157,6 +174,7 @@ impl BacklogClient {
         Ok(Self {
             http,
             base_url,
+            space,
             api_key: api_key.clone(),
             rate_limit_notice: None,
         })
@@ -489,10 +507,17 @@ impl BacklogClient {
                         "リクエストに失敗しました"
                     };
                     let message = describe_reqwest_error(prefix, e);
-                    logging::log_http_failure(method.as_str(), path, started.elapsed(), &message);
+                    logging::log_http_failure(
+                        self.space.as_str(),
+                        method.as_str(),
+                        path,
+                        started.elapsed(),
+                        &message,
+                    );
                     BalomaError::network_error(message)
                 })?;
             logging::log_http_response(
+                self.space.as_str(),
                 method.as_str(),
                 path,
                 response.status().as_u16(),
@@ -604,10 +629,11 @@ fn api_path_outside_error(path: &str) -> BalomaError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::http_base_url;
     use httpmock::prelude::*;
 
     fn client_for(server: &MockServer) -> BacklogClient {
-        BacklogClient::new(&server.base_url(), &ApiKey::new("test-api-key")).unwrap()
+        BacklogClient::new(&http_base_url(server), &ApiKey::new("test-api-key")).unwrap()
     }
 
     fn client_for_base(base_url: &str) -> BacklogClient {
@@ -876,7 +902,7 @@ mod tests {
                 .body("<html>not json</html>");
         });
 
-        let client = client_with_key(&server.base_url(), secret);
+        let client = client_with_key(&http_base_url(&server), secret);
         let err = client.get_myself().await.unwrap_err();
         assert!(!err.message.contains(secret));
         mock.assert();

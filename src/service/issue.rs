@@ -5,7 +5,7 @@ use super::attachment::AttachmentOperation;
 use super::attachment::{registered_attachments, validate_attachment_files};
 use super::{
     ATTACHMENT_WRITE, COMMENT_WRITE, Clearable, Date, Hours, ISSUE_READ, ISSUE_WRITE, IssueKey,
-    Limit, MAX_COUNT, ProjectKey, Service, fetch_first, with_issue_context,
+    Limit, MAX_COUNT, ProjectKey, SpaceService, fetch_first,
 };
 use crate::client::{CustomFieldValues, IssueQuery, IssueWrite};
 use crate::error::{BalomaError, Reason};
@@ -17,7 +17,7 @@ const DEFAULT_PRIORITY: &str = "中";
 
 #[derive(Debug, Clone)]
 pub(crate) struct IssueListInput {
-    pub project: Option<ProjectKey>,
+    pub project: ProjectKey,
     pub status: StatusFilter,
     pub assignees: Vec<String>,
     pub keyword: Option<String>,
@@ -43,7 +43,7 @@ pub(crate) struct IssueListResult {
 
 #[derive(Debug, Clone)]
 pub(crate) struct IssueCreateInput {
-    pub project: Option<ProjectKey>,
+    pub project: ProjectKey,
     pub issue_type: String,
     pub summary: String,
     pub priority: Option<String>,
@@ -160,15 +160,14 @@ enum ListAttr {
     Version,
 }
 
-impl Service {
+impl SpaceService {
     #[tracing::instrument(skip_all)]
     pub(crate) async fn list_issues(
         &self,
         input: IssueListInput,
     ) -> Result<IssueListResult, BalomaError> {
-        let project_key = self.resolve_project_key(input.project)?;
-        self.permissions()
-            .check_project(&project_key, &[ISSUE_READ])?;
+        let project_key = input.project;
+        self.check_project(&project_key, &[ISSUE_READ])?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
         let mut query = IssueQuery {
@@ -180,7 +179,7 @@ impl Service {
             StatusFilter::NotDone => {
                 let status_ids = self
                     .resolver
-                    .status_ids_excluding(&project_key, &self.resolved.done_statuses)
+                    .status_ids_excluding(&project_key, &self.done_statuses)
                     .await?;
                 if status_ids.is_empty() {
                     return Ok(IssueListResult {
@@ -274,8 +273,7 @@ impl Service {
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
     pub(crate) async fn get_issue(&self, issue_key: &IssueKey) -> Result<Issue, BalomaError> {
-        self.permissions()
-            .check_project(issue_key.project_key(), &[ISSUE_READ])?;
+        self.check_project(issue_key.project_key(), &[ISSUE_READ])?;
         self.fetch_issue(issue_key).await
     }
 
@@ -284,7 +282,7 @@ impl Service {
         self.client
             .get_issue(issue_key)
             .await
-            .map_err(|err| with_issue_context(err, issue_key))
+            .map_err(|err| self.with_issue_context(err, issue_key))
     }
 
     #[tracing::instrument(skip_all)]
@@ -292,13 +290,13 @@ impl Service {
         &self,
         input: IssueCreateInput,
     ) -> Result<IssueWriteResult, BalomaError> {
-        let project_key = self.resolve_project_key(input.project)?;
+        let project_key = input.project;
         let attachment_paths = &input.fields.attachment_paths;
         let mut required = vec![ISSUE_WRITE];
         if !attachment_paths.is_empty() {
             required.push(ATTACHMENT_WRITE);
         }
-        self.permissions().check_project(&project_key, &required)?;
+        self.check_project(&project_key, &required)?;
         validate_attachment_files(attachment_paths).await?;
         let project_id = self.resolver.resolve_project_id(&project_key).await?;
 
@@ -359,7 +357,7 @@ impl Service {
         if !attachment_paths.is_empty() {
             required.push(ATTACHMENT_WRITE);
         }
-        self.permissions().check_project(&project_key, &required)?;
+        self.check_project(&project_key, &required)?;
         validate_attachment_files(attachment_paths).await?;
 
         let issue_type_id = match &input.issue_type {
@@ -424,7 +422,7 @@ impl Service {
             .client
             .update_issue(&issue_key, &write)
             .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))?;
         if !uploaded.is_empty() {
             registered_attachments(
                 &uploaded,
@@ -692,7 +690,7 @@ mod tests {
 
     fn list_input(status: StatusFilter, limit: Limit) -> IssueListInput {
         IssueListInput {
-            project: Some("PROJ".parse().unwrap()),
+            project: "PROJ".parse().unwrap(),
             status,
             assignees: vec![],
             keyword: None,

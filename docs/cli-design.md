@@ -61,7 +61,7 @@ gh CLI のホストの扱いと同じく、スペースはホストごとに `cr
 
 - `auth login` は URL と API キーを聞き、`credentials.toml` だけを書く。登録済みのホストなら API キーを上書きする。権限は聞かず、最後に「権限を絞るには `baloma permission edit`」と案内する。新しいスペースは組み込みの初期値の権限で始まる
 - `auth logout` はスペースが複数あれば消すものを選ばせ、`credentials.toml` からその項目を消す。設定ファイルの権限は残るので、再び login したり環境変数で同じホストを使ったりすれば、同じ権限が当たる
-- `auth status` は使えるスペースごとに、ホスト・API キーの出どころ(ファイルか環境変数か)・ユーザーを表示する
+- `auth status` は使えるスペースごとに、ホスト・API キーの出どころ(ファイルか環境変数か)・ユーザーを表示する。`--json` では `data` がスペースごとの配列で、`{"space", "apiKeySource"("file" か "env"), "user", "error"}` を持つ。ユーザーを取得できたスペースは `error` が `null`、できなかったスペースは `user` が `null` で `error` に `{"code", "message"}` が入る。失敗したスペースがあっても全スペースの結果を出し、最初に失敗したスペースのエラーで終了する
 - `auth` のコマンドは `credentials.toml` と環境変数だけを読み、設定ファイルは読まない。設定ファイルに誤りがあっても login と logout はできる
 - `auth login` に渡す URL は `https://Acme.backlog.jp/` のような形でもよく、正規化したホストで登録する。`http://` の URL はエラー
 
@@ -69,7 +69,7 @@ gh CLI のホストの扱いと同じく、スペースはホストごとに `cr
 
 操作の対象スペースは、プロジェクトキー(`--project`、`default_project`、課題キーの先頭)から自動で決まります。
 
-- 使えるスペース(`credentials.toml` に API キーのあるスペース、環境変数があればそのスペース)が1つなら、それを使う。探索はしない。1つもなければ今と同じ `config_missing`
+- 使えるスペース(`credentials.toml` に API キーのあるスペース、環境変数があればそのスペース)が1つなら、それを使う。探索はしない。1つもなければ `config_missing`
 - 複数あるときは、スペースごとのプロジェクト一覧(キャッシュ)からキーを探す。1つのスペースで見つかればそれを使う。どこにもなければ一覧を取り直して探し直し、それでもなければエラー
 - 2つ以上のスペースで見つかったら `space_ambiguous` で止め、見つかったスペースを示して `--space` を求める。どれかを優先して選ぶことはしない
 - 一覧の取得に失敗したスペースが1つでもあれば、探索全体を失敗させて `--space` を案内する(認証の失効で送り先が変わらないように)
@@ -94,14 +94,18 @@ baloma permission edit                                    # 対話で編集
 baloma permission edit CLIENT --space acme.backlog.jp --local   # 層と対象を指定して編集
 ```
 
-`permission show` は、読み込んだ設定ファイル(グローバル・ローカルとも、なければ「なし」)と、対象ごとに権限ごとのグローバル・ローカル・有効を表にして出します。API は呼ばず、未認証のスペースも表示します。対象は、設定ファイルと `credentials.toml` に現れるスペースごとの既定権限と、両層の個別設定の和集合です。全体の既定権限は、どのスペースにも当たる値として冒頭に1つ表を置きます。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。既定権限の表にだけ `api:*` の行が入ります。広い範囲の設定を使う層は「グローバルは全体の既定を使用」のように表の下に注記します。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では対象ごとに、スペースとプロジェクト(既定権限なら `null`)、層ごとの権限と出どころ(`source`: 個別設定 `project`・スペースの既定 `space`・全体の既定 `common`・組み込みの初期値 `builtin`)、有効な権限を返します(制限しない層は `null`)。
+`permission show` は、読み込んだ設定ファイル(グローバル・ローカルとも、なければ「なし」)と、対象ごとに権限ごとのグローバル・ローカル・有効を表にして出します。API は呼ばず、未認証のスペースも表示します。対象は、設定ファイルに現れるスペースと使えるスペース(`credentials.toml` のスペース、環境変数があればそのスペース)ごとの既定権限と、両層の個別設定の和集合です。全体の既定権限は、どのスペースにも当たる値として冒頭に1つ表を置きます。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。既定権限の表にだけ `api:*` の行が入ります。広い範囲の設定を使う層は「グローバルは全体の既定を使用」のように表の下に注記します。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では `data` がトップレベルに `globalConfigPath`・`localConfigPath`(読み込んでいなければ `null`)と、対象ごとの配列 `targets` を持ちます。`targets` の各要素は、スペースとプロジェクト(既定権限なら `null`)、層ごとの権限と出どころ(`source`: 個別設定 `project`・スペースの既定 `space`・全体の既定 `common`・組み込みの初期値 `builtin`)、有効な権限を返します(制限しない層は `null`)。
 
 ```json
-{"space": "acme.backlog.jp",
- "project": "CLIENT",
- "global": {"permissions": ["issue:read", "comment:read", "comment:write", "attachment:read"], "source": "project"},
- "local": null,
- "effective": ["issue:read", "comment:read", "comment:write", "attachment:read"]}
+{"globalConfigPath": "/home/me/.config/baloma/config.toml",
+ "localConfigPath": null,
+ "targets": [
+   {"space": "acme.backlog.jp",
+    "project": "CLIENT",
+    "global": {"permissions": ["issue:read", "comment:read", "comment:write", "attachment:read"], "source": "project"},
+    "local": null,
+    "effective": ["issue:read", "comment:read", "comment:write", "attachment:read"]}
+ ]}
 ```
 
 `permission edit` は設定ファイルを対話で書き換えるコマンドで、stdin と stderr がともに端末のときだけ動きます。そうでなければ `terminal_required`(終了コード 5)で終わり、hint で利用者に依頼するよう促します。エラーを受けたエージェントが自分で権限を広げられないようにするためで、非対話で権限を書き換える手段は設けません。
@@ -252,7 +256,7 @@ baloma issue export PROJ-123 --full            # 既定で省略される情報�
     └── 12347_修正案.png
 ```
 
-既定の出力先はスペースのホストで分けます。別のスペースにある同じキーの課題で、前の結果が置き換わらないようにするためです。ポート付きのホストでは、ディレクトリ名に使えない `:` を resolver のキャッシュファイル名と同じ規則で置き換えます。
+既定の出力先はスペースのホストで分けます。別のスペースにある同じキーの課題で、前の結果が置き換わらないようにするためです。ホストの英数字・`.`・`-` 以外の文字(ポートの `:` など)は、resolver のキャッシュファイル名と同じ規則でパーセントエンコードします(例: `backlog.example.com%3A8443`)。
 
 ホームディレクトリが分からず既定の出力先を決められないときは、`-o` の指定を必須とし、なければエラーにします。
 
@@ -352,7 +356,7 @@ baloma stats --since 7d
 baloma stats --json
 ```
 
-無料プランのリクエスト数はスペース単位で数えられるため、集計はスペース(ホスト)ごとに分けます。スペースを探すためのプロジェクト一覧の取得も、呼び出したスペースに数えます。スペースを記録していない古いログ行は「スペース不明」にまとめます。
+無料プランのリクエスト数はスペース単位で数えられるため、集計はスペース(ホスト)ごとに分けます。スペースを探すためのプロジェクト一覧の取得も、呼び出したスペースに数えます。スペースを記録していない古いログ行は「スペース不明」にまとめます。`--json` では `data.spaces` がスペースごとの配列で、各要素は `space`(スペース不明は `null`)・`totalRequests`・`byCommand`・`byStatus` を持ちます。
 
 集計内容は総リクエスト数、コマンド別件数、HTTP ステータス別件数です。`HTTP request` と `HTTP request failed` の両方をリクエスト数に数え、失敗行はステータス別集計で `error` にまとめます。429 はテキスト出力で `429 (レートリミット)` と表示します。
 
@@ -360,7 +364,7 @@ baloma stats --json
 
 ## JSON 出力の構造
 
-`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。`meta.space` には対象スペースのホストが入ります。スペースの混ざる `export` では、各課題の項目にも `space` を持たせます。
+`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。`issue` 系のコマンドは `meta.space` に対象スペースのホストを入れます(`auth`・`permission`・`stats` には付きません)。`export` は各課題の項目にも `space` を持たせ、スペースが混ざるときは `meta.space` を付けません。
 
 ```json
 {
@@ -382,7 +386,7 @@ baloma stats --json
 
 ```
 $ baloma issue view PROJ-999
-エラー: 課題が見つかりません: PROJ-999(課題キーを確認するか、baloma issue list で一覧を確認してください)
+エラー: 課題が見つかりません: example.backlog.com の PROJ-999(課題キーを確認するか、baloma issue list で一覧を確認してください)
 ```
 
 `--json` 指定時はエラーも構造化して返し、エージェントがエラーコードで分岐できるようにします。
@@ -391,7 +395,7 @@ $ baloma issue view PROJ-999
 {
   "error": {
     "code": "not_found",
-    "message": "課題が見つかりません: PROJ-999",
+    "message": "課題が見つかりません: example.backlog.com の PROJ-999",
     "hint": "課題キーを確認するか、baloma issue list で一覧を確認してください"
   }
 }
