@@ -1,32 +1,23 @@
-#![allow(clippy::unwrap_used)]
-
-mod common;
-
-use common::{TestHome, baloma};
+use crate::common::{TestHome, baloma};
 use serde_json::json;
 
 /// 作業ディレクトリを用意する。`.git` を置いて `.baloma.toml` の探索境界を固定する
 /// (開発者環境では `/tmp/.git` が存在することがあるため、境界を明示しないと
 /// 意図しないローカル設定を拾ってしまう)。
-struct WorkDir(std::path::PathBuf);
+struct WorkDir(tempfile::TempDir);
 
 impl WorkDir {
     fn new(label: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("baloma-it-work-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".git")).expect("作業ディレクトリを作成できません");
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("baloma-it-work-{label}-"))
+            .tempdir()
+            .expect("作業ディレクトリを作成できません");
+        std::fs::create_dir(dir.path().join(".git")).expect("作業ディレクトリを作成できません");
         Self(dir)
     }
 
     fn local_config_path(&self) -> std::path::PathBuf {
-        self.0.join(".baloma.toml")
-    }
-}
-
-impl Drop for WorkDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        self.0.path().join(".baloma.toml")
     }
 }
 
@@ -43,7 +34,7 @@ permissions = ["issue:read", "issue:write", "comment:read", "comment:write"]
 
 fn run(home: &TestHome, work: &WorkDir, args: &[&str]) -> std::process::Output {
     baloma(home)
-        .current_dir(&work.0)
+        .current_dir(work.0.path())
         .env_remove("NO_COLOR")
         .env_remove("CLICOLOR_FORCE")
         .args(args)

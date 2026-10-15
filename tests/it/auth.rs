@@ -1,11 +1,7 @@
-#![allow(clippy::unwrap_used)]
-
-mod common;
-
 use std::io::Write;
 use std::process::Stdio;
 
-use common::{TestHome, baloma};
+use crate::common::{self, TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::{Value, json};
 
@@ -262,7 +258,7 @@ fn auth_commands_work_with_broken_config_files() {
     home.write_space_credentials(&[&server]);
     home.write_global_config("[permissions]\nこれは旧形式で壊れている = = =\n");
     std::fs::write(
-        home.0.join(".baloma.toml"),
+        home.path().join(".baloma.toml"),
         "space_url = \"x\"\n[permissions]\n",
     )
     .unwrap();

@@ -1,8 +1,4 @@
-#![allow(clippy::unwrap_used)]
-
-mod common;
-
-use common::{TestHome, baloma};
+use crate::common::{self, TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::json;
 

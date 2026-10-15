@@ -1,11 +1,7 @@
-#![allow(clippy::unwrap_used)]
-
 //! 複数スペースを使えるときの、対象スペースの探索と `--space`。
 //! 2つのモックサーバーを2つのスペース(`127.0.0.1:<ポート>`)として使う。
 
-mod common;
-
-use common::{TestHome, baloma};
+use crate::common::{self, TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::json;
 
@@ -345,7 +341,7 @@ fn export_across_spaces_splits_default_output_dirs_by_host() {
     let value = stdout_json(&output);
 
     let dir_name = |server: &MockServer| common::host(server).replace(':', "%3A");
-    let export_dir = home.0.join("cache").join("baloma").join("export");
+    let export_dir = home.path().join("cache").join("baloma").join("export");
     let md_a =
         std::fs::read_to_string(export_dir.join(dir_name(&a)).join("AAA-1/issue.md")).unwrap();
     let md_b =
@@ -371,7 +367,7 @@ fn export_with_output_dir_puts_all_spaces_under_it() {
     mock_projects(&b, &["BBB"]);
     mock_export_issue(&a, "AAA-1", "Aの課題");
     mock_export_issue(&b, "BBB-2", "Bの課題");
-    let out = home.0.join("out");
+    let out = home.path().join("out");
 
     let output = baloma(&home)
         .args([
@@ -459,7 +455,7 @@ fn export_checks_permissions_of_every_space_before_fetching() {
         "[spaces.\"{}\"]\npermissions = []\n",
         common::host(&b)
     ));
-    let out = home.0.join("out");
+    let out = home.path().join("out");
 
     let output = baloma(&home)
         .args([

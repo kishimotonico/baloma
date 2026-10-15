@@ -1,8 +1,4 @@
-#![allow(clippy::unwrap_used)]
-
-mod common;
-
-use common::{TestHome, baloma};
+use crate::common::{self, TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::json;
 
@@ -105,7 +101,7 @@ fn mock_issue_without_attachments(server: &MockServer, key: &str, id: u64) {
 fn export_full_issue_with_attachments() {
     let home = TestHome::new("export_full");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
 
     let issue_mock = server.mock(|when, then| {
         when.method(GET)
@@ -208,7 +204,7 @@ fn export_full_issue_with_attachments() {
 fn export_no_attachments_skips_attachment_api() {
     let home = TestHome::new("export_no_attachments");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
 
     server.mock(|when, then| {
         when.method(GET)
@@ -258,7 +254,7 @@ fn export_no_attachments_skips_attachment_api() {
 fn export_download_failure_preserves_previous_output() {
     let home = TestHome::new("export_download_failure");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
     let issue_dir = output_dir.join("PROJ-123");
     std::fs::create_dir_all(&issue_dir).unwrap();
     std::fs::write(issue_dir.join("issue.md"), "previous export").unwrap();
@@ -325,7 +321,7 @@ fn export_download_failure_preserves_previous_output() {
 fn export_json_manifest_format() {
     let home = TestHome::new("export_json");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
 
     server.mock(|when, then| {
         when.method(GET)
@@ -377,7 +373,7 @@ fn export_json_manifest_format() {
 #[test]
 fn export_replaces_previous_output_completely() {
     let home = TestHome::new("export_replace");
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
 
     // 1回目: 添付2件
     let server1 = common::start_mock_server();
@@ -523,7 +519,7 @@ fn export_replaces_previous_output_completely() {
 fn export_replaces_existing_file_with_snapshot_directory() {
     let home = TestHome::new("export_existing_file");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
     std::fs::create_dir_all(&output_dir).unwrap();
 
     // 既存の出力が通常ファイルでも、退避してから新しいスナップショットへ
@@ -601,7 +597,7 @@ fn export_replace_failure_preserves_previous_output() {
 
     let home = TestHome::new("export_replace_failure");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
     let issue_dir = output_dir.join("PROJ-123");
     std::fs::create_dir_all(&issue_dir).unwrap();
     std::fs::write(issue_dir.join("issue.md"), "previous export").unwrap();
@@ -641,7 +637,7 @@ fn export_partial_replace_failure_reports_replaced_and_pending_keys() {
 
     let home = TestHome::new("export_partial_replace_failure");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
     let pending_dir = output_dir.join("PROJ-2");
     std::fs::create_dir_all(&pending_dir).unwrap();
     std::fs::write(pending_dir.join("issue.md"), "previous export").unwrap();
@@ -693,7 +689,7 @@ fn export_output_path_is_file_reports_all_keys_as_pending() {
         when.any_request();
         then.status(500).json_body(json!({"unexpected": true}));
     });
-    let output_path = home.0.join("export");
+    let output_path = home.path().join("export");
     std::fs::write(&output_path, "not a directory").unwrap();
 
     let output = baloma(&home)

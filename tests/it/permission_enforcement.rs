@@ -1,8 +1,4 @@
-#![allow(clippy::unwrap_used)]
-
-mod common;
-
-use common::{TestHome, baloma};
+use crate::common::{self, TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::{Value, json};
 
@@ -12,7 +8,7 @@ struct LocalRepo(std::path::PathBuf);
 
 impl LocalRepo {
     fn new(home: &TestHome, label: &str, permissions_toml: &str) -> Self {
-        let dir = home.0.join(format!("repo-{label}"));
+        let dir = home.path().join(format!("repo-{label}"));
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::write(dir.join(".baloma.toml"), permissions_toml).unwrap();
         Self(dir)
@@ -193,7 +189,7 @@ fn comment_add_with_attach_denied_without_attachment_write() {
         then.status(500).json_body(json!({"unexpected": true}));
     });
 
-    let attach_path = home.0.join("attachment.txt");
+    let attach_path = home.path().join("attachment.txt");
     std::fs::write(&attach_path, b"hello").unwrap();
 
     let output = baloma(&home)
@@ -240,7 +236,7 @@ fn issue_export_fetches_nothing_when_one_of_multiple_projects_is_denied() {
         then.status(500).json_body(json!({"unexpected": true}));
     });
 
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
     let output = baloma(&home)
         .args([
             "--json",
@@ -307,7 +303,7 @@ fn issue_export_no_attachments_does_not_require_attachment_read() {
         then.status(500).json_body(json!({"unexpected": true}));
     });
 
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
     let output = baloma(&home)
         .args([
             "issue",
@@ -560,7 +556,7 @@ fn issue_attach_add_succeeds_with_attachment_write_only() {
         common::host(&server)
     ));
 
-    let file_path = home.0.join("upload.txt");
+    let file_path = home.path().join("upload.txt");
     std::fs::write(&file_path, b"hello").unwrap();
 
     // 既存添付の一覧取得(attachment:read なしでも呼ばれる)
@@ -625,10 +621,10 @@ fn commands_are_denied_without_calling_api_when_permission_is_missing() {
         then.status(500).json_body(json!({"unexpected": true}));
     });
 
-    let attach_file = home.0.join("upload.txt");
+    let attach_file = home.path().join("upload.txt");
     std::fs::write(&attach_file, b"hello").unwrap();
     let attach_file = attach_file.to_str().unwrap().to_string();
-    let download_dir = home.0.join("downloads");
+    let download_dir = home.path().join("downloads");
     let download_dir = download_dir.to_str().unwrap().to_string();
 
     let cases: Vec<(&str, Vec<String>, &str)> = vec![
@@ -760,7 +756,7 @@ fn issue_export_permission_denied_reports_all_keys_as_pending() {
         then.status(500).json_body(json!({"unexpected": true}));
     });
 
-    let output_dir = home.0.join("export");
+    let output_dir = home.path().join("export");
     let output = baloma(&home)
         .args([
             "--json",
