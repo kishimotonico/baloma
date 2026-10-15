@@ -571,6 +571,8 @@ mod tests {
             content: Some("説明を整理しました。\n詳細は課題を参照。".to_string()),
             change_log: Some(vec![
                 entry("status", "処理中", "処理済み"),
+                entry("assigner", "山田太郎", "佐藤花子"),
+                entry("limitDate", "2026-10-01", "2026-10-31"),
                 entry("description", "旧\n説明", "新\n説明"),
             ]),
             created_user: user(2, "sato", "佐藤花子"),
@@ -586,6 +588,8 @@ mod tests {
                 "説明を整理しました。\n詳細は課題を参照。".to_string(),
                 String::new(),
                 "status: 処理中 → 処理済み".to_string(),
+                "assignee: 山田太郎 → 佐藤花子".to_string(),
+                "dueDate: 2026-10-01 → 2026-10-31".to_string(),
                 "description: 変更あり(値は省略)".to_string(),
                 String::new(),
             ]
