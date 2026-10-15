@@ -218,6 +218,13 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)。`categoryId[]` / `milestoneId[]` / `versionId[]` も空値1つでクリアされる
 - フリープランのスペースには予定時間・実績時間の欄がなく、`estimatedHours` / `actualHours` を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでの書き込みとクリアは未確認
 - `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
+- 課題一覧の `dueDateUntil` は指定日を含み、期限日のない課題を返さない。`dueDateSince` と同じ日を指定すると、その日が期限の課題だけを返す
+
+コメントの変更履歴
+
+- `changeLog` の要素は `field`・`originalValue`・`newValue`(と `attachmentInfo` などの付随情報)。変更のないコメントでは `[]`
+- `field` は API 独自の名前で、担当者は `assigner`、期限日は `limitDate`。状態・担当者などの値は ID ではなく名前の文字列で入る
+- 説明の変更は、変更前後の全文が `originalValue` / `newValue` に入る。値がなくなる変更(期限日のクリアなど)は `null`
 
 ユーザー
 
