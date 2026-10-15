@@ -5,57 +5,9 @@
 
 mod common;
 
+use common::{TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::json;
-
-struct TestHome(std::path::PathBuf);
-
-impl TestHome {
-    fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
-        Self(dir)
-    }
-
-    /// 2つのモックサーバーのスペースの API キーを credentials.toml に書く
-    fn write_credentials(&self, servers: &[&MockServer]) {
-        let content: String = servers
-            .iter()
-            .map(|server| {
-                format!(
-                    "[spaces.\"{}\"]\napi_key = \"test-key\"\n",
-                    common::host(server)
-                )
-            })
-            .collect();
-        let dir = self.0.join("config").join("baloma");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("credentials.toml"), content).unwrap();
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn baloma(home: &TestHome) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    cmd.current_dir(&home.0)
-        .env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("XDG_STATE_HOME", home.0.join("state"))
-        .env("APPDATA", home.0.join("roaming"))
-        .env("LOCALAPPDATA", home.0.join("local"))
-        .env("SSL_CERT_FILE", common::ca_cert_path())
-        .env_remove("BALOMA_SPACE_URL")
-        .env_remove("BALOMA_API_KEY")
-        .env_remove("BALOMA_DEFAULT_PROJECT");
-    cmd
-}
 
 fn mock_projects<'a>(server: &'a MockServer, keys: &[&str]) -> httpmock::Mock<'a> {
     let projects: Vec<_> = keys
@@ -128,7 +80,7 @@ fn stderr_json(output: &std::process::Output) -> serde_json::Value {
 fn view_discovers_the_space_and_reports_it_in_meta() {
     let home = TestHome::new("multi_view_discovers");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["OTHER"]);
     mock_projects(&b, &["案件", "PROJ"]);
     let issue_a = mock_issue(&a, "PROJ-1", "Aの課題");
@@ -155,7 +107,7 @@ fn view_discovers_the_space_and_reports_it_in_meta() {
 fn http_request_log_records_the_space() {
     let home = TestHome::new("multi_http_log_space");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["OTHER"]);
     mock_projects(&b, &["PROJ"]);
     mock_issue(&b, "PROJ-1", "ログイン画面のエラー");
@@ -166,8 +118,7 @@ fn http_request_log_records_the_space() {
         .unwrap();
     assert!(output.status.success());
 
-    let log_dir = home.0.join("state").join("baloma").join("logs");
-    let mut requests: Vec<(String, String)> = std::fs::read_dir(log_dir)
+    let mut requests: Vec<(String, String)> = std::fs::read_dir(home.log_dir())
         .unwrap()
         .flat_map(|entry| {
             std::fs::read_to_string(entry.unwrap().path())
@@ -198,7 +149,7 @@ fn http_request_log_records_the_space() {
 fn project_in_both_spaces_is_ambiguous_until_space_is_given() {
     let home = TestHome::new("multi_view_ambiguous");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["PROJ"]);
     mock_projects(&b, &["PROJ"]);
     let issue_a = mock_issue(&a, "PROJ-1", "Aの課題");
@@ -242,7 +193,7 @@ fn project_in_both_spaces_is_ambiguous_until_space_is_given() {
 fn unreachable_project_list_fails_the_discovery() {
     let home = TestHome::new("multi_view_list_failure");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["PROJ"]);
     b.mock(|when, then| {
         when.method(GET).path("/api/v2/projects");
@@ -272,7 +223,7 @@ fn unreachable_project_list_fails_the_discovery() {
 fn unknown_project_and_unknown_space_are_errors() {
     let home = TestHome::new("multi_view_not_found");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["OTHER"]);
     mock_projects(&b, &["ANOTHER"]);
 
@@ -340,7 +291,7 @@ fn http_space_is_a_usage_error() {
 fn api_requires_space_when_several_are_usable() {
     let home = TestHome::new("multi_api");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     let users_a = a.mock(|when, then| {
         when.method(GET)
             .path("/api/v2/users")
@@ -374,7 +325,7 @@ fn api_requires_space_when_several_are_usable() {
 fn export_across_spaces_splits_default_output_dirs_by_host() {
     let home = TestHome::new("multi_export_default");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["AAA"]);
     mock_projects(&b, &["BBB"]);
     mock_export_issue(&a, "AAA-1", "Aの課題");
@@ -415,7 +366,7 @@ fn export_across_spaces_splits_default_output_dirs_by_host() {
 fn export_with_output_dir_puts_all_spaces_under_it() {
     let home = TestHome::new("multi_export_output");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["AAA"]);
     mock_projects(&b, &["BBB"]);
     mock_export_issue(&a, "AAA-1", "Aの課題");
@@ -446,7 +397,7 @@ fn export_with_output_dir_puts_all_spaces_under_it() {
 fn export_in_one_space_reports_it_in_meta() {
     let home = TestHome::new("multi_export_single");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["AAA"]);
     mock_projects(&b, &["BBB"]);
     mock_export_issue(&a, "AAA-1", "Aの課題");
@@ -472,7 +423,7 @@ fn export_in_one_space_reports_it_in_meta() {
 fn export_with_space_skips_discovery_for_all_issues() {
     let home = TestHome::new("multi_export_space");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     let list_a = mock_projects(&a, &["AAA"]);
     let list_b = mock_projects(&b, &["AAA"]);
     mock_export_issue(&b, "AAA-1", "Bの課題");
@@ -499,16 +450,15 @@ fn export_with_space_skips_discovery_for_all_issues() {
 fn export_checks_permissions_of_every_space_before_fetching() {
     let home = TestHome::new("multi_export_permissions");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["AAA"]);
     mock_projects(&b, &["BBB"]);
     let issue_a = mock_issue(&a, "AAA-1", "Aの課題");
     let issue_b = mock_issue(&b, "BBB-2", "Bの課題");
-    std::fs::write(
-        home.0.join("config").join("baloma").join("config.toml"),
-        format!("[spaces.\"{}\"]\npermissions = []\n", common::host(&b)),
-    )
-    .unwrap();
+    home.write_global_config(&format!(
+        "[spaces.\"{}\"]\npermissions = []\n",
+        common::host(&b)
+    ));
     let out = home.0.join("out");
 
     let output = baloma(&home)
@@ -561,21 +511,17 @@ fn env_credential_rejects_a_different_space_option() {
 
 /// 片方のスペース(b)だけ課題の書き込みを禁じる設定を置く
 fn deny_issue_write_in(home: &TestHome, denied: &MockServer) {
-    std::fs::write(
-        home.0.join("config").join("baloma").join("config.toml"),
-        format!(
-            "[spaces.\"{}\"]\npermissions = [\"issue:read\"]\n",
-            common::host(denied)
-        ),
-    )
-    .unwrap();
+    home.write_global_config(&format!(
+        "[spaces.\"{}\"]\npermissions = [\"issue:read\"]\n",
+        common::host(denied)
+    ));
 }
 
 #[test]
 fn discovery_runs_before_the_permission_check() {
     let home = TestHome::new("multi_discovery_before_permission");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     let list_a = mock_projects(&a, &["OTHER"]);
     let list_b = mock_projects(&b, &["PROJ"]);
     let issue_a = mock_issue(&a, "PROJ-1", "Aの課題");
@@ -599,7 +545,7 @@ fn discovery_runs_before_the_permission_check() {
 fn explicit_space_option_does_not_lift_the_permission() {
     let home = TestHome::new("multi_space_option_keeps_permission");
     let (a, b) = (common::start_mock_server(), common::start_mock_server());
-    home.write_credentials(&[&a, &b]);
+    home.write_space_credentials(&[&a, &b]);
     mock_projects(&a, &["OTHER"]);
     mock_projects(&b, &["PROJ"]);
     let issue_b = mock_issue(&b, "PROJ-1", "Bの課題");

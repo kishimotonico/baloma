@@ -1,39 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
+use common::{TestHome, baloma};
 use serde_json::json;
-
-struct TestHome(std::path::PathBuf);
-
-impl TestHome {
-    fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
-        Self(dir)
-    }
-
-    fn log_dir(&self) -> std::path::PathBuf {
-        self.0.join("state/baloma/logs")
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn baloma(home: &TestHome) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    cmd.env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("XDG_STATE_HOME", home.0.join("state"))
-        .env("APPDATA", home.0.join("roaming"))
-        .env("LOCALAPPDATA", home.0.join("local"))
-        .env_remove("BALOMA_DEFAULT_PROJECT");
-    cmd
-}
 
 fn write_sample_logs(log_dir: &std::path::Path) {
     std::fs::create_dir_all(log_dir).unwrap();

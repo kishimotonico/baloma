@@ -2,50 +2,9 @@
 
 mod common;
 
+use common::{TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::json;
-
-/// テストごとに独立した設定・キャッシュ用のホームディレクトリ。
-/// 実行環境の設定ファイルや resolver キャッシュを読み書きすると、
-/// 開発者の手元の状態でテスト結果が変わってしまうため隔離する。
-struct TestHome(std::path::PathBuf);
-
-impl TestHome {
-    fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("baloma-it-{}-{}", std::process::id(), label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("テスト用ディレクトリを作成できません");
-        Self(dir)
-    }
-
-    /// グローバル設定ファイル(`XDG_CONFIG_HOME/baloma/config.toml`)を書く。
-    fn write_global_config(&self, contents: &str) {
-        let path = self.0.join("config").join("baloma").join("config.toml");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, contents).unwrap();
-    }
-}
-
-impl Drop for TestHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn baloma(home: &TestHome) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    // 開発者の手元の .baloma.toml を読まないよう、ホームの中で実行する
-    cmd.current_dir(&home.0)
-        .env("HOME", &home.0)
-        .env("XDG_CONFIG_HOME", home.0.join("config"))
-        .env("XDG_CACHE_HOME", home.0.join("cache"))
-        .env("XDG_STATE_HOME", home.0.join("state"))
-        .env("APPDATA", home.0.join("roaming"))
-        .env("LOCALAPPDATA", home.0.join("local"))
-        .env("SSL_CERT_FILE", common::ca_cert_path())
-        .env_remove("BALOMA_DEFAULT_PROJECT");
-    cmd
-}
 
 /// モックサーバーのスペースで MYAPP を全拒否する設定
 fn deny_myapp(server: &httpmock::MockServer) -> String {
