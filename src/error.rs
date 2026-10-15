@@ -109,6 +109,10 @@ pub enum Reason {
     NoCommentEdit,
     /// コメント本文の更新後、通知先の追加に失敗した
     CommentNotifyFailed,
+    /// 課題の更新後、親課題のキーを取得できなかった
+    ParentKeyUnresolved {
+        issue_key: String,
+    },
     /// 本体の操作は成功したが、添付ファイルが登録されなかった
     AttachmentNotRegistered {
         issue_key: String,

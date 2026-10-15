@@ -481,13 +481,16 @@ impl SpaceService {
         self.check_project(&project_key, &required)?;
         validate_attachment_files(attachment_paths).await?;
 
-        // 書き込みのあとに失敗すると再試行で二重に書き込まれるので、親の課題キーは先に決める
-        let parent = match &input.fields.parent {
-            Some(Clearable::Set(key)) => Some(key.clone()),
-            Some(Clearable::Clear) => None,
+        // 書き込みのあとに失敗すると再試行で二重に書き込まれるので、親の ID とキーは先に決める
+        // `--parent` 指定時は issue_write が解決した ID と入力のキーを組にする
+        let mut known_parent: Option<(u64, IssueKey)> = match &input.fields.parent {
+            Some(_) => None,
             None => {
                 let current = self.fetch_issue(&issue_key).await?;
-                self.with_parent(current).await?.parent
+                match current.parent_issue_id {
+                    Some(id) => Some((id, self.fetch_parent_key(id).await?)),
+                    None => None,
+                }
             }
         };
 
@@ -516,6 +519,11 @@ impl SpaceService {
         };
 
         let (write, unresolved_mentions) = self.issue_write(&project_key, &input.fields).await?;
+        if let (Some(Clearable::Set(id)), Some(Clearable::Set(key))) =
+            (&write.parent_issue_id, &input.fields.parent)
+        {
+            known_parent = Some((*id, key.clone()));
+        }
 
         let (comment, comment_unresolved_mentions) = match input.comment {
             Some(comment) => {
@@ -563,6 +571,18 @@ impl SpaceService {
                 &issue_key,
             )?;
         }
+        // 同時編集で親が変わっていたら、PATCH の結果の親を取り直す
+        let parent = match issue.parent_issue_id {
+            None => None,
+            Some(id) => match known_parent {
+                Some((known_id, key)) if known_id == id => Some(key),
+                _ => Some(
+                    self.fetch_parent_key(id)
+                        .await
+                        .map_err(|err| after_issue_updated(err, &issue_key))?,
+                ),
+            },
+        };
         Ok(IssueUpdateResult {
             issue: IssueWithParent { issue, parent },
             unresolved_mentions,
@@ -750,6 +770,17 @@ fn parent_not_found(parent_id: u64) -> BalomaError {
                 .to_string(),
         ),
     )
+}
+
+/// 課題の更新後に親課題のキーを取得できなかったとき、更新が完了していることを伝える。
+/// kind・終了コード・API の詳細は元のエラーのまま
+fn after_issue_updated(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
+    let message = "課題の更新は完了しましたが、親課題のキーを取得できませんでした";
+    let hint = format!("更新は再実行せず、baloma issue view {issue_key} で結果を確認してください");
+    err.with_message_and_hint(message, Some(hint))
+        .with_reason(Reason::ParentKeyUnresolved {
+            issue_key: issue_key.to_string(),
+        })
 }
 
 /// 課題の更新で、変更する属性が1つもないときのエラー
@@ -2116,6 +2147,120 @@ mod tests {
 
         assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
         patch.assert();
+    }
+
+    fn mock_update_parents(
+        server: &MockServer,
+        before: Option<u64>,
+        after: Option<u64>,
+    ) -> httpmock::Mock<'_> {
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-99");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-99", 99, before));
+        });
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-99", 99, after));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/100");
+            then.status(200).json_body(issue_json("PROJ-100", 100));
+        })
+    }
+
+    #[tokio::test]
+    async fn update_issue_fetches_parent_set_by_concurrent_edit() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let parent = mock_update_parents(&server, None, Some(100));
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
+        parent.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_fetches_parent_replaced_by_concurrent_edit() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let old = mock_update_parents(&server, Some(100), Some(200));
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/200");
+            then.status(200).json_body(issue_json("PROJ-200", 200));
+        });
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-200");
+        old.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn update_issue_returns_no_parent_when_cleared_by_concurrent_edit() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        mock_update_parents(&server, Some(100), None);
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert!(result.issue.parent.is_none());
+    }
+
+    #[tokio::test]
+    async fn update_issue_reuses_known_parent_when_unchanged() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let parent = mock_update_parents(&server, Some(100), Some(100));
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
+        parent.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn update_issue_reports_completed_write_when_new_parent_cannot_be_fetched() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue_json("PROJ-99", 99));
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200)
+                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/100");
+            then.status(404)
+                .json_body(json!({"errors": [{"message": "No issue.", "code": 6}]}));
+        });
+
+        let err = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap_err();
+
+        patch.assert();
+        assert!(err.message.contains("更新は完了"));
+        assert!(err.message.contains("親課題のキーを取得できません"));
+        assert!(err.hint.unwrap().contains("baloma issue view PROJ-99"));
     }
 
     #[tokio::test]
