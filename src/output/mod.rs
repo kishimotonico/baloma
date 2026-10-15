@@ -44,6 +44,8 @@ pub(crate) struct Meta {
     count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     has_more: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    omitted_count: Option<usize>,
 }
 
 impl Meta {
@@ -63,6 +65,14 @@ impl Meta {
             count: Some(count),
             has_more: Some(has_more),
             ..Self::default()
+        }
+    }
+
+    /// 既定の表示から省いた件数を加える
+    pub(crate) fn omitted(self, count: usize) -> Self {
+        Self {
+            omitted_count: Some(count),
+            ..self
         }
     }
 

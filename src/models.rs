@@ -209,7 +209,45 @@ pub(crate) struct Comment {
     pub notifications: Vec<CommentNotification>,
 }
 
+impl ChangeLogEntry {
+    /// 説明の変更は値が長くなるため、`comment list` では値を省く
+    pub(crate) fn is_description(&self) -> bool {
+        self.field == "description"
+    }
+
+    /// 1行に収まる表示用の `項目: 変更前 → 変更後`
+    pub(crate) fn line(&self) -> String {
+        format!(
+            "{}: {} → {}",
+            self.field,
+            Self::value_text(self.original_value.as_ref()),
+            Self::value_text(self.new_value.as_ref()),
+        )
+    }
+
+    /// 値の原文。null と未設定は空文字
+    pub(crate) fn raw_text(value: Option<&serde_json::Value>) -> String {
+        match value {
+            None | Some(serde_json::Value::Null) => String::new(),
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+        }
+    }
+
+    fn value_text(value: Option<&serde_json::Value>) -> String {
+        match value {
+            None | Some(serde_json::Value::Null) => "-".to_string(),
+            other => Self::raw_text(other),
+        }
+    }
+}
+
 impl Comment {
+    /// 本文があるか。ないものは状態変更や添付だけの操作履歴
+    pub(crate) fn has_body(&self) -> bool {
+        self.content.as_deref().is_some_and(|c| !c.is_empty())
+    }
+
     /// このコメントで添付されたファイル。changeLog の `attachment` の記録から取る
     pub(crate) fn attachments(&self) -> impl Iterator<Item = &AttachmentInfo> {
         self.change_log

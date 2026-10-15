@@ -320,49 +320,57 @@ fn included_comments(comments: &[Comment], full: bool) -> Vec<&Comment> {
 }
 
 fn should_include_comment(comment: &Comment, full: bool) -> bool {
-    if full {
-        return true;
-    }
-    comment
-        .content
-        .as_ref()
-        .is_some_and(|content| !content.is_empty())
+    full || comment.has_body()
 }
 
-fn comment_body(comment: &Comment, full: bool) -> String {
-    if let Some(content) = &comment.content
-        && !content.is_empty()
-    {
-        return content.clone();
-    }
+const CHANGES_MARKER: &str = "<!-- baloma:changes -->";
 
-    if full {
+fn comment_body(comment: &Comment, full: bool) -> String {
+    let content = comment.content.as_deref().filter(|c| !c.is_empty());
+    let changes = if full {
         format_change_log(comment.change_log.as_deref().unwrap_or(&[]))
     } else {
         String::new()
+    };
+
+    match (content, changes.is_empty()) {
+        (Some(content), true) => content.to_string(),
+        (Some(content), false) => format!("{content}\n\n{CHANGES_MARKER}\n\n{changes}"),
+        (None, true) => String::new(),
+        (None, false) => format!("{CHANGES_MARKER}\n\n{changes}"),
     }
 }
 
+/// 1行に収まる変更は続けて並べ、ブロックにする変更は空行で区切る。
 fn format_change_log(entries: &[ChangeLogEntry]) -> String {
-    entries
-        .iter()
-        .map(|entry| {
-            format!(
-                "{}: {} → {}",
-                entry.field,
-                format_change_value(entry.original_value.as_ref()),
-                format_change_value(entry.new_value.as_ref()),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::new();
+    let mut last_inline = false;
+    for entry in entries {
+        let before = ChangeLogEntry::raw_text(entry.original_value.as_ref());
+        let after = ChangeLogEntry::raw_text(entry.new_value.as_ref());
+        let block = entry.is_description() || before.contains('\n') || after.contains('\n');
+
+        if !out.is_empty() {
+            out.push_str(if block || !last_inline { "\n\n" } else { "\n" });
+        }
+        if block {
+            out.push_str(&change_block(&entry.field, "before", &before));
+            out.push_str("\n\n");
+            out.push_str(&change_block(&entry.field, "after", &after));
+        } else {
+            out.push_str(&entry.line());
+        }
+        last_inline = !block;
+    }
+    out
 }
 
-fn format_change_value(value: Option<&serde_json::Value>) -> String {
-    match value {
-        None | Some(serde_json::Value::Null) => "-".to_string(),
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
+/// 値が空のときは中身を置かず、マーカーの `empty` 属性で示す。
+fn change_block(field: &str, side: &str, value: &str) -> String {
+    if value.is_empty() {
+        format!("<!-- baloma:change field={field} {side} empty -->")
+    } else {
+        format!("<!-- baloma:change field={field} {side} -->\n\n{value}")
     }
 }
 
@@ -564,17 +572,142 @@ mod tests {
         );
     }
 
-    #[test]
-    fn full_mode_formats_change_log_for_empty_content() {
-        let entries = vec![ChangeLogEntry {
-            field: "status".to_string(),
-            new_value: Some(serde_json::Value::String("処理中".to_string())),
-            original_value: Some(serde_json::Value::String("未対応".to_string())),
+    fn entry(field: &str, from: Option<&str>, to: Option<&str>) -> ChangeLogEntry {
+        ChangeLogEntry {
+            field: field.to_string(),
+            original_value: from.map(|s| serde_json::json!(s)),
+            new_value: to.map(|s| serde_json::json!(s)),
             attachment_info: None,
-        }];
-        assert_eq!(format_change_log(&entries), "status: 未対応 → 処理中");
-        assert_eq!(format_change_value(None), "-");
-        assert_eq!(format_change_value(Some(&serde_json::Value::Null)), "-");
+        }
+    }
+
+    fn comment_with(content: Option<&str>, change_log: Vec<ChangeLogEntry>) -> Comment {
+        Comment {
+            id: 67891,
+            content: content.map(str::to_string),
+            change_log: Some(change_log),
+            created_user: User {
+                id: 2,
+                user_id: Some("sato".to_string()),
+                name: "佐藤花子".to_string(),
+                nulab_account: None,
+            },
+            created: "2026-07-30T14:02:31Z".to_string(),
+            updated: "2026-07-30T14:02:31Z".to_string(),
+            notifications: vec![],
+        }
+    }
+
+    #[test]
+    fn change_log_inline_entries_are_one_line_each() {
+        let entries = vec![
+            entry("status", Some("未対応"), Some("処理中")),
+            entry("assignee", None, Some("山田太郎")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "status: 未対応 → 処理中\nassignee: - → 山田太郎"
+        );
+    }
+
+    #[test]
+    fn comment_body_default_is_content_only() {
+        let comment = comment_with(
+            Some("対応しました。"),
+            vec![entry("status", Some("未対応"), Some("処理中"))],
+        );
+        assert_eq!(comment_body(&comment, false), "対応しました。");
+    }
+
+    #[test]
+    fn comment_body_full_appends_changes_after_content() {
+        let comment = comment_with(
+            Some("説明を整理しました。\n詳細は下記。"),
+            vec![
+                entry("status", Some("処理中"), Some("処理済み")),
+                entry(
+                    "description",
+                    Some("本番で 500 エラー"),
+                    Some("本番で 500 エラー\n再現率 100%"),
+                ),
+            ],
+        );
+        assert_eq!(
+            comment_body(&comment, true),
+            "説明を整理しました。\n詳細は下記。\n\n\
+             <!-- baloma:changes -->\n\n\
+             status: 処理中 → 処理済み\n\n\
+             <!-- baloma:change field=description before -->\n\n\
+             本番で 500 エラー\n\n\
+             <!-- baloma:change field=description after -->\n\n\
+             本番で 500 エラー\n再現率 100%"
+        );
+    }
+
+    #[test]
+    fn comment_body_full_starts_with_marker_without_content() {
+        let comment = comment_with(None, vec![entry("status", Some("未対応"), Some("処理中"))]);
+        assert_eq!(
+            comment_body(&comment, true),
+            "<!-- baloma:changes -->\n\nstatus: 未対応 → 処理中"
+        );
+        assert_eq!(comment_body(&comment, false), "");
+    }
+
+    #[test]
+    fn comment_body_full_marks_empty_description_values() {
+        let comment = comment_with(
+            None,
+            vec![
+                entry("description", None, Some("新しい説明")),
+                entry("description", Some("旧説明"), Some("")),
+                entry("summary", Some("旧件名"), Some("新\n件名")),
+            ],
+        );
+        assert_eq!(
+            comment_body(&comment, true),
+            "<!-- baloma:changes -->\n\n\
+             <!-- baloma:change field=description before empty -->\n\n\
+             <!-- baloma:change field=description after -->\n\n\
+             新しい説明\n\n\
+             <!-- baloma:change field=description before -->\n\n\
+             旧説明\n\n\
+             <!-- baloma:change field=description after empty -->\n\n\
+             <!-- baloma:change field=summary before -->\n\n\
+             旧件名\n\n\
+             <!-- baloma:change field=summary after -->\n\n\
+             新\n件名"
+        );
+    }
+
+    #[test]
+    fn render_issue_md_full_adds_changes_to_commented_body_only_in_full() {
+        let issue = sample_issue();
+        let comments = vec![comment_with(
+            Some("ステータスを変えました。"),
+            vec![entry("status", Some("処理中"), Some("処理済み"))],
+        )];
+        let render = |full| {
+            render_issue_md(
+                &issue,
+                &comments,
+                "https://example.backlog.com",
+                &HashMap::new(),
+                false,
+                full,
+                tokyo(),
+            )
+            .unwrap()
+        };
+
+        let default = render(false);
+        assert!(default.ends_with("-->\n\nステータスを変えました。\n"));
+        assert!(!default.contains("baloma:changes"));
+
+        let full = render(true);
+        assert!(full.ends_with(
+            "ステータスを変えました。\n\n<!-- baloma:changes -->\n\nstatus: 処理中 → 処理済み\n"
+        ));
     }
 
     #[test]
