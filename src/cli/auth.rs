@@ -7,7 +7,7 @@ use inquire::Select;
 use super::permission_edit::map_inquire;
 use crate::client::BacklogClient;
 use crate::config;
-use crate::environment::Environment;
+use crate::environment::{EnvVars, Environment};
 use crate::error::{BalomaError, ErrorKind};
 use crate::output::{Meta, Output, SpaceStatus, json, text};
 use crate::secrets::ApiKey;
@@ -56,6 +56,9 @@ async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
 
     config::save_credential(path, &host, &api_key)?;
     output.note(format!("認証情報を保存しました: {}", path.display()));
+    if let Some(note) = env_credential_note(&env.vars, FileChange::Saved) {
+        output.note(note);
+    }
     output.note("権限を絞るには baloma permission edit を実行してください");
 
     output.write(
@@ -85,15 +88,13 @@ fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
         None => None,
     };
 
-    if config::env_credential(&env.vars).is_ok_and(|credential| credential.is_some()) {
-        let (url, key) = (config::ENV_SPACE_URL, config::ENV_API_KEY);
-        output.note(if removed.is_some() {
-            format!("認証情報ファイルの項目は削除しましたが、環境変数 {url} と {key} が設定されています")
-        } else {
-            format!(
-                "環境変数 {url} と {key} が設定されています。環境変数の認証情報は auth logout では消えません"
-            )
-        });
+    let change = if removed.is_some() {
+        FileChange::Removed
+    } else {
+        FileChange::Unchanged
+    };
+    if let Some(note) = env_credential_note(&env.vars, change) {
+        output.note(note);
     }
 
     let message = match removed {
@@ -105,6 +106,32 @@ fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
         || json::LogoutJson::new(removed, &message),
         || vec![message.clone()],
     )
+}
+
+/// login / logout が認証情報ファイルに加えた変更。
+enum FileChange {
+    Saved,
+    Removed,
+    Unchanged,
+}
+
+/// 環境変数の認証情報がそろっていると認証情報ファイルは使われないので、そのことを伝える注記。
+fn env_credential_note(vars: &EnvVars, change: FileChange) -> Option<String> {
+    if !config::env_credential(vars).is_ok_and(|credential| credential.is_some()) {
+        return None;
+    }
+    let (url, key) = (config::ENV_SPACE_URL, config::ENV_API_KEY);
+    Some(match change {
+        FileChange::Saved => format!(
+            "認証情報ファイルに保存しましたが、環境変数 {url} と {key} が設定されている間はそのスペースだけを使います"
+        ),
+        FileChange::Removed => format!(
+            "認証情報ファイルの項目は削除しましたが、環境変数 {url} と {key} が設定されています"
+        ),
+        FileChange::Unchanged => format!(
+            "環境変数 {url} と {key} が設定されています。環境変数の認証情報は auth logout では消えません"
+        ),
+    })
 }
 
 /// 複数のスペースから消すものを選ばせる。端末でなければ選べないのでエラーにする。
@@ -200,5 +227,37 @@ fn prompt_api_key(existing: Option<&ApiKey>) -> Result<ApiKey, BalomaError> {
             .ok_or_else(|| BalomaError::invalid_request("API キーが空です", None))
     } else {
         Ok(ApiKey::new(input))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(map: &[(&str, &str)]) -> EnvVars {
+        map.iter().copied().collect()
+    }
+
+    #[test]
+    fn env_credential_note_on_save_when_env_pair_is_set() {
+        let vars = env(&[
+            (config::ENV_SPACE_URL, "https://acme.backlog.jp"),
+            (config::ENV_API_KEY, "key"),
+        ]);
+        let note = env_credential_note(&vars, FileChange::Saved).unwrap();
+        assert!(note.contains("保存しましたが"));
+        assert!(note.contains(config::ENV_SPACE_URL));
+        assert!(note.contains(config::ENV_API_KEY));
+    }
+
+    #[test]
+    fn env_credential_note_is_none_without_the_pair() {
+        for vars in [
+            env(&[]),
+            env(&[(config::ENV_SPACE_URL, "https://acme.backlog.jp")]),
+            env(&[(config::ENV_API_KEY, "key")]),
+        ] {
+            assert!(env_credential_note(&vars, FileChange::Saved).is_none());
+        }
     }
 }
