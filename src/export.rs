@@ -11,7 +11,8 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 
 use crate::error::{BalomaError, ErrorKind};
-use crate::models::{ChangeLogEntry, Comment, Issue};
+use crate::issue_key::IssueKey;
+use crate::models::{ChangeLogEntry, Comment, Issue, IssueWithParent};
 
 /// 出力先と同じファイルシステムに作る一時ディレクトリ。課題ごとの出力をここに集め、
 /// 全件そろったら [`Staging::replace`] で出力先へ置き換える。
@@ -217,6 +218,8 @@ struct IssueFrontMatter<'a> {
     assignee: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     due: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
     url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     attachments: Option<Vec<String>>,
@@ -226,7 +229,7 @@ struct IssueFrontMatter<'a> {
 
 /// 取得済みデータから issue.md の全文を組み立てる。
 pub(crate) fn render_issue_md(
-    issue: &Issue,
+    issue: &IssueWithParent,
     comments: &[Comment],
     space_url: &str,
     id_to_rel_path: &HashMap<u64, String>,
@@ -234,7 +237,14 @@ pub(crate) fn render_issue_md(
     full: bool,
     tz: TimeZone,
 ) -> Result<String, BalomaError> {
-    let front_matter = build_front_matter(issue, space_url, id_to_rel_path, no_attachments)?;
+    let front_matter = build_front_matter(
+        &issue.issue,
+        issue.parent.as_ref(),
+        space_url,
+        id_to_rel_path,
+        no_attachments,
+    )?;
+    let issue = &issue.issue;
     let included = included_comments(comments, full);
     let total = included.len();
 
@@ -262,6 +272,7 @@ pub(crate) fn render_issue_md(
 
 fn build_front_matter(
     issue: &Issue,
+    parent: Option<&IssueKey>,
     space_url: &str,
     id_to_rel_path: &HashMap<u64, String>,
     no_attachments: bool,
@@ -284,6 +295,7 @@ fn build_front_matter(
         status: &issue.status.name,
         assignee,
         due,
+        parent: parent.map(ToString::to_string),
         url: issue.issue_key.url(space_url),
         attachments,
         attachments_excluded: no_attachments,
@@ -320,49 +332,60 @@ fn included_comments(comments: &[Comment], full: bool) -> Vec<&Comment> {
 }
 
 fn should_include_comment(comment: &Comment, full: bool) -> bool {
-    if full {
-        return true;
-    }
-    comment
-        .content
-        .as_ref()
-        .is_some_and(|content| !content.is_empty())
+    full || comment.has_body()
 }
 
-fn comment_body(comment: &Comment, full: bool) -> String {
-    if let Some(content) = &comment.content
-        && !content.is_empty()
-    {
-        return content.clone();
-    }
+const CHANGES_MARKER: &str = "<!-- baloma:changes -->";
 
-    if full {
+fn comment_body(comment: &Comment, full: bool) -> String {
+    let content = comment.content.as_deref().filter(|c| !c.is_empty());
+    let changes = if full {
         format_change_log(comment.change_log.as_deref().unwrap_or(&[]))
     } else {
         String::new()
+    };
+
+    match (content, changes.is_empty()) {
+        (Some(content), true) => content.to_string(),
+        (Some(content), false) => format!("{content}\n\n{CHANGES_MARKER}\n\n{changes}"),
+        (None, true) => String::new(),
+        (None, false) => format!("{CHANGES_MARKER}\n\n{changes}"),
     }
 }
 
+/// ブロックは次のマーカーまで続くので、1行の変更を先にすべて並べ、ブロックはその後ろに置く。
+/// それぞれ API の順を保つ。
 fn format_change_log(entries: &[ChangeLogEntry]) -> String {
-    entries
-        .iter()
-        .map(|entry| {
-            format!(
-                "{}: {} → {}",
-                entry.field,
-                format_change_value(entry.original_value.as_ref()),
-                format_change_value(entry.new_value.as_ref()),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut lines = Vec::new();
+    let mut blocks = Vec::new();
+    for entry in entries {
+        let before = ChangeLogEntry::raw_text(entry.original_value.as_ref());
+        let after = ChangeLogEntry::raw_text(entry.new_value.as_ref());
+        if entry.is_description() || before.contains('\n') || after.contains('\n') {
+            blocks.push(format!(
+                "{}\n\n{}",
+                change_block(entry.name(), "before", &before),
+                change_block(entry.name(), "after", &after)
+            ));
+        } else {
+            lines.push(entry.line());
+        }
+    }
+
+    let mut parts = Vec::new();
+    if !lines.is_empty() {
+        parts.push(lines.join("\n"));
+    }
+    parts.extend(blocks);
+    parts.join("\n\n")
 }
 
-fn format_change_value(value: Option<&serde_json::Value>) -> String {
-    match value {
-        None | Some(serde_json::Value::Null) => "-".to_string(),
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
+/// 値が空のときは中身を置かず、マーカーの `empty` 属性で示す。
+fn change_block(field: &str, side: &str, value: &str) -> String {
+    if value.is_empty() {
+        format!("<!-- baloma:change field={field} {side} empty -->")
+    } else {
+        format!("<!-- baloma:change field={field} {side} -->\n\n{value}")
     }
 }
 
@@ -490,6 +513,7 @@ mod tests {
         let issue = sample_issue();
         let yaml = build_front_matter(
             &issue,
+            None,
             "https://example.backlog.com",
             &HashMap::new(),
             false,
@@ -510,6 +534,7 @@ mod tests {
 
         let yaml = build_front_matter(
             &issue,
+            None,
             "https://example.backlog.com",
             &HashMap::new(),
             false,
@@ -517,13 +542,34 @@ mod tests {
         .unwrap();
         assert!(!yaml.contains("assignee:"));
         assert!(!yaml.contains("due:"));
+        assert!(!yaml.contains("parent:"));
+    }
+
+    #[test]
+    fn front_matter_has_parent_key() {
+        let parent: IssueKey = "PROJ-100".parse().unwrap();
+        let yaml = build_front_matter(
+            &sample_issue(),
+            Some(&parent),
+            "https://example.backlog.com",
+            &HashMap::new(),
+            false,
+        )
+        .unwrap();
+        assert!(yaml.contains("parent: PROJ-100"));
     }
 
     #[test]
     fn front_matter_shows_attachments_excluded() {
         let issue = sample_issue();
-        let yaml = build_front_matter(&issue, "https://example.backlog.com", &HashMap::new(), true)
-            .unwrap();
+        let yaml = build_front_matter(
+            &issue,
+            None,
+            "https://example.backlog.com",
+            &HashMap::new(),
+            true,
+        )
+        .unwrap();
         assert!(yaml.contains("attachments_excluded: true"));
         assert!(!yaml.contains("attachments:"));
     }
@@ -564,17 +610,206 @@ mod tests {
         );
     }
 
-    #[test]
-    fn full_mode_formats_change_log_for_empty_content() {
-        let entries = vec![ChangeLogEntry {
-            field: "status".to_string(),
-            new_value: Some(serde_json::Value::String("処理中".to_string())),
-            original_value: Some(serde_json::Value::String("未対応".to_string())),
+    fn entry(field: &str, from: Option<&str>, to: Option<&str>) -> ChangeLogEntry {
+        ChangeLogEntry {
+            field: field.to_string(),
+            original_value: from.map(|s| serde_json::json!(s)),
+            new_value: to.map(|s| serde_json::json!(s)),
             attachment_info: None,
-        }];
-        assert_eq!(format_change_log(&entries), "status: 未対応 → 処理中");
-        assert_eq!(format_change_value(None), "-");
-        assert_eq!(format_change_value(Some(&serde_json::Value::Null)), "-");
+        }
+    }
+
+    fn comment_with(content: Option<&str>, change_log: Vec<ChangeLogEntry>) -> Comment {
+        Comment {
+            id: 67891,
+            content: content.map(str::to_string),
+            change_log: Some(change_log),
+            created_user: User {
+                id: 2,
+                user_id: Some("sato".to_string()),
+                name: "佐藤花子".to_string(),
+                nulab_account: None,
+            },
+            created: "2026-07-30T14:02:31Z".to_string(),
+            updated: "2026-07-30T14:02:31Z".to_string(),
+            notifications: vec![],
+        }
+    }
+
+    #[test]
+    fn change_log_inline_entries_are_one_line_each() {
+        let entries = vec![
+            entry("status", Some("未対応"), Some("処理中")),
+            entry("assignee", None, Some("山田太郎")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "status: 未対応 → 処理中\nassignee: - → 山田太郎"
+        );
+    }
+
+    #[test]
+    fn change_log_uses_converted_names_in_lines_and_blocks() {
+        let entries = vec![
+            entry("assigner", Some("山田太郎"), Some("佐藤花子")),
+            entry("limitDate", None, Some("2026-10-31")),
+            entry("component", Some("画面\n設計"), Some("基盤")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "assignee: 山田太郎 → 佐藤花子\ndueDate: - → 2026-10-31\n\n\
+             <!-- baloma:change field=category before -->\n\n画面\n設計\n\n\
+             <!-- baloma:change field=category after -->\n\n基盤"
+        );
+    }
+
+    #[test]
+    fn change_log_places_inline_entries_before_blocks() {
+        let entries = vec![
+            entry("description", Some("旧説明"), Some("新しい説明\n二行目")),
+            entry("status", Some("未対応"), Some("処理中")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "status: 未対応 → 処理中\n\n\
+             <!-- baloma:change field=description before -->\n\n旧説明\n\n\
+             <!-- baloma:change field=description after -->\n\n新しい説明\n二行目"
+        );
+    }
+
+    #[test]
+    fn change_log_places_inline_entries_before_multiline_custom_field() {
+        let entries = vec![
+            entry("備考", Some("一行目\n二行目"), Some("三行目\n四行目")),
+            entry("priority", Some("中"), Some("高")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "priority: 中 → 高\n\n\
+             <!-- baloma:change field=備考 before -->\n\n一行目\n二行目\n\n\
+             <!-- baloma:change field=備考 after -->\n\n三行目\n四行目"
+        );
+    }
+
+    #[test]
+    fn change_log_keeps_order_of_multiple_blocks() {
+        let entries = vec![
+            entry("description", Some("旧"), Some("新\n説明")),
+            entry("status", Some("未対応"), Some("処理中")),
+            entry("備考", Some("前\n後"), Some("")),
+            entry("assignee", None, Some("山田太郎")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "status: 未対応 → 処理中\nassignee: - → 山田太郎\n\n\
+             <!-- baloma:change field=description before -->\n\n旧\n\n\
+             <!-- baloma:change field=description after -->\n\n新\n説明\n\n\
+             <!-- baloma:change field=備考 before -->\n\n前\n後\n\n\
+             <!-- baloma:change field=備考 after empty -->"
+        );
+    }
+
+    #[test]
+    fn comment_body_default_is_content_only() {
+        let comment = comment_with(
+            Some("対応しました。"),
+            vec![entry("status", Some("未対応"), Some("処理中"))],
+        );
+        assert_eq!(comment_body(&comment, false), "対応しました。");
+    }
+
+    #[test]
+    fn comment_body_full_appends_changes_after_content() {
+        let comment = comment_with(
+            Some("説明を整理しました。\n詳細は下記。"),
+            vec![
+                entry("status", Some("処理中"), Some("処理済み")),
+                entry(
+                    "description",
+                    Some("本番で 500 エラー"),
+                    Some("本番で 500 エラー\n再現率 100%"),
+                ),
+            ],
+        );
+        assert_eq!(
+            comment_body(&comment, true),
+            "説明を整理しました。\n詳細は下記。\n\n\
+             <!-- baloma:changes -->\n\n\
+             status: 処理中 → 処理済み\n\n\
+             <!-- baloma:change field=description before -->\n\n\
+             本番で 500 エラー\n\n\
+             <!-- baloma:change field=description after -->\n\n\
+             本番で 500 エラー\n再現率 100%"
+        );
+    }
+
+    #[test]
+    fn comment_body_full_starts_with_marker_without_content() {
+        let comment = comment_with(None, vec![entry("status", Some("未対応"), Some("処理中"))]);
+        assert_eq!(
+            comment_body(&comment, true),
+            "<!-- baloma:changes -->\n\nstatus: 未対応 → 処理中"
+        );
+        assert_eq!(comment_body(&comment, false), "");
+    }
+
+    #[test]
+    fn comment_body_full_marks_empty_description_values() {
+        let comment = comment_with(
+            None,
+            vec![
+                entry("description", None, Some("新しい説明")),
+                entry("description", Some("旧説明"), Some("")),
+                entry("summary", Some("旧件名"), Some("新\n件名")),
+            ],
+        );
+        assert_eq!(
+            comment_body(&comment, true),
+            "<!-- baloma:changes -->\n\n\
+             <!-- baloma:change field=description before empty -->\n\n\
+             <!-- baloma:change field=description after -->\n\n\
+             新しい説明\n\n\
+             <!-- baloma:change field=description before -->\n\n\
+             旧説明\n\n\
+             <!-- baloma:change field=description after empty -->\n\n\
+             <!-- baloma:change field=summary before -->\n\n\
+             旧件名\n\n\
+             <!-- baloma:change field=summary after -->\n\n\
+             新\n件名"
+        );
+    }
+
+    #[test]
+    fn render_issue_md_full_adds_changes_to_commented_body_only_in_full() {
+        let issue = IssueWithParent {
+            issue: sample_issue(),
+            parent: None,
+        };
+        let comments = vec![comment_with(
+            Some("ステータスを変えました。"),
+            vec![entry("status", Some("処理中"), Some("処理済み"))],
+        )];
+        let render = |full| {
+            render_issue_md(
+                &issue,
+                &comments,
+                "https://example.backlog.com",
+                &HashMap::new(),
+                false,
+                full,
+                tokyo(),
+            )
+            .unwrap()
+        };
+
+        let default = render(false);
+        assert!(default.ends_with("-->\n\nステータスを変えました。\n"));
+        assert!(!default.contains("baloma:changes"));
+
+        let full = render(true);
+        assert!(full.ends_with(
+            "ステータスを変えました。\n\n<!-- baloma:changes -->\n\nstatus: 処理中 → 処理済み\n"
+        ));
     }
 
     #[test]

@@ -71,6 +71,9 @@ fn reason_hint(reason: &Reason, err: &BalomaError) -> String {
                 retry.to_string()
             }
         }
+        Reason::ParentKeyUnresolved { issue_key } => format!(
+            "更新は再実行せず、baloma issue view {issue_key} で結果を確認してください"
+        ),
         Reason::AttachmentNotRegistered {
             issue_key,
             after_comment,

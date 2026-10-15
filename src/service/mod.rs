@@ -31,8 +31,8 @@ pub(crate) use attachment::{
 pub(crate) use comment::{CommentAddInput, CommentEditInput, CommentListInput};
 pub(crate) use export::{ExportDestination, ExportInput, ExportedIssue};
 pub(crate) use issue::{
-    CustomFieldAssignment, IssueCreateInput, IssueFields, IssueListInput, IssueUpdateInput,
-    StatusFilter,
+    CustomFieldAssignment, DueFilter, IssueCreateInput, IssueFields, IssueListInput,
+    IssueUpdateInput, StatusFilter,
 };
 
 /// 先頭 `count` 件を取得し、続きがあるかも調べる。`count + 1` 件を取得して判定し、

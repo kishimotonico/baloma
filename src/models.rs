@@ -176,6 +176,13 @@ pub(crate) struct Issue {
     pub attachments: Vec<Attachment>,
 }
 
+/// 課題と、その親の課題キー。Backlog の課題は親の ID しか持たないため、取り直して組にする
+#[derive(Debug, Clone)]
+pub(crate) struct IssueWithParent {
+    pub issue: Issue,
+    pub parent: Option<IssueKey>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct AttachmentInfo {
     pub id: u64,
@@ -209,7 +216,57 @@ pub(crate) struct Comment {
     pub notifications: Vec<CommentNotification>,
 }
 
+impl ChangeLogEntry {
+    /// 説明の変更は値が長くなるため、`comment list` では値を省く
+    pub(crate) fn is_description(&self) -> bool {
+        self.field == "description"
+    }
+
+    /// 出力する項目名。API 独自の名前を課題の JSON と同じ名前にし、対応のない項目は API の名前のまま
+    pub(crate) fn name(&self) -> &str {
+        match self.field.as_str() {
+            "assigner" => "assignee",
+            "limitDate" => "dueDate",
+            "component" => "category",
+            "version" => "versions",
+            "parentIssue" => "parent",
+            other => other,
+        }
+    }
+
+    /// 1行に収まる表示用の `項目: 変更前 → 変更後`
+    pub(crate) fn line(&self) -> String {
+        format!(
+            "{}: {} → {}",
+            self.name(),
+            Self::value_text(self.original_value.as_ref()),
+            Self::value_text(self.new_value.as_ref()),
+        )
+    }
+
+    /// 値の原文。null と未設定は空文字
+    pub(crate) fn raw_text(value: Option<&serde_json::Value>) -> String {
+        match value {
+            None | Some(serde_json::Value::Null) => String::new(),
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+        }
+    }
+
+    fn value_text(value: Option<&serde_json::Value>) -> String {
+        match value {
+            None | Some(serde_json::Value::Null) => "-".to_string(),
+            other => Self::raw_text(other),
+        }
+    }
+}
+
 impl Comment {
+    /// 本文があるか。ないものは状態変更や添付だけの操作履歴
+    pub(crate) fn has_body(&self) -> bool {
+        self.content.as_deref().is_some_and(|c| !c.is_empty())
+    }
+
     /// このコメントで添付されたファイル。changeLog の `attachment` の記録から取る
     pub(crate) fn attachments(&self) -> impl Iterator<Item = &AttachmentInfo> {
         self.change_log
@@ -233,6 +290,42 @@ pub(crate) struct NotifiedUser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn change(field: &str) -> ChangeLogEntry {
+        ChangeLogEntry {
+            field: field.to_string(),
+            new_value: None,
+            original_value: None,
+            attachment_info: None,
+        }
+    }
+
+    #[test]
+    fn change_log_name_matches_issue_json_names() {
+        for (api, expected) in [
+            ("assigner", "assignee"),
+            ("limitDate", "dueDate"),
+            ("component", "category"),
+            ("version", "versions"),
+            ("milestone", "milestone"),
+            ("issueType", "issueType"),
+            ("parentIssue", "parent"),
+            ("status", "status"),
+            ("estimatedHours", "estimatedHours"),
+            ("カスタム項目", "カスタム項目"),
+            ("attachment", "attachment"),
+        ] {
+            assert_eq!(change(api).name(), expected, "{api}");
+        }
+    }
+
+    #[test]
+    fn change_log_line_uses_converted_name() {
+        let mut entry = change("assigner");
+        entry.original_value = Some(serde_json::json!("山田太郎"));
+        entry.new_value = Some(serde_json::json!("佐藤花子"));
+        assert_eq!(entry.line(), "assignee: 山田太郎 → 佐藤花子");
+    }
 
     /// Nulab アカウント統合済みスペースでは userId が null で返る(実測)
     #[test]

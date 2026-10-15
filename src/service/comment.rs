@@ -50,12 +50,31 @@ fn after_body_updated(err: BalomaError) -> BalomaError {
 pub(crate) struct CommentListInput {
     pub issue_key: IssueKey,
     pub limit: Limit,
+    /// 本文のないコメント(操作履歴)も残す
+    pub full: bool,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct CommentListResult {
     pub comments: Vec<Comment>,
     pub has_more: bool,
+    /// 本文がないため省いたコメントの件数
+    pub omitted: usize,
+}
+
+impl CommentListResult {
+    /// ページングの単位は取得したコメント。本文のないものはその後で省く
+    fn new(mut comments: Vec<Comment>, has_more: bool, full: bool) -> Self {
+        let fetched = comments.len();
+        if !full {
+            comments.retain(Comment::has_body);
+        }
+        Self {
+            omitted: fetched - comments.len(),
+            comments,
+            has_more,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -101,10 +120,7 @@ impl SpaceService {
         let count = match input.limit {
             Limit::All => {
                 let comments = self.fetch_all_comments(issue_key).await?;
-                return Ok(CommentListResult {
-                    comments,
-                    has_more: false,
-                });
+                return Ok(CommentListResult::new(comments, false, input.full));
             }
             Limit::First(count) => count.get(),
         };
@@ -128,7 +144,7 @@ impl SpaceService {
         )
         .await?;
 
-        Ok(CommentListResult { comments, has_more })
+        Ok(CommentListResult::new(comments, has_more, input.full))
     }
 
     async fn get_comments(
@@ -484,6 +500,7 @@ mod tests {
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
                 limit: first(20),
+                full: false,
             })
             .await
             .unwrap();
@@ -514,6 +531,7 @@ mod tests {
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
                 limit: first(20),
+                full: false,
             })
             .await
             .unwrap();
@@ -552,6 +570,7 @@ mod tests {
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
                 limit: first(100),
+                full: false,
             })
             .await
             .unwrap();
@@ -591,6 +610,7 @@ mod tests {
             .list_comments(CommentListInput {
                 issue_key: ik("PROJ-123"),
                 limit: first(100),
+                full: false,
             })
             .await
             .unwrap();
@@ -599,6 +619,93 @@ mod tests {
         assert_eq!(result.comments.len(), 100);
         mock.assert();
         probe.assert();
+    }
+
+    fn history_only_json(id: u64) -> serde_json::Value {
+        json!({
+            "id": id,
+            "content": null,
+            "changeLog": [{"field": "status", "originalValue": "未対応", "newValue": "処理中"}],
+            "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+            "created": "2026-07-29T10:15:06Z",
+            "updated": "2026-07-29T10:15:06Z",
+        })
+    }
+
+    async fn list_with_history(full: bool, limit: Limit) -> (CommentListResult, usize) {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let batch = vec![
+            comment_json(1),
+            history_only_json(2),
+            json!({"id": 3, "content": "", "createdUser": {"id": 2, "name": "佐藤花子"},
+                   "created": "2026-07-29T10:15:06Z", "updated": "2026-07-29T10:15:06Z"}),
+            comment_json(4),
+        ];
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-123/comments");
+            then.status(200).json_body(json!(batch));
+        });
+        let result = service
+            .list_comments(CommentListInput {
+                issue_key: ik("PROJ-123"),
+                limit,
+                full,
+            })
+            .await
+            .unwrap();
+        let fetched = result.comments.len() + result.omitted;
+        (result, fetched)
+    }
+
+    #[tokio::test]
+    async fn list_comments_omits_comments_without_body_and_counts_them() {
+        let (result, fetched) = list_with_history(false, first(20)).await;
+        let ids: Vec<u64> = result.comments.iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![1, 4]);
+        assert_eq!(result.omitted, 2);
+        assert_eq!(fetched, 4);
+        assert!(!result.has_more);
+    }
+
+    #[tokio::test]
+    async fn list_comments_full_keeps_all_and_omits_none() {
+        let (result, _) = list_with_history(true, first(20)).await;
+        assert_eq!(result.comments.len(), 4);
+        assert_eq!(result.omitted, 0);
+    }
+
+    #[tokio::test]
+    async fn list_comments_all_omits_after_fetching_everything() {
+        let (result, _) = list_with_history(false, Limit::All).await;
+        assert_eq!(result.comments.len(), 2);
+        assert_eq!(result.omitted, 2);
+        assert!(!result.has_more);
+    }
+
+    #[tokio::test]
+    async fn list_comments_paging_unit_is_fetched_comments() {
+        // 2件取得して両方が操作履歴でも、続きがあれば has_more=true で data は空になる
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let batch = vec![history_only_json(1), history_only_json(2), comment_json(3)];
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("count", "3");
+            then.status(200).json_body(json!(batch));
+        });
+        let result = service
+            .list_comments(CommentListInput {
+                issue_key: ik("PROJ-123"),
+                limit: first(2),
+                full: false,
+            })
+            .await
+            .unwrap();
+        assert!(result.comments.is_empty());
+        assert_eq!(result.omitted, 2);
+        assert!(result.has_more);
     }
 
     #[tokio::test]

@@ -185,7 +185,7 @@ impl Lookup for Member {
     }
 
     fn matches(&self, query: &str) -> bool {
-        self.names().any(|name| name == query)
+        self.names().any(|name| name == query) || self.id.to_string() == query
     }
 }
 
@@ -609,7 +609,7 @@ impl Resolver {
         Ok(found.swap_remove(0))
     }
 
-    /// 表示名・ログイン ID・uniqueId のいずれかで一致するユーザー。`@me` は自分。
+    /// 表示名・ログイン ID・uniqueId・数値 ID のいずれかで一致するユーザー。`@me` は自分。
     /// `kind` はエラーメッセージで報告する用途(担当者、通知先など)
     pub(crate) async fn resolve_user_id(
         &self,
@@ -1220,6 +1220,74 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.message, "担当者が複数一致しました: 山田");
         assert!(err.hint.unwrap().contains("yamada2, yamada3"));
+    }
+
+    #[tokio::test]
+    async fn user_matches_by_numeric_id() {
+        let server = MockServer::start();
+        mock_get(
+            &server,
+            "projects/PROJ/users",
+            json!([
+                {"id": 123, "userId": "yamada", "name": "山田太郎"},
+                {"id": 456, "userId": "sato", "name": "佐藤花子"},
+            ]),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = resolver(&server, &dir);
+        let project = pk("PROJ");
+
+        let id = resolver
+            .resolve_user_id(&project, "123", ResolverKind::Assignee)
+            .await
+            .unwrap();
+        assert_eq!(id, 123);
+
+        let err = resolver
+            .resolve_user_id(&project, "0123", ResolverKind::Assignee)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "担当者が見つかりません: 0123");
+    }
+
+    #[tokio::test]
+    async fn numeric_id_colliding_with_other_users_login_id_is_ambiguous() {
+        let server = MockServer::start();
+        mock_get(
+            &server,
+            "projects/PROJ/users",
+            json!([
+                {"id": 123, "userId": "yamada", "name": "山田太郎"},
+                {"id": 456, "userId": "123", "name": "佐藤花子"},
+            ]),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = resolver(&server, &dir);
+
+        let err = resolver
+            .resolve_user_id(&pk("PROJ"), "123", ResolverKind::Assignee)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "担当者が複数一致しました: 123");
+        assert!(err.hint.unwrap().contains("yamada, 123"));
+    }
+
+    #[tokio::test]
+    async fn numeric_id_and_login_id_of_same_user_is_not_ambiguous() {
+        let server = MockServer::start();
+        mock_get(
+            &server,
+            "projects/PROJ/users",
+            json!([{"id": 123, "userId": "123", "name": "山田太郎"}]),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = resolver(&server, &dir);
+
+        let id = resolver
+            .resolve_user_id(&pk("PROJ"), "123", ResolverKind::Assignee)
+            .await
+            .unwrap();
+        assert_eq!(id, 123);
     }
 
     #[tokio::test]

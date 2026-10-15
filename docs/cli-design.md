@@ -199,7 +199,7 @@ baloma issue comment edit PROJ-123 45678 --body-file ./fixed.md
 - `--attach` は添付ファイルを登録します(繰り返し指定可)。更新では既存の添付に追加し、`--comment` と併用すると Backlog の画面と同じくコメントに添付が付きます
 - カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。値は型を問わず人間が読む表記で書き、リスト選択の項目名は内部で ID に解決します(日付は `2026-09-30`、数値は `42`、リスト選択は項目名)
 - 複数の値を取る属性(複数リスト、チェックボックス)は同じ属性名を繰り返して指定します(`--field "影響範囲=全体" --field "影響範囲=一部"`)。単一の値しか取れない属性を複数回指定した場合はエラーにします。リスト属性の「その他直接入力」には対応せず、項目一覧にない値はエラーにします
-- 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""`、`--category ""` など)その属性をクリアします
+- 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""`、`--assignee ""`、`--category ""` など)その属性をクリアします
 
 ### メンションと通知
 
@@ -317,7 +317,7 @@ attachments:
 - 本文のないコメント(状態変更や添付など、操作履歴だけのコメント)は既定では省略する
 - `--full` を指定すると、省略したコメントも含め、すべてのコメントに変更内容を付ける。`comment list --full` と違い値を省かず、説明の変更も前後の全文を残す。意図しない上書きから説明を復元するときに使う
 
-変更内容はコメント本文の後ろに置き、1行に収まる変更は `項目: 変更前 → 変更後` で書きます。説明の変更は前後をマーカーで区切ったブロックにし、原文を無加工で入れます。値が空のときは `<!-- baloma:change field=description before empty -->` のように属性で示します。
+変更内容はコメント本文の後ろに置き、1行に収まる変更は `項目: 変更前 → 変更後` で書きます。説明の変更と改行を含む値の変更は、前後をマーカーで区切ったブロックにし、原文を無加工で入れます。ブロックは次のマーカーまで続くので、1行の変更を先に並べ、ブロックはその後ろに置きます。値が空のときは `<!-- baloma:change field=description before empty -->` のように属性で示します。
 
 ```markdown
 <!-- baloma:comment 3/5 id=67891 author=山田太郎 created=2026-08-02T09:30 -->
@@ -410,7 +410,7 @@ baloma stats --json
 - ユーザー(担当者・作成者など)はどこでも `{"id", "userId", "uniqueId", "name"}`。`userId` と `uniqueId` は持たないアカウントでは `null`
 - 課題の種別・状態・優先度・カテゴリー・マイルストーン・発生バージョン・完了理由は名前で返す。カスタム属性は `{"name", "value"}` の配列で、値は `--field` と同じ表記(リスト系は項目名、複数なら配列)
 - 親課題は課題キーの `parent` で返す。親を取得できなければ `null` にせず、コマンド全体をエラーにする
-- コメントは `comment list` / `add` / `edit` で同じ形(`id`・`content`・`createdUser`・`created`・`updated`・`permalink`・`attachments`・`changeLog`)。`attachments` はそのコメントで添付したファイルの `{"id", "name"}`。`changeLog` は `comment list --full` のときだけ変更の配列(変更がなければ `[]`)で、それ以外は `null`。各変更は `{"field", "originalValue", "newValue", "valuesOmitted"}` で、説明のように値を省いた変更は値が `null`、`valuesOmitted` が `true`
+- コメントは `comment list` / `add` / `edit` で同じ形(`id`・`content`・`createdUser`・`created`・`updated`・`permalink`・`attachments`・`changeLog`)。`attachments` はそのコメントで添付したファイルの `{"id", "name"}`。`changeLog` は `comment list --full` のときだけ変更の配列(変更がなければ `[]`)で、それ以外は `null`。各変更は `{"field", "originalValue", "newValue", "valuesOmitted"}` で、`field` は課題の JSON と同じ名前(`assignee`・`dueDate` など。対応のない項目は API の名前のまま)。説明のように値を省いた変更は値が `null`、`valuesOmitted` が `true`
 
 ## エラー出力
 
