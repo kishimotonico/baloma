@@ -26,7 +26,7 @@ pub(crate) enum PermissionCommand {
 #[derive(Args)]
 pub(crate) struct ShowArgs {
     /// 1つのスペースに絞る(ホスト名または URL)
-    #[arg(long, value_name = "HOST", value_parser = super::parse_space_host)]
+    #[arg(long, value_name = super::SPACE_VALUE_NAME, value_parser = super::parse_space_host)]
     pub space: Option<SpaceHost>,
 }
 
@@ -37,7 +37,7 @@ pub(crate) struct EditArgs {
     pub target: Option<TargetArg>,
 
     /// 編集するスペース(ホスト名または URL。認証していないスペースも指定できる)
-    #[arg(long, value_name = "HOST", value_parser = super::parse_space_host)]
+    #[arg(long, value_name = super::SPACE_VALUE_NAME, value_parser = super::parse_space_host)]
     pub space: Option<SpaceHost>,
 
     /// グローバル設定を編集する(省略すると選ぶ)

@@ -461,8 +461,8 @@ pub(crate) struct ExportArgs {
     #[arg(long)]
     pub full: bool,
 
-    /// すべての課題の対象スペース(ホスト。省略時は課題キーごとに自動で決める)
-    #[arg(long = "space", value_name = "ホスト", value_parser = super::parse_space_host)]
+    /// すべての課題の対象スペース(ホスト名または URL。省略時は課題キーごとに自動で決める)
+    #[arg(long = "space", value_name = super::SPACE_VALUE_NAME, value_parser = super::parse_space_host)]
     pub space: Option<SpaceHost>,
 }
 

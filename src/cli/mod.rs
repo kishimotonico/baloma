@@ -135,10 +135,13 @@ pub async fn run(cli: Cli, env: &Environment, output: &Output) -> Result<(), Bal
 /// `issue` の各コマンドが受ける `--space`。指定しなければプロジェクトキーから自動で決まる。
 #[derive(Args)]
 pub(crate) struct SpaceArg {
-    /// 対象のスペース(ホスト。省略時はプロジェクトキーから自動で決める)
-    #[arg(long = "space", value_name = "ホスト", value_parser = parse_space_host)]
+    /// 対象のスペース(ホスト名または URL。省略時はプロジェクトキーから自動で決める)
+    #[arg(long = "space", value_name = SPACE_VALUE_NAME, value_parser = parse_space_host)]
     pub space: Option<SpaceHost>,
 }
+
+/// `--space` の値名。説明は「ホスト名または URL」で揃える。
+const SPACE_VALUE_NAME: &str = "ホスト";
 
 /// `--space` の value_parser。hint の内容も clap のエラーメッセージに含める。
 fn parse_space_host(value: &str) -> Result<SpaceHost, String> {
