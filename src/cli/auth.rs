@@ -221,12 +221,17 @@ fn prompt_api_key(existing: Option<&ApiKey>) -> Result<ApiKey, BalomaError> {
     let input = rpassword::prompt_password(prompt)
         .map_err(|e| BalomaError::internal_error(format!("API キーの入力に失敗: {e}")))?;
 
+    resolve_api_key_input(&input, existing)
+}
+
+fn resolve_api_key_input(input: &str, existing: Option<&ApiKey>) -> Result<ApiKey, BalomaError> {
+    let input = input.trim();
     if input.is_empty() {
         existing
             .cloned()
             .ok_or_else(|| BalomaError::invalid_request("API キーが空です", None))
     } else {
-        Ok(ApiKey::new(input))
+        Ok(ApiKey::new(input.to_string()))
     }
 }
 
@@ -236,6 +241,16 @@ mod tests {
 
     fn env(map: &[(&str, &str)]) -> EnvVars {
         map.iter().copied().collect()
+    }
+
+    #[test]
+    fn api_key_input_is_trimmed_and_blank_keeps_existing() {
+        let existing = ApiKey::new("old".to_string());
+        let key = resolve_api_key_input("  new-key\n", Some(&existing)).unwrap();
+        assert_eq!(key.expose(), "new-key");
+        let kept = resolve_api_key_input("   ", Some(&existing)).unwrap();
+        assert_eq!(kept.expose(), "old");
+        assert!(resolve_api_key_input("  ", None).is_err());
     }
 
     #[test]
