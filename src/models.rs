@@ -222,11 +222,23 @@ impl ChangeLogEntry {
         self.field == "description"
     }
 
+    /// 出力する項目名。API 独自の名前を課題の JSON と同じ名前にし、対応のない項目は API の名前のまま
+    pub(crate) fn name(&self) -> &str {
+        match self.field.as_str() {
+            "assigner" => "assignee",
+            "limitDate" => "dueDate",
+            "component" => "category",
+            "version" => "versions",
+            "parentIssue" => "parent",
+            other => other,
+        }
+    }
+
     /// 1行に収まる表示用の `項目: 変更前 → 変更後`
     pub(crate) fn line(&self) -> String {
         format!(
             "{}: {} → {}",
-            self.field,
+            self.name(),
             Self::value_text(self.original_value.as_ref()),
             Self::value_text(self.new_value.as_ref()),
         )
@@ -278,6 +290,42 @@ pub(crate) struct NotifiedUser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn change(field: &str) -> ChangeLogEntry {
+        ChangeLogEntry {
+            field: field.to_string(),
+            new_value: None,
+            original_value: None,
+            attachment_info: None,
+        }
+    }
+
+    #[test]
+    fn change_log_name_matches_issue_json_names() {
+        for (api, expected) in [
+            ("assigner", "assignee"),
+            ("limitDate", "dueDate"),
+            ("component", "category"),
+            ("version", "versions"),
+            ("milestone", "milestone"),
+            ("issueType", "issueType"),
+            ("parentIssue", "parent"),
+            ("status", "status"),
+            ("estimatedHours", "estimatedHours"),
+            ("カスタム項目", "カスタム項目"),
+            ("attachment", "attachment"),
+        ] {
+            assert_eq!(change(api).name(), expected, "{api}");
+        }
+    }
+
+    #[test]
+    fn change_log_line_uses_converted_name() {
+        let mut entry = change("assigner");
+        entry.original_value = Some(serde_json::json!("山田太郎"));
+        entry.new_value = Some(serde_json::json!("佐藤花子"));
+        assert_eq!(entry.line(), "assignee: 山田太郎 → 佐藤花子");
+    }
 
     /// Nulab アカウント統合済みスペースでは userId が null で返る(実測)
     #[test]

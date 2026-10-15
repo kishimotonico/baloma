@@ -366,9 +366,9 @@ fn format_change_log(entries: &[ChangeLogEntry]) -> String {
             out.push_str(if block || !last_inline { "\n\n" } else { "\n" });
         }
         if block {
-            out.push_str(&change_block(&entry.field, "before", &before));
+            out.push_str(&change_block(entry.name(), "before", &before));
             out.push_str("\n\n");
-            out.push_str(&change_block(&entry.field, "after", &after));
+            out.push_str(&change_block(entry.name(), "after", &after));
         } else {
             out.push_str(&entry.line());
         }
@@ -642,6 +642,21 @@ mod tests {
         assert_eq!(
             format_change_log(&entries),
             "status: 未対応 → 処理中\nassignee: - → 山田太郎"
+        );
+    }
+
+    #[test]
+    fn change_log_uses_converted_names_in_lines_and_blocks() {
+        let entries = vec![
+            entry("assigner", Some("山田太郎"), Some("佐藤花子")),
+            entry("limitDate", None, Some("2026-10-31")),
+            entry("component", Some("画面\n設計"), Some("基盤")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "assignee: 山田太郎 → 佐藤花子\ndueDate: - → 2026-10-31\n\n\
+             <!-- baloma:change field=category before -->\n\n画面\n設計\n\n\
+             <!-- baloma:change field=category after -->\n\n基盤"
         );
     }
 

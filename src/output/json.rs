@@ -238,7 +238,7 @@ impl From<&ChangeLogEntry> for ChangeLogJson {
     fn from(entry: &ChangeLogEntry) -> Self {
         let omitted = entry.is_description();
         Self {
-            field: entry.field.clone(),
+            field: entry.name().to_string(),
             original_value: if omitted {
                 None
             } else {
@@ -694,6 +694,40 @@ mod tests {
                 "attachments": [{"id": 501, "name": "設計書.png"}],
                 "changeLog": null,
             })
+        );
+    }
+
+    #[test]
+    fn comment_change_log_uses_converted_field_names() {
+        let entry = |field: &str, from: &str, to: &str| ChangeLogEntry {
+            field: field.to_string(),
+            new_value: Some(json!(to)),
+            original_value: Some(json!(from)),
+            attachment_info: None,
+        };
+        let comment = Comment {
+            id: 67892,
+            content: None,
+            change_log: Some(vec![
+                entry("assigner", "山田太郎", "佐藤花子"),
+                entry("limitDate", "2026-10-01", "2026-10-31"),
+            ]),
+            created_user: user(2, Some("sato"), "佐藤花子"),
+            created: "2026-07-29T10:15:06Z".to_string(),
+            updated: "2026-07-29T10:15:06Z".to_string(),
+            notifications: vec![],
+        };
+        let issue_key = "PROJ-123".parse().unwrap();
+        let value = serde_json::to_value(
+            CommentJson::new(&comment, SPACE, &issue_key).with_change_log(&comment),
+        )
+        .unwrap();
+        assert_eq!(
+            value["changeLog"],
+            json!([
+                {"field": "assignee", "originalValue": "山田太郎", "newValue": "佐藤花子", "valuesOmitted": false},
+                {"field": "dueDate", "originalValue": "2026-10-01", "newValue": "2026-10-31", "valuesOmitted": false},
+            ])
         );
     }
 
