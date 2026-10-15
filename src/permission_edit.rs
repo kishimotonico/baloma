@@ -253,14 +253,70 @@ pub(crate) fn resolve_target(
     })
 }
 
-pub(crate) fn no_space_error() -> BalomaError {
+fn no_space_error() -> BalomaError {
     BalomaError::invalid_request(
         "権限を編集するスペースがありません",
-        Some(
-            "baloma auth login でスペースを登録するか、--space でスペースを指定してください"
-                .to_string(),
-        ),
+        Some("スペースを登録するか、対象のスペースを指定してください".to_string()),
     )
+    .with_reason(Reason::NoEditableSpace)
+}
+
+/// 対象の質問に出すスペース。`--space` があればそのスペースだけ、
+/// なければ知っているスペースすべてに全体の既定を添える。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetScope {
+    pub hosts: Vec<SpaceHost>,
+    pub show_common: bool,
+}
+
+impl TargetScope {
+    pub(crate) fn new(space: Option<&SpaceHost>, known_hosts: &BTreeSet<SpaceHost>) -> Self {
+        match space {
+            Some(host) => Self {
+                hosts: vec![host.clone()],
+                show_common: false,
+            },
+            None => Self {
+                hosts: known_hosts.iter().cloned().collect(),
+                show_common: true,
+            },
+        }
+    }
+
+    /// ラベルにスペースの接頭辞を付けるか。
+    pub(crate) fn show_host(&self) -> bool {
+        self.hosts.len() > 1
+    }
+}
+
+/// スペースごとの「プロジェクトキー → 名前」。一覧を取得できたスペースの分だけ持つ。
+#[derive(Debug, Default)]
+pub(crate) struct ProjectNames(BTreeMap<SpaceHost, BTreeMap<String, String>>);
+
+impl ProjectNames {
+    pub(crate) fn from_lists<'a>(
+        lists: impl IntoIterator<Item = (&'a SpaceHost, &'a [Project])>,
+    ) -> Self {
+        Self(
+            lists
+                .into_iter()
+                .map(|(host, projects)| {
+                    let names = projects
+                        .iter()
+                        .map(|project| (project.project_key.clone(), project.name.clone()))
+                        .collect();
+                    (host.clone(), names)
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn get(&self, host: &SpaceHost, key: &ProjectKey) -> Option<&str> {
+        self.0
+            .get(host)
+            .and_then(|names| names.get(key.as_str()))
+            .map(String::as_str)
+    }
 }
 
 /// 対象の一覧に出すラベル。`show_host` が偽ならスペースの接頭辞を省く。
@@ -276,18 +332,17 @@ pub(crate) fn target_label(target: &PermissionTarget, show_host: bool) -> String
 
 /// 対象の質問の選択肢。`show_common` なら全体の既定、続けて `hosts` ごとにスペースの既定と
 /// その層の個別設定(キー順)を並べ、最後に追加(`hosts` があるとき)と削除(個別設定があるとき)を置く。
-/// `names` はスペースごとの「プロジェクトキー → 名前」。
 pub(crate) fn target_rows(
-    hosts: &[SpaceHost],
-    show_common: bool,
+    scope: &TargetScope,
     layers: &PermissionLayers,
     layer: ConfigLayer,
-    names: &BTreeMap<SpaceHost, BTreeMap<String, String>>,
+    names: &ProjectNames,
     styler: Styler,
 ) -> Vec<Row<TargetChoice>> {
-    let show_host = hosts.len() > 1;
+    let hosts = &scope.hosts;
+    let show_host = scope.show_host();
     let mut entries: Vec<(String, Option<String>, PermissionTarget)> = Vec::new();
-    if show_common {
+    if scope.show_common {
         entries.push((
             target_label(&PermissionTarget::Common, show_host),
             Some("個別設定のないスペースすべて".to_string()),
@@ -305,10 +360,7 @@ pub(crate) fn target_rows(
         for key in layer_project_keys(layers, layer, host) {
             has_projects = true;
             let target = PermissionTarget::Project(host.clone(), key.clone());
-            let name = names
-                .get(host)
-                .and_then(|names| names.get(key.as_str()))
-                .cloned();
+            let name = names.get(host, &key).map(str::to_string);
             entries.push((target_label(&target, show_host), name, target));
         }
     }
@@ -348,15 +400,12 @@ pub(crate) fn target_score(
     query: &str,
     row: &Row<TargetChoice>,
     show_host: bool,
-    names: &BTreeMap<SpaceHost, BTreeMap<String, String>>,
+    names: &ProjectNames,
 ) -> Option<i64> {
     match &row.value {
         TargetChoice::Target(target) => {
             let name = match target {
-                PermissionTarget::Project(host, key) => names
-                    .get(host)
-                    .and_then(|names| names.get(key.as_str()))
-                    .map(String::as_str),
+                PermissionTarget::Project(host, key) => names.get(host, key),
                 _ => None,
             };
             score(query, &target_label(target, show_host), name)
@@ -381,13 +430,6 @@ impl ProjectEntry {
     pub(crate) fn label(&self, show_host: bool) -> String {
         target_label(&self.target(), show_host)
     }
-}
-
-pub(crate) fn project_names(projects: &[Project]) -> BTreeMap<String, String> {
-    projects
-        .iter()
-        .map(|project| (project.project_key.clone(), project.name.clone()))
-        .collect()
 }
 
 /// `host` のプロジェクト一覧から、その層に個別設定がないものを選択肢にする。
@@ -416,7 +458,7 @@ pub(crate) fn removable_projects(
     hosts: &[SpaceHost],
     layers: &PermissionLayers,
     layer: ConfigLayer,
-    names: &BTreeMap<SpaceHost, BTreeMap<String, String>>,
+    names: &ProjectNames,
 ) -> Vec<ProjectEntry> {
     hosts
         .iter()
@@ -424,10 +466,7 @@ pub(crate) fn removable_projects(
             layer_project_keys(layers, layer, host)
                 .into_iter()
                 .map(|key| ProjectEntry {
-                    name: names
-                        .get(host)
-                        .and_then(|names| names.get(key.as_str()))
-                        .cloned(),
+                    name: names.get(host, &key).map(str::to_string),
                     host: host.clone(),
                     key,
                 })
@@ -783,6 +822,22 @@ mod tests {
         PermissionTarget::Project(acme(), key(s))
     }
 
+    /// acme のプロジェクト名
+    fn acme_names(entries: &[(&str, &str)]) -> ProjectNames {
+        let names = entries
+            .iter()
+            .map(|(key, name)| (key.to_string(), name.to_string()))
+            .collect();
+        ProjectNames(BTreeMap::from([(acme(), names)]))
+    }
+
+    fn scope(hosts: &[SpaceHost], show_common: bool) -> TargetScope {
+        TargetScope {
+            hosts: hosts.to_vec(),
+            show_common,
+        }
+    }
+
     /// キー `default` は全体の既定、それ以外は acme のプロジェクトの個別設定
     fn config(entries: &[(&str, &[&str])]) -> PermissionConfig {
         let mut config = PermissionConfig::default();
@@ -916,11 +971,14 @@ mod tests {
     #[test]
     fn target_rows_single_space_omit_prefix_and_attach_names() {
         let l = layers(Some(&[("MYAPP", &["issue:read"]), ("OTHER", &[])]), None);
-        let names = BTreeMap::from([(
-            acme(),
-            BTreeMap::from([("MYAPP".to_string(), "マイアプリ".to_string())]),
-        )]);
-        let rows = target_rows(&[acme()], true, &l, ConfigLayer::Global, &names, PLAIN);
+        let names = acme_names(&[("MYAPP", "マイアプリ")]);
+        let rows = target_rows(
+            &scope(&[acme()], true),
+            &l,
+            ConfigLayer::Global,
+            &names,
+            PLAIN,
+        );
         let displays: Vec<&str> = rows.iter().map(|row| row.display.as_str()).collect();
         assert_eq!(
             displays,
@@ -940,11 +998,14 @@ mod tests {
     #[test]
     fn target_score_matches_label_and_project_name() {
         let l = layers(Some(&[("MYAPP", &["issue:read"])]), None);
-        let names = BTreeMap::from([(
-            acme(),
-            BTreeMap::from([("MYAPP".to_string(), "マイアプリ".to_string())]),
-        )]);
-        let rows = target_rows(&[acme()], true, &l, ConfigLayer::Global, &names, PLAIN);
+        let names = acme_names(&[("MYAPP", "マイアプリ")]);
+        let rows = target_rows(
+            &scope(&[acme()], true),
+            &l,
+            ConfigLayer::Global,
+            &names,
+            PLAIN,
+        );
         let scores = |query: &str| -> Vec<Option<i64>> {
             rows.iter()
                 .map(|row| target_score(query, row, false, &names))
@@ -973,11 +1034,10 @@ mod tests {
             local: None,
         };
         let rows = target_rows(
-            &[acme(), myco.clone()],
-            true,
+            &scope(&[acme(), myco.clone()], true),
             &l,
             ConfigLayer::Global,
-            &BTreeMap::new(),
+            &ProjectNames::default(),
             PLAIN,
         );
         let answers: Vec<&str> = rows.iter().map(|row| row.answer.as_str()).collect();
@@ -1002,11 +1062,10 @@ mod tests {
             Some(&[("LOCALONLY", &["issue:read"])]),
         );
         let rows = target_rows(
-            &[acme()],
-            true,
+            &scope(&[acme()], true),
             &l,
             ConfigLayer::Local,
-            &BTreeMap::new(),
+            &ProjectNames::default(),
             PLAIN,
         );
         let answers: Vec<&str> = rows.iter().map(|row| row.answer.as_str()).collect();
@@ -1017,11 +1076,10 @@ mod tests {
     #[test]
     fn target_rows_include_space_known_only_by_the_caller() {
         let rows = target_rows(
-            &[acme()],
-            true,
+            &scope(&[acme()], true),
             &PermissionLayers::default(),
             ConfigLayer::Global,
-            &BTreeMap::new(),
+            &ProjectNames::default(),
             PLAIN,
         );
         let values: Vec<&TargetChoice> = rows.iter().map(|row| &row.value).collect();
@@ -1038,7 +1096,8 @@ mod tests {
     #[test]
     fn target_rows_without_hosts_offer_only_common_and_without_common_start_at_space() {
         let l = PermissionLayers::default();
-        let rows = target_rows(&[], true, &l, ConfigLayer::Global, &BTreeMap::new(), PLAIN);
+        let none = ProjectNames::default();
+        let rows = target_rows(&scope(&[], true), &l, ConfigLayer::Global, &none, PLAIN);
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].value,
@@ -1046,11 +1105,10 @@ mod tests {
         );
 
         let rows = target_rows(
-            &[acme()],
-            false,
+            &scope(&[acme()], false),
             &l,
             ConfigLayer::Global,
-            &BTreeMap::new(),
+            &none,
             PLAIN,
         );
         assert_eq!(
@@ -1091,12 +1149,9 @@ mod tests {
             ResolvedTarget::NeedSpace(key("MYAPP"))
         );
         assert_eq!(resolve(None, Some(&myco), &two), ResolvedTarget::Ask);
-        assert_eq!(
-            resolve_target(Some(&myapp), None, &none)
-                .unwrap_err()
-                .code(),
-            "invalid_request"
-        );
+        let err = resolve_target(Some(&myapp), None, &none).unwrap_err();
+        assert_eq!(err.code(), "invalid_request");
+        assert_eq!(err.reason(), Some(&Reason::NoEditableSpace));
     }
 
     #[test]
@@ -1123,10 +1178,7 @@ mod tests {
             Some(&[("G", &["issue:read"])]),
             Some(&[("L1", &["issue:read"]), ("L2", &[])]),
         );
-        let names = BTreeMap::from([(
-            acme(),
-            BTreeMap::from([("L1".to_string(), "日本語の名前".to_string())]),
-        )]);
+        let names = acme_names(&[("L1", "日本語の名前")]);
         let entries = removable_projects(&[acme()], &l, ConfigLayer::Local, &names);
         let found: Vec<(&str, Option<&str>)> = entries
             .iter()
