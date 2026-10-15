@@ -8,7 +8,9 @@ use serde::Serialize;
 use super::SpaceStatus;
 use crate::config::ConfigSource;
 use crate::issue_key::IssueKey;
-use crate::models::{Attachment, AttachmentInfo, Comment, CustomField, Issue, User};
+use crate::models::{
+    Attachment, AttachmentInfo, ChangeLogEntry, Comment, CustomField, Issue, User,
+};
 use crate::permission::{
     LayerPermissions, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget,
 };
@@ -217,11 +219,44 @@ pub(crate) struct CommentJson {
     updated: String,
     permalink: String,
     attachments: Vec<AttachedFileJson>,
+    change_log: Option<Vec<ChangeLogJson>>,
+}
+
+/// コメントでの変更。説明は値が長いため省き、`values_omitted` で示す
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChangeLogJson {
+    field: String,
+    original_value: Option<serde_json::Value>,
+    new_value: Option<serde_json::Value>,
+    values_omitted: bool,
+}
+
+impl From<&ChangeLogEntry> for ChangeLogJson {
+    fn from(entry: &ChangeLogEntry) -> Self {
+        let omitted = entry.is_description();
+        Self {
+            field: entry.field.clone(),
+            original_value: if omitted {
+                None
+            } else {
+                entry.original_value.clone()
+            },
+            new_value: if omitted {
+                None
+            } else {
+                entry.new_value.clone()
+            },
+            values_omitted: omitted,
+        }
+    }
 }
 
 impl CommentJson {
+    /// 変更内容(`changeLog`)は `null`。付けるときは [`Self::with_change_log`]
     pub(crate) fn new(comment: &Comment, space_url: &str, issue_key: &IssueKey) -> Self {
         Self {
+            change_log: None,
             id: comment.id,
             content: comment.content.clone(),
             created_user: (&comment.created_user).into(),
@@ -229,6 +264,14 @@ impl CommentJson {
             updated: comment.updated.clone(),
             permalink: issue_key.comment_url(space_url, comment.id),
             attachments: comment.attachments().map(AttachedFileJson::from).collect(),
+        }
+    }
+
+    pub(crate) fn with_change_log(self, comment: &Comment) -> Self {
+        let entries = comment.change_log.as_deref().unwrap_or(&[]);
+        Self {
+            change_log: Some(entries.iter().map(ChangeLogJson::from).collect()),
+            ..self
         }
     }
 }
@@ -628,7 +671,56 @@ mod tests {
                 "updated": "2026-07-29T10:15:06Z",
                 "permalink": "https://example.backlog.com/view/PROJ-123#comment-67890",
                 "attachments": [{"id": 501, "name": "設計書.png"}],
+                "changeLog": null,
             })
         );
+    }
+
+    #[test]
+    fn comment_change_log_omits_description_values_only() {
+        let comment = Comment {
+            id: 67891,
+            content: None,
+            change_log: Some(vec![
+                ChangeLogEntry {
+                    field: "description".to_string(),
+                    new_value: Some(json!("本番環境で 500 エラー\n再現率 100%")),
+                    original_value: Some(json!("本番環境で 500 エラー")),
+                    attachment_info: None,
+                },
+                ChangeLogEntry {
+                    field: "status".to_string(),
+                    new_value: Some(json!("処理済み")),
+                    original_value: Some(json!("処理中")),
+                    attachment_info: None,
+                },
+            ]),
+            created_user: user(2, Some("sato"), "佐藤花子"),
+            created: "2026-07-29T10:15:06Z".to_string(),
+            updated: "2026-07-29T10:15:06Z".to_string(),
+            notifications: vec![],
+        };
+
+        let issue_key = "PROJ-123".parse().unwrap();
+        let value = serde_json::to_value(
+            CommentJson::new(&comment, SPACE, &issue_key).with_change_log(&comment),
+        )
+        .unwrap();
+        assert_eq!(
+            value["changeLog"],
+            json!([
+                {"field": "description", "originalValue": null, "newValue": null, "valuesOmitted": true},
+                {"field": "status", "originalValue": "処理中", "newValue": "処理済み", "valuesOmitted": false},
+            ])
+        );
+
+        let none = Comment {
+            change_log: None,
+            ..comment
+        };
+        let value =
+            serde_json::to_value(CommentJson::new(&none, SPACE, &issue_key).with_change_log(&none))
+                .unwrap();
+        assert_eq!(value["changeLog"], json!([]));
     }
 }

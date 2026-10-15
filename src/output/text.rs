@@ -79,7 +79,8 @@ pub(crate) fn issue_view_lines(issue: &Issue, space_url: &str) -> Vec<String> {
 }
 
 /// コメント一覧のテキスト表示。ヘッダ行 + 本文 + 区切りの空行。
-pub(crate) fn comment_list_lines(comments: &[Comment]) -> Vec<String> {
+/// `full` のときは本文の後に変更内容を `項目: 変更前 → 変更後` で並べる(説明は値を省く)。
+pub(crate) fn comment_list_lines(comments: &[Comment], full: bool) -> Vec<String> {
     let mut lines = Vec::new();
     for (index, comment) in comments.iter().enumerate() {
         lines.push(format!(
@@ -94,6 +95,19 @@ pub(crate) fn comment_list_lines(comments: &[Comment]) -> Vec<String> {
             && !content.is_empty()
         {
             lines.push(content.clone());
+        }
+        if full {
+            let entries = comment.change_log.as_deref().unwrap_or(&[]);
+            if comment.has_body() && !entries.is_empty() {
+                lines.push(String::new());
+            }
+            lines.extend(entries.iter().map(|entry| {
+                if entry.is_description() {
+                    "description: 変更あり(値は省略)".to_string()
+                } else {
+                    sanitize_single_line(&entry.line())
+                }
+            }));
         }
         lines.push(String::new());
     }
@@ -511,7 +525,7 @@ mod tests {
             },
         ];
 
-        let lines = comment_list_lines(&comments);
+        let lines = comment_list_lines(&comments, false);
         assert_eq!(
             lines,
             vec![
@@ -519,6 +533,41 @@ mod tests {
                 "ログを確認しました。".to_string(),
                 String::new(),
                 "#2\t67890\t佐藤花子\t2026-07-30T14:02:31Z".to_string(),
+                String::new(),
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_list_text_full_lists_changes_and_omits_description_values() {
+        use crate::models::ChangeLogEntry;
+        let entry = |field: &str, from: &str, to: &str| ChangeLogEntry {
+            field: field.to_string(),
+            original_value: Some(serde_json::json!(from)),
+            new_value: Some(serde_json::json!(to)),
+            attachment_info: None,
+        };
+        let comments = vec![Comment {
+            id: 67891,
+            content: Some("説明を整理しました。\n詳細は課題を参照。".to_string()),
+            change_log: Some(vec![
+                entry("status", "処理中", "処理済み"),
+                entry("description", "旧\n説明", "新\n説明"),
+            ]),
+            created_user: user(2, "sato", "佐藤花子"),
+            created: "2026-07-29T10:15:06Z".to_string(),
+            updated: "2026-07-29T10:15:06Z".to_string(),
+            notifications: vec![],
+        }];
+
+        assert_eq!(
+            comment_list_lines(&comments, true),
+            vec![
+                "#1\t67891\t佐藤花子\t2026-07-29T10:15:06Z".to_string(),
+                "説明を整理しました。\n詳細は課題を参照。".to_string(),
+                String::new(),
+                "status: 処理中 → 処理済み".to_string(),
+                "description: 変更あり(値は省略)".to_string(),
                 String::new(),
             ]
         );

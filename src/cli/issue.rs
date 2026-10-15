@@ -371,6 +371,10 @@ pub(crate) struct CommentListArgs {
     #[arg(long, conflicts_with = "count")]
     pub all: bool,
 
+    /// 既定で省略されるコメント(本文のない操作履歴)も含め、変更内容を付ける
+    #[arg(long)]
+    pub full: bool,
+
     #[command(flatten)]
     pub space: SpaceArg,
 }
@@ -457,7 +461,7 @@ pub(crate) struct ExportArgs {
     #[arg(long)]
     pub no_attachments: bool,
 
-    /// 既定で省略されるコメント(本文のない操作履歴)も含める
+    /// 既定で省略されるコメント(本文のない操作履歴)も含め、変更内容を付ける
     #[arg(long)]
     pub full: bool,
 
@@ -688,25 +692,41 @@ async fn comment_list(
         .list_comments(CommentListInput {
             issue_key: args.issue_key,
             limit: limit(args.count, args.all),
+            full: args.full,
         })
         .await?;
 
     let space_url = service.space_url();
     output.write(
-        Meta::page(result.comments.len(), result.has_more).in_space(Some(service.host())),
+        Meta::page(result.comments.len(), result.has_more)
+            .omitted(result.omitted)
+            .in_space(Some(service.host())),
         || {
             result
                 .comments
                 .iter()
-                .map(|comment| json::CommentJson::new(comment, space_url, &issue_key))
+                .map(|comment| {
+                    let item = json::CommentJson::new(comment, space_url, &issue_key);
+                    if args.full {
+                        item.with_change_log(comment)
+                    } else {
+                        item
+                    }
+                })
                 .collect::<Vec<_>>()
         },
-        || text::comment_list_lines(&result.comments),
+        || text::comment_list_lines(&result.comments, args.full),
     )?;
     if result.has_more {
         output.text_note(format!(
             "注記: {}件を表示しました。さらにコメントがあります。全件は --all を使ってください",
             result.comments.len()
+        ));
+    }
+    if result.omitted > 0 {
+        output.text_note(format!(
+            "注記: 本文のないコメント(操作履歴)を{}件省きました。--full で変更内容つきで表示できます",
+            result.omitted
         ));
     }
     Ok(())

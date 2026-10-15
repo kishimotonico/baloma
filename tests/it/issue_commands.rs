@@ -598,6 +598,61 @@ fn comment_list_has_more_and_all_pagination() {
 }
 
 #[test]
+fn comment_list_omits_history_by_default_and_full_adds_change_log() {
+    let home = TestHome::new("comment_list_omits_history_by_default_and_full_adds_change_log");
+    let server = common::start_mock_server();
+
+    let comments = json!([
+        comment_json(1, "対応します。\n詳細は後ほど。"),
+        {
+            "id": 2,
+            "content": null,
+            "changeLog": [
+                {"field": "status", "originalValue": "未対応", "newValue": "処理中"},
+                {"field": "description", "originalValue": "旧説明\n二行目", "newValue": "新説明"},
+            ],
+            "createdUser": { "id": 2, "userId": "sato", "name": "佐藤花子" },
+            "created": "2026-07-29T10:15:06Z",
+            "updated": "2026-07-29T10:15:06Z",
+        },
+    ]);
+    server.mock(|when, then| {
+        when.method(GET).path("/api/v2/issues/PROJ-123/comments");
+        then.status(200).json_body(comments);
+    });
+
+    let run = |extra: &[&str]| {
+        let output = baloma(&home)
+            .args(["issue", "comment", "list", "PROJ-123", "--json"])
+            .args(extra)
+            .env("BALOMA_SPACE_URL", server.base_url())
+            .env("BALOMA_API_KEY", "test-key")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    let default = run(&[]);
+    assert_eq!(default["data"].as_array().unwrap().len(), 1);
+    assert_eq!(default["data"][0]["changeLog"], json!(null));
+    assert_eq!(default["meta"]["count"], 1);
+    assert_eq!(default["meta"]["omittedCount"], 1);
+
+    let full = run(&["--full"]);
+    assert_eq!(full["data"].as_array().unwrap().len(), 2);
+    assert_eq!(full["data"][0]["changeLog"], json!([]));
+    assert_eq!(
+        full["data"][1]["changeLog"],
+        json!([
+            {"field": "status", "originalValue": "未対応", "newValue": "処理中", "valuesOmitted": false},
+            {"field": "description", "originalValue": null, "newValue": null, "valuesOmitted": true},
+        ])
+    );
+    assert_eq!(full["meta"]["omittedCount"], 0);
+}
+
+#[test]
 fn comment_list_count_100_probes_boundary_and_reports_more() {
     let home = TestHome::new("comment_list_count_100_probes_boundary_and_reports_more");
     let server = common::start_mock_server();
