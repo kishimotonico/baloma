@@ -194,9 +194,9 @@ pub(crate) struct IssueFieldArgs {
     #[arg(long, conflicts_with = "body")]
     pub body_file: Option<std::path::PathBuf>,
 
-    /// 担当者(`@me`、表示名、ログイン ID、またはユーザー ID)
+    /// 担当者(`@me`、表示名、ログイン ID、またはユーザー ID)。空文字でクリア
     #[arg(long)]
-    pub assignee: Option<String>,
+    pub assignee: Option<Clearable<String>>,
 
     /// 親課題の課題キー(例: PROJ-100)。空文字でクリア
     #[arg(long)]

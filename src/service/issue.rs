@@ -99,7 +99,7 @@ pub(crate) struct IssueUpdateInput {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct IssueFields {
     pub description: Option<String>,
-    pub assignee: Option<String>,
+    pub assignee: Option<Clearable<String>>,
     pub parent: Option<Clearable<IssueKey>>,
     pub start_date: Option<Clearable<Date>>,
     pub due_date: Option<Clearable<Date>>,
@@ -588,12 +588,13 @@ impl SpaceService {
         };
 
         let assignee_id = match &fields.assignee {
-            Some(assignee) => Some(
+            None => None,
+            Some(Clearable::Clear) => Some(Clearable::Clear),
+            Some(Clearable::Set(assignee)) => Some(Clearable::Set(
                 self.resolver
                     .resolve_user_id(project_key, assignee, ResolverKind::Assignee)
                     .await?,
-            ),
-            None => None,
+            )),
         };
 
         // 循環や自己指定の事前検証はせず、API のエラーに任せる
@@ -1221,7 +1222,7 @@ mod tests {
         });
 
         let mut input = create_input(IssueFields {
-            assignee: Some("@me".to_string()),
+            assignee: Some(Clearable::Set("@me".to_string())),
             ..Default::default()
         });
         input.priority = Some("高".to_string());
@@ -1330,6 +1331,55 @@ mod tests {
                 parent: Some(Clearable::Set(ik("PROJ-100"))),
                 start_date: Some("2026-08-01".parse().unwrap()),
                 due_date: Some("2026-09-30".parse().unwrap()),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn update_issue_clears_assignee_without_lookup() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let service = service_for(&server);
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("assigneeId", "");
+            then.status(200).json_body(created_issue_json());
+        });
+
+        service
+            .update_issue(update_input(IssueFields {
+                assignee: Some(Clearable::Clear),
+                parent: Some(Clearable::Clear),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_sends_empty_assignee_for_clear() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let service = service_for(&server);
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .form_urlencoded_tuple("assigneeId", "");
+            then.status(200)
+                .header("content-type", "application/json")
+                .json_body(created_issue_json());
+        });
+
+        service
+            .create_issue(create_input(IssueFields {
+                assignee: Some(Clearable::Clear),
                 ..Default::default()
             }))
             .await

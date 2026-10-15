@@ -14,7 +14,7 @@ pub(crate) struct IssueWrite {
     pub issue_type_id: Option<u64>,
     pub status_id: Option<u64>,
     pub priority_id: Option<u64>,
-    pub assignee_id: Option<u64>,
+    pub assignee_id: Option<Clearable<u64>>,
     pub resolution_id: Option<Clearable<u64>>,
     pub parent_issue_id: Option<Clearable<u64>>,
     pub start_date: Option<Clearable<Date>>,
@@ -46,7 +46,7 @@ impl IssueWrite {
         params.value("issueTypeId", self.issue_type_id);
         params.value("statusId", self.status_id);
         params.value("priorityId", self.priority_id);
-        params.value("assigneeId", self.assignee_id);
+        params.clearable("assigneeId", self.assignee_id.as_ref());
         params.clearable("resolutionId", self.resolution_id.as_ref());
         params.clearable("parentIssueId", self.parent_issue_id.as_ref());
         params.clearable("startDate", self.start_date.as_ref());
@@ -131,6 +131,7 @@ mod tests {
     #[test]
     fn clear_is_sent_as_empty_value() {
         let write = IssueWrite {
+            assignee_id: Some(Clearable::Clear),
             resolution_id: Some(Clearable::Clear),
             parent_issue_id: Some(Clearable::Clear),
             due_date: Some(Clearable::Clear),
@@ -141,6 +142,7 @@ mod tests {
         assert_eq!(
             pairs(&write),
             [
+                pair("assigneeId", ""),
                 pair("resolutionId", ""),
                 pair("parentIssueId", ""),
                 pair("dueDate", ""),
