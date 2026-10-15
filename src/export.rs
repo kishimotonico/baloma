@@ -353,28 +353,31 @@ fn comment_body(comment: &Comment, full: bool) -> String {
     }
 }
 
-/// 1行に収まる変更は続けて並べ、ブロックにする変更は空行で区切る。
+/// ブロックは次のマーカーまで続くので、1行の変更を先にすべて並べ、ブロックはその後ろに置く。
+/// それぞれ API の順を保つ。
 fn format_change_log(entries: &[ChangeLogEntry]) -> String {
-    let mut out = String::new();
-    let mut last_inline = false;
+    let mut lines = Vec::new();
+    let mut blocks = Vec::new();
     for entry in entries {
         let before = ChangeLogEntry::raw_text(entry.original_value.as_ref());
         let after = ChangeLogEntry::raw_text(entry.new_value.as_ref());
-        let block = entry.is_description() || before.contains('\n') || after.contains('\n');
-
-        if !out.is_empty() {
-            out.push_str(if block || !last_inline { "\n\n" } else { "\n" });
-        }
-        if block {
-            out.push_str(&change_block(entry.name(), "before", &before));
-            out.push_str("\n\n");
-            out.push_str(&change_block(entry.name(), "after", &after));
+        if entry.is_description() || before.contains('\n') || after.contains('\n') {
+            blocks.push(format!(
+                "{}\n\n{}",
+                change_block(entry.name(), "before", &before),
+                change_block(entry.name(), "after", &after)
+            ));
         } else {
-            out.push_str(&entry.line());
+            lines.push(entry.line());
         }
-        last_inline = !block;
     }
-    out
+
+    let mut parts = Vec::new();
+    if !lines.is_empty() {
+        parts.push(lines.join("\n"));
+    }
+    parts.extend(blocks);
+    parts.join("\n\n")
 }
 
 /// 値が空のときは中身を置かず、マーカーの `empty` 属性で示す。
@@ -657,6 +660,52 @@ mod tests {
             "assignee: 山田太郎 → 佐藤花子\ndueDate: - → 2026-10-31\n\n\
              <!-- baloma:change field=category before -->\n\n画面\n設計\n\n\
              <!-- baloma:change field=category after -->\n\n基盤"
+        );
+    }
+
+    #[test]
+    fn change_log_places_inline_entries_before_blocks() {
+        let entries = vec![
+            entry("description", Some("旧説明"), Some("新しい説明\n二行目")),
+            entry("status", Some("未対応"), Some("処理中")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "status: 未対応 → 処理中\n\n\
+             <!-- baloma:change field=description before -->\n\n旧説明\n\n\
+             <!-- baloma:change field=description after -->\n\n新しい説明\n二行目"
+        );
+    }
+
+    #[test]
+    fn change_log_places_inline_entries_before_multiline_custom_field() {
+        let entries = vec![
+            entry("備考", Some("一行目\n二行目"), Some("三行目\n四行目")),
+            entry("priority", Some("中"), Some("高")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "priority: 中 → 高\n\n\
+             <!-- baloma:change field=備考 before -->\n\n一行目\n二行目\n\n\
+             <!-- baloma:change field=備考 after -->\n\n三行目\n四行目"
+        );
+    }
+
+    #[test]
+    fn change_log_keeps_order_of_multiple_blocks() {
+        let entries = vec![
+            entry("description", Some("旧"), Some("新\n説明")),
+            entry("status", Some("未対応"), Some("処理中")),
+            entry("備考", Some("前\n後"), Some("")),
+            entry("assignee", None, Some("山田太郎")),
+        ];
+        assert_eq!(
+            format_change_log(&entries),
+            "status: 未対応 → 処理中\nassignee: - → 山田太郎\n\n\
+             <!-- baloma:change field=description before -->\n\n旧\n\n\
+             <!-- baloma:change field=description after -->\n\n新\n説明\n\n\
+             <!-- baloma:change field=備考 before -->\n\n前\n後\n\n\
+             <!-- baloma:change field=備考 after empty -->"
         );
     }
 
