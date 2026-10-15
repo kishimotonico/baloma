@@ -1,11 +1,7 @@
-#![allow(clippy::unwrap_used)]
-
 //! 複数スペースを使えるときの、対象スペースの探索と `--space`。
 //! 2つのモックサーバーを2つのスペース(`127.0.0.1:<ポート>`)として使う。
 
-mod common;
-
-use common::{TestHome, baloma};
+use crate::common::{self, TestHome, baloma};
 use httpmock::prelude::*;
 use serde_json::json;
 

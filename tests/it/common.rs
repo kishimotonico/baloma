@@ -4,7 +4,6 @@ use httpmock::MockServer;
 
 /// 統合テスト用のモックサーバーを https で起動する。
 /// 証明書は httpmock 内蔵のテスト用 CA で署名されるので、バイナリ側には [`ca_cert_path`] を `SSL_CERT_FILE` で渡して信頼させる。
-#[allow(dead_code)]
 pub(crate) fn start_mock_server() -> MockServer {
     // httpmock(ring)と reqwest(aws-lc-rs)が併存し CryptoProvider が自動決定できないため明示する。登録済みなら無視する
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -12,7 +11,6 @@ pub(crate) fn start_mock_server() -> MockServer {
 }
 
 /// モックサーバーのスペースとしてのホスト(`127.0.0.1:<ポート>`)。設定ファイルの `[spaces."<ホスト>"]` に使う。
-#[allow(dead_code)]
 pub(crate) fn host(server: &MockServer) -> String {
     server.address().to_string()
 }
@@ -40,33 +38,27 @@ impl TestHome {
         self.0.join("config").join("baloma")
     }
 
-    #[allow(dead_code)]
     pub(crate) fn global_config_path(&self) -> PathBuf {
         self.config_dir().join("config.toml")
     }
 
-    #[allow(dead_code)]
     pub(crate) fn credentials_path(&self) -> PathBuf {
         self.config_dir().join("credentials.toml")
     }
 
-    #[allow(dead_code)]
     pub(crate) fn log_dir(&self) -> PathBuf {
         self.0.join("state").join("baloma").join("logs")
     }
 
-    #[allow(dead_code)]
     pub(crate) fn write_global_config(&self, contents: &str) {
         write_file(&self.global_config_path(), contents);
     }
 
-    #[allow(dead_code)]
     pub(crate) fn write_credentials(&self, contents: &str) {
         write_file(&self.credentials_path(), contents);
     }
 
     /// 与えたモックサーバーのスペースの API キー(`test-key`)を credentials.toml に書く。
-    #[allow(dead_code)]
     pub(crate) fn write_space_credentials(&self, servers: &[&MockServer]) {
         let contents: String = servers
             .iter()

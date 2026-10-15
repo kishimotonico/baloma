@@ -1,8 +1,4 @@
-#![allow(clippy::unwrap_used)]
-
-mod common;
-
-use common::{TestHome, baloma};
+use crate::common::{TestHome, baloma};
 use serde_json::json;
 
 /// 作業ディレクトリを用意する。`.git` を置いて `.baloma.toml` の探索境界を固定する

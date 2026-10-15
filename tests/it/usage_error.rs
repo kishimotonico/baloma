@@ -1,8 +1,4 @@
-#![allow(clippy::unwrap_used)]
-
-mod common;
-
-use common::{TestHome, baloma};
+use crate::common::{TestHome, baloma};
 use serde_json::Value;
 
 #[test]
