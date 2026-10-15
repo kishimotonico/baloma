@@ -1044,7 +1044,7 @@ mod tests {
         assert_eq!(name("b.backlog.jp"), "resolver-b.backlog.jp.json");
         assert_eq!(
             name("backlog.example.com:8443"),
-            "resolver-backlog.example.com_8443.json"
+            "resolver-backlog.example.com%3A8443.json"
         );
     }
 

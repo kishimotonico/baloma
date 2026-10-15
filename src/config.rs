@@ -124,14 +124,8 @@ pub(crate) fn read_credentials_file(
     let Some(content) = read_optional_config(path, "認証情報ファイル")? else {
         return Ok(BTreeMap::new());
     };
-    let invalid = |detail: &dyn std::fmt::Display| {
-        BalomaError::config_invalid(format!(
-            "認証情報ファイルの形式が不正です ({}): {detail}",
-            path.display()
-        ))
-    };
-    let file: CredentialsFile = toml::from_str(&content)
-        .map_err(|e| invalid(&redacted_toml_error(&content, e.message(), e.span())))?;
+    let file: CredentialsFile =
+        toml::from_str(&content).map_err(|e| credentials_format_error(path, &content, e.span()))?;
     file.spaces
         .into_iter()
         .map(|(host, entry)| {
@@ -140,21 +134,24 @@ pub(crate) fn read_credentials_file(
                 error
             })?;
             if entry.api_key.expose().trim().is_empty() {
-                return Err(invalid(&format!("{host} の api_key が空です")));
+                return Err(credentials_invalid(
+                    path,
+                    &format!("{host} の api_key が空です"),
+                ));
             }
             Ok((host, entry.api_key))
         })
         .collect()
 }
 
-/// TOML のエラーを、ソースの引用なしで「行・桁とエラーの種類」だけにする。API キーを含むファイル用。
-pub(crate) fn redacted_toml_error(
+/// 認証情報ファイルの読み込み失敗。API キーが混ざりうるので、ライブラリのメッセージは使わず位置だけを示す。
+pub(crate) fn credentials_format_error(
+    path: &Path,
     content: &str,
-    message: &str,
     span: Option<std::ops::Range<usize>>,
-) -> String {
+) -> BalomaError {
     let Some(start) = span.map(|span| span.start.min(content.len())) else {
-        return message.to_string();
+        return credentials_invalid(path, "TOML として読めません");
     };
     let before = content.get(..start).unwrap_or_default();
     let line = before.matches('\n').count() + 1;
@@ -163,7 +160,17 @@ pub(crate) fn redacted_toml_error(
         .next()
         .map_or(0, |line| line.chars().count())
         + 1;
-    format!("{line} 行目 {column} 桁目: {message}")
+    credentials_invalid(path, &format!("{line} 行目 {column} 桁目"))
+}
+
+fn credentials_invalid(path: &Path, detail: &str) -> BalomaError {
+    BalomaError::config_invalid_with_hint(
+        format!(
+            "認証情報ファイルの形式が不正です ({}): {detail}",
+            path.display()
+        ),
+        "`[spaces.\"<ホスト>\"]` の下に `api_key = \"...\"` の形で書いてください",
+    )
 }
 
 /// 使えるスペースの認証情報。`auth` のコマンドはこれだけを使い、設定ファイルは読まない。
@@ -702,11 +709,19 @@ api_key = "yyyy"
             "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\" oops\n",
             "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\"\nurl = \"x\"\n",
             "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\"\n[spaces.\"acme.backlog.jp\"]\n",
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\"\napi_key = \"SECRET\"\n",
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\n",
+            "[spaces]\n\"acme.backlog.jp\" = \"SECRET\"\n",
+            "[spaces.\"acme.backlog.jp\"]\napi_key = 9876543210\n",
+            "[spaces.\"acme.backlog.jp\"]\napi_key = [\"SECRET\"]\n",
         ] {
             let files = Files::new(None, None).with_credentials(content);
             let error = load_credentials(&files.paths(), &env(&[])).unwrap_err();
             assert_eq!(error.code(), "config_invalid", "{content}");
-            assert!(!error.message.contains("SECRET"), "{}", error.message);
+            for text in [&error.message, error.hint.as_ref().unwrap()] {
+                assert!(!text.contains("SECRET"), "{text}");
+                assert!(!text.contains("9876543210"), "{text}");
+            }
             assert!(error.message.contains("行目"), "{}", error.message);
         }
     }

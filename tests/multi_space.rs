@@ -344,7 +344,7 @@ fn export_across_spaces_splits_default_output_dirs_by_host() {
         .unwrap();
     let value = stdout_json(&output);
 
-    let dir_name = |server: &MockServer| common::host(server).replace(':', "_");
+    let dir_name = |server: &MockServer| common::host(server).replace(':', "%3A");
     let export_dir = home.0.join("cache").join("baloma").join("export");
     let md_a =
         std::fs::read_to_string(export_dir.join(dir_name(&a)).join("AAA-1/issue.md")).unwrap();
