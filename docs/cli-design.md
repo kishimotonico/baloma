@@ -94,7 +94,7 @@ baloma permission edit                                    # 対話で編集
 baloma permission edit CLIENT --space acme.backlog.jp --local   # 層と対象を指定して編集
 ```
 
-`permission show` は、読み込んだ設定ファイル(グローバル・ローカルとも、なければ「なし」)と、対象ごとに権限ごとのグローバル・ローカル・有効を表にして出します。API は呼ばず、未認証のスペースも表示します。対象は、設定ファイルと `credentials.toml` に現れるスペースごとの既定権限と、両層の個別設定の和集合です。全体の既定権限は、どのスペースにも当たる値として冒頭に1つ表を置きます。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。既定権限の表にだけ `api:*` の行が入ります。広い範囲の設定を使う層は「グローバルは全体の既定を使用」のように表の下に注記します。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では対象ごとに、スペースとプロジェクト(既定権限なら `null`)、層ごとの権限と出どころ(`source`: 個別設定 `project`・スペースの既定 `space`・全体の既定 `common`・組み込みの初期値 `builtin`)、有効な権限を返します(制限しない層は `null`)。
+`permission show` は、読み込んだ設定ファイル(グローバル・ローカルとも、なければ「なし」)と、対象ごとに権限ごとのグローバル・ローカル・有効を表にして出します。API は呼ばず、未認証のスペースも表示します。対象は、設定ファイルに現れるスペースと使えるスペース(`credentials.toml` のスペース、環境変数があればそのスペース)ごとの既定権限と、両層の個別設定の和集合です。全体の既定権限は、どのスペースにも当たる値として冒頭に1つ表を置きます。許可は `✓`、拒否は `✗`、その層が制限しない場合は `·` です。既定権限の表にだけ `api:*` の行が入ります。広い範囲の設定を使う層は「グローバルは全体の既定を使用」のように表の下に注記します。stdout が端末で `NO_COLOR` がなければ、有効の列を色分けします。`--json` では対象ごとに、スペースとプロジェクト(既定権限なら `null`)、層ごとの権限と出どころ(`source`: 個別設定 `project`・スペースの既定 `space`・全体の既定 `common`・組み込みの初期値 `builtin`)、有効な権限を返します(制限しない層は `null`)。
 
 ```json
 {"space": "acme.backlog.jp",
@@ -360,7 +360,7 @@ baloma stats --json
 
 ## JSON 出力の構造
 
-`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。`meta.space` には対象スペースのホストが入ります。スペースの混ざる `export` では、各課題の項目にも `space` を持たせます。
+`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。`meta.space` には対象スペースのホストが入ります。`export` は各課題の項目にも `space` を持たせ、スペースが混ざるときは `meta.space` を付けません。
 
 ```json
 {

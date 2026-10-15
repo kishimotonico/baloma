@@ -76,6 +76,4 @@ baloma api /projects/PROJ/categories
 baloma api -X POST /projects/PROJ/versions -f name="v1.1.0"
 ```
 
-失敗したときは終了コードで原因が分かります。2 は入力や設定の誤り(スペースが決まらない `space_ambiguous`・`space_required`・`space_not_found` を含む)、3 は認証、4 は対象が見つからない、5 は権限、6 はレートリミット、7 は API・ネットワークの障害です。メッセージには何が足りないかと直し方が入っているので、まずそれを読んでください。
-
-スペースのエラーは hint に従います。`space_ambiguous` は同じプロジェクトキーが複数のスペースにあるので、hint に挙がったホストから選んで `--space <ホスト>` を付けて再実行します。選べないときはユーザーに聞いてください。`space_required` は `api` でスペースが複数あるときで、同じく `--space` を付けます。`space_not_found` は指定したホストが登録されていないので、`baloma auth status` で登録済みのスペースを確かめ、なければユーザーに `baloma auth login` を頼んでください。
+失敗したときは終了コードで原因が分かります。2 は入力や設定の誤り、3 は認証、4 は対象が見つからない、5 は権限、6 はレートリミット、7 は API・ネットワークの障害です。メッセージには何が足りないかと直し方が入っているので、まずそれを読んでください。`space_not_found` のときは `baloma auth status` で使えるスペースを確かめ、なければユーザーに `baloma auth login` を頼んでください。

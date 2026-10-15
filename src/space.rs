@@ -13,10 +13,10 @@ pub(crate) struct SpaceHost(String);
 impl SpaceHost {
     /// 設定ファイルのキー用。正規化済みの形だけを受け付け、そうでなければ正規化した形を案内する。
     pub(crate) fn parse_config(value: &str) -> Result<Self, BalomaError> {
-        let host = Self::parse_input(value).map_err(|error| {
+        let host = Self::parse_input(value).map_err(|_| {
             BalomaError::config_invalid_with_hint(
                 format!("スペースのホストの書き方が不正です: {value}"),
-                error.hint.unwrap_or_default(),
+                "正規化したホスト名(例: acme.backlog.jp)で書いてください",
             )
         })?;
         if host.0 == value {
@@ -52,8 +52,8 @@ impl SpaceHost {
         }
 
         let candidate = match trimmed.split_once("://") {
-            Some(("https", _)) => trimmed.to_string(),
-            Some(("http", _)) => {
+            Some((scheme, _)) if scheme.eq_ignore_ascii_case("https") => trimmed.to_string(),
+            Some((scheme, _)) if scheme.eq_ignore_ascii_case("http") => {
                 return Err(invalid("http:// は使えません。接続は https 固定です"));
             }
             Some(_) => return Err(invalid("https:// 以外のスキームは使えません")),
@@ -137,6 +137,7 @@ mod tests {
             ("https://acme.backlog.jp", "acme.backlog.jp"),
             ("https://Acme.backlog.jp/", "acme.backlog.jp"),
             ("  https://acme.backlog.jp  ", "acme.backlog.jp"),
+            ("HTTPS://Acme.backlog.jp", "acme.backlog.jp"),
             ("https://acme.backlog.jp:443", "acme.backlog.jp"),
             ("acme.backlog.jp.", "acme.backlog.jp"),
             ("https://acme.backlog.jp./", "acme.backlog.jp"),
@@ -189,8 +190,10 @@ mod tests {
 
     #[test]
     fn parse_input_explains_that_http_is_not_supported() {
-        let error = SpaceHost::parse_input("http://acme.backlog.jp").unwrap_err();
-        assert!(error.hint.unwrap().contains("https 固定"));
+        for value in ["http://acme.backlog.jp", "HTTP://acme.backlog.jp"] {
+            let error = SpaceHost::parse_input(value).unwrap_err();
+            assert!(error.hint.unwrap().contains("https 固定"), "{value}");
+        }
     }
 
     #[test]
@@ -240,6 +243,11 @@ mod tests {
         ] {
             let error = SpaceHost::parse_config(value).unwrap_err();
             assert_eq!(error.code(), "config_invalid", "{value}");
+            assert_eq!(
+                error.hint.as_deref(),
+                Some("正規化したホスト名(例: acme.backlog.jp)で書いてください"),
+                "{value}"
+            );
         }
     }
 

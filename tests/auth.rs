@@ -507,7 +507,26 @@ fn auth_logout_notes_that_env_credentials_remain() {
 
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("削除しましたが"), "{stderr}");
     assert!(stderr.contains("BALOMA_SPACE_URL"), "{stderr}");
+}
+
+#[test]
+fn auth_logout_without_registration_notes_env_without_claiming_removal() {
+    let home = TestHome::new("auth_logout_env_only");
+    let server = common::start_mock_server();
+
+    let output = baloma(&home)
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "env-key")
+        .args(["auth", "logout"])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("BALOMA_SPACE_URL"), "{stderr}");
+    assert!(!stderr.contains("削除しましたが"), "{stderr}");
 }
 
 #[cfg(unix)]

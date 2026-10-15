@@ -567,6 +567,7 @@ mod tests {
         PermissionLayers {
             global: Some(layer(global)),
             local: local.map(layer),
+            ..PermissionLayers::default()
         }
     }
 

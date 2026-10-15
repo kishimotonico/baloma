@@ -808,6 +808,7 @@ mod tests {
         PermissionLayers {
             global: global.map(layer),
             local: local.map(layer),
+            ..PermissionLayers::default()
         }
     }
 
@@ -971,6 +972,7 @@ mod tests {
                 permissions: config,
             }),
             local: None,
+            ..PermissionLayers::default()
         };
         let rows = target_rows(
             &[acme(), myco.clone()],
@@ -1337,6 +1339,7 @@ mod tests {
                 permissions: global,
             }),
             local: None,
+            ..PermissionLayers::default()
         };
         let denied = globally_denied(&l, ConfigLayer::Local, &PermissionTarget::Space(acme()));
         assert!(!denied.contains(&perm("issue:read")));

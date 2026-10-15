@@ -198,6 +198,33 @@ fn permission_show_lists_spaces_from_credentials_without_settings() {
 }
 
 #[test]
+fn permission_show_lists_spaces_with_only_done_statuses() {
+    let home = TestHome::new("perm_show_done_only");
+    let work = WorkDir::new("perm_show_done_only");
+    home.write_global_config("[spaces.\"acme.backlog.jp\"]\ndone_statuses = [\"完了\"]\n");
+    std::fs::write(
+        work.local_config_path(),
+        "[spaces.\"myco.backlog.com\"]\ndone_statuses = []\n",
+    )
+    .unwrap();
+
+    let stdout = stdout_of(&run(&home, &work, &["permission", "show"]));
+
+    let headings: Vec<&str> = stdout
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with(' '))
+        .collect();
+    assert_eq!(
+        &headings[2..],
+        [
+            "全体の既定",
+            "acme.backlog.jp: 既定",
+            "myco.backlog.com: 既定"
+        ]
+    );
+}
+
+#[test]
 fn permission_show_rejects_old_format_config() {
     let home = TestHome::new("perm_show_legacy");
     let work = WorkDir::new("perm_show_legacy");

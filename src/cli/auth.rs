@@ -86,11 +86,14 @@ fn logout(env: &Environment, output: &Output) -> Result<(), BalomaError> {
     };
 
     if config::env_credential(&env.vars).is_ok_and(|credential| credential.is_some()) {
-        output.note(format!(
-            "認証情報ファイルの項目は削除しましたが、環境変数 {} と {} が設定されています",
-            config::ENV_SPACE_URL,
-            config::ENV_API_KEY
-        ));
+        let (url, key) = (config::ENV_SPACE_URL, config::ENV_API_KEY);
+        output.note(if removed.is_some() {
+            format!("認証情報ファイルの項目は削除しましたが、環境変数 {url} と {key} が設定されています")
+        } else {
+            format!(
+                "環境変数 {url} と {key} が設定されています。環境変数の認証情報は auth logout では消えません"
+            )
+        });
     }
 
     let message = match removed {
@@ -192,7 +195,9 @@ fn prompt_api_key(existing: Option<&ApiKey>) -> Result<ApiKey, BalomaError> {
         .map_err(|e| BalomaError::internal_error(format!("API キーの入力に失敗: {e}")))?;
 
     if input.is_empty() {
-        existing.cloned().ok_or_else(config::credentials_missing)
+        existing
+            .cloned()
+            .ok_or_else(|| BalomaError::invalid_request("API キーが空です", None))
     } else {
         Ok(ApiKey::new(input))
     }
