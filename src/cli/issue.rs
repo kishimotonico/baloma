@@ -11,7 +11,7 @@ use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, AttachmentSelection, Clearable,
     CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date,
     ExportDestination, ExportInput, Hours, IssueCreateInput, IssueFields, IssueKey, IssueListInput,
-    IssueUpdateInput, Limit, ProjectKey, Service, SpaceService, StatusFilter,
+    IssueUpdateInput, Limit, ProjectKey, SpaceService, StatusFilter,
 };
 use crate::space::SpaceHost;
 
@@ -542,9 +542,8 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
         StatusFilter::NotDone
     };
     let services = open_service(env, output)?;
-    let project = services.resolve_project_key(args.project)?;
-    let service = services
-        .for_project(&project, args.space.space.as_ref())
+    let (project, service) = services
+        .for_project_or_default(args.project, args.space.space.as_ref())
         .await?;
     let result = service
         .list_issues(IssueListInput {
@@ -579,7 +578,9 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
 
 async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let services = open_service(env, output)?;
-    let service = for_issue(&services, &args.issue_key, &args.space).await?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let issue = service.get_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
@@ -588,17 +589,6 @@ async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), 
         || json::IssueJson::new(&issue, space_url),
         || text::issue_view_lines(&issue, space_url),
     )
-}
-
-/// 課題キーの先頭のプロジェクトから対象スペースを決める
-async fn for_issue<'a>(
-    services: &'a Service,
-    issue_key: &IssueKey,
-    space: &SpaceArg,
-) -> Result<&'a SpaceService, BalomaError> {
-    services
-        .for_project(issue_key.project_key(), space.space.as_ref())
-        .await
 }
 
 /// 作成・更新した課題。テキストでは課題キーだけを出す
@@ -633,9 +623,8 @@ async fn issue_create(
 ) -> Result<(), BalomaError> {
     let fields = args.fields.into_fields(args.no_mention).await?;
     let services = open_service(env, output)?;
-    let project = services.resolve_project_key(args.project)?;
-    let service = services
-        .for_project(&project, args.space.space.as_ref())
+    let (project, service) = services
+        .for_project_or_default(args.project, args.space.space.as_ref())
         .await?;
     let input = IssueCreateInput {
         project,
@@ -669,7 +658,9 @@ async fn issue_update(
         fields: args.fields.into_fields(args.no_mention).await?,
     };
     let services = open_service(env, output)?;
-    let service = for_issue(&services, &input.issue_key, &space).await?;
+    let service = services
+        .for_issue(&input.issue_key, space.space.as_ref())
+        .await?;
     let result = service.update_issue(input).await?;
 
     write_issue(output, &result.issue, service)?;
@@ -689,7 +680,9 @@ async fn comment_list(
     output: &Output,
 ) -> Result<(), BalomaError> {
     let services = open_service(env, output)?;
-    let service = for_issue(&services, &args.issue_key, &args.space).await?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let issue_key = args.issue_key.clone();
     let result = service
         .list_comments(CommentListInput {
@@ -733,7 +726,9 @@ async fn comment_add(
     })?;
 
     let services = open_service(env, output)?;
-    let service = for_issue(&services, &args.issue_key, &args.space).await?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .add_comment(CommentAddInput {
             issue_key: args.issue_key,
@@ -758,7 +753,9 @@ async fn comment_edit(
     let content = resolve_body_content(args.body, args.body_file).await?;
 
     let services = open_service(env, output)?;
-    let service = for_issue(&services, &args.issue_key, &args.space).await?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .edit_comment(CommentEditInput {
             issue_key: args.issue_key.clone(),
@@ -805,7 +802,9 @@ async fn attach_list(
     output: &Output,
 ) -> Result<(), BalomaError> {
     let services = open_service(env, output)?;
-    let service = for_issue(&services, &args.issue_key, &args.space).await?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .list_attachments(AttachmentListInput {
             issue_key: args.issue_key,
@@ -831,7 +830,9 @@ async fn attach_add(
     output: &Output,
 ) -> Result<(), BalomaError> {
     let services = open_service(env, output)?;
-    let service = for_issue(&services, &args.issue_key, &args.space).await?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .add_attachments(AttachAddInput {
             issue_key: args.issue_key,
@@ -919,7 +920,9 @@ async fn attach_download(
         }
     };
     let services = open_service(env, output)?;
-    let service = for_issue(&services, &args.issue_key, &args.space).await?;
+    let service = services
+        .for_issue(&args.issue_key, args.space.space.as_ref())
+        .await?;
     let result = service
         .download_attachments(AttachmentDownloadInput {
             issue_key: args.issue_key,

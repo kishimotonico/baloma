@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use futures::future::try_join_all;
 use tokio::io::AsyncWriteExt;
 
-use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, SpaceService, with_issue_context};
+use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, SpaceService};
 use crate::client::{BacklogClient, HeldResponse, IssueWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::models::{Attachment, UploadedAttachment};
@@ -97,7 +97,7 @@ impl SpaceService {
         self.client
             .get_issue_attachments(issue_key)
             .await
-            .map_err(|err| with_issue_context(err, issue_key))
+            .map_err(|err| self.with_issue_context(err, issue_key))
     }
 
     pub(super) async fn download_issue_attachments(
@@ -178,7 +178,7 @@ impl SpaceService {
             .client
             .update_issue(&issue_key, &write)
             .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))?;
 
         let files = registered_attachments(
             &uploaded,

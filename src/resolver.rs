@@ -314,6 +314,7 @@ impl ResolverCache {
 /// 名前を ID に解決する。取り直したキャッシュは Drop 時(コマンドの終わり)に1回だけ保存する
 pub(crate) struct Resolver {
     client: BacklogClient,
+    host: SpaceHost,
     cache: Mutex<ResolverCache>,
 }
 
@@ -335,6 +336,7 @@ impl Resolver {
         let path = cache_dir.map(|dir| dir.join(cache_file_name(host)));
         Self {
             client,
+            host: host.clone(),
             cache: Mutex::new(ResolverCache::load(path, api_key)),
         }
     }
@@ -407,7 +409,7 @@ impl Resolver {
 
     /// このスペースのプロジェクトのキー一覧(アーカイブ済みを含む)。`refresh` なら API から取り直す。
     /// 2つ目の値はキャッシュから返したか
-    #[tracing::instrument(skip_all, fields(refresh))]
+    #[tracing::instrument(skip_all, fields(space = %self.host, refresh = refresh))]
     pub(crate) async fn project_keys(
         &self,
         refresh: bool,
@@ -637,7 +639,7 @@ impl Resolver {
     }
 
     /// メンション変換の宛先(ユーザーとチーム)。`refresh` なら API から取り直す
-    #[tracing::instrument(skip_all, fields(project = %project, refresh))]
+    #[tracing::instrument(skip_all, fields(project = %project, refresh = refresh))]
     pub(crate) async fn project_members(
         &self,
         project: &ProjectKey,
@@ -862,7 +864,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::test_util::http_base_url;
+    use crate::test_util::{http_base_url, projects_json};
 
     #[test]
     fn not_found_puts_candidates_in_hint() {
@@ -1353,21 +1355,10 @@ mod tests {
         statuses.assert_calls(2);
     }
 
-    fn projects_body(keys: &[&str]) -> serde_json::Value {
-        let projects: Vec<_> = keys
-            .iter()
-            .enumerate()
-            .map(|(i, key)| {
-                json!({"id": i + 1, "projectKey": key, "name": format!("案件{i}"), "textFormattingRule": "markdown"})
-            })
-            .collect();
-        json!(projects)
-    }
-
     #[tokio::test]
     async fn project_keys_are_cached_and_refreshable() {
         let server = MockServer::start();
-        let mut mock = mock_get(&server, "projects", projects_body(&["PROJ", "old_one"]));
+        let mut mock = mock_get(&server, "projects", projects_json(&["PROJ", "old_one"]));
         let dir = tempfile::tempdir().unwrap();
         let resolver = resolver(&server, &dir);
 
@@ -1379,7 +1370,7 @@ mod tests {
         mock.assert_calls(1);
 
         mock.delete();
-        mock_get(&server, "projects", projects_body(&["NEW"]));
+        mock_get(&server, "projects", projects_json(&["NEW"]));
         let (keys, cached) = resolver.project_keys(true).await.unwrap();
         assert_eq!(keys, vec![pk("NEW")]);
         assert!(!cached);
@@ -1388,7 +1379,7 @@ mod tests {
     #[tokio::test]
     async fn project_keys_are_read_from_the_saved_cache() {
         let server = MockServer::start();
-        let mock = mock_get(&server, "projects", projects_body(&["PROJ"]));
+        let mock = mock_get(&server, "projects", projects_json(&["PROJ"]));
         let dir = tempfile::tempdir().unwrap();
         resolver(&server, &dir).project_keys(false).await.unwrap();
 

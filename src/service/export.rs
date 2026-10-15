@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use futures::future::try_join_all;
@@ -69,32 +70,20 @@ impl Service {
         let keys = dedupe_keys(&input.issue_keys);
         let targets = self.export_targets(&keys, &input).await?;
 
-        let (stagings, exported) = self.prepare_export(&targets, &input).await.map_err(|err| {
-            let keys: Vec<String> = targets
-                .iter()
-                .map(|target| target.issue_key.to_string())
-                .collect();
-            export::not_replaced(&keys, err)
-        })?;
-
-        let replacements = stagings
-            .into_iter()
-            .map(|(output_dir, staging)| Replacement {
-                staging,
-                keys: targets
+        let (replacements, mut exported) =
+            prepare_export(&targets, &input).await.map_err(|err| {
+                let keys: Vec<String> = targets
                     .iter()
-                    .filter(|target| target.output_dir == output_dir)
                     .map(|target| target.issue_key.to_string())
-                    .collect(),
-            })
-            .collect();
+                    .collect();
+                export::not_replaced(&keys, err)
+            })?;
         export::replace_all(replacements).await?;
 
+        exported.sort_unstable_by_key(|(index, _)| *index);
         let exports = exported
             .into_iter()
-            .zip(&targets)
-            .map(|(mut exported, target)| {
-                exported.dir = target.output_dir.join(&exported.key);
+            .map(|(_, mut exported)| {
                 if let Ok(abs) = exported.dir.canonicalize() {
                     exported.dir = abs;
                 }
@@ -136,42 +125,53 @@ impl Service {
             .collect();
         Ok(targets)
     }
+}
 
-    /// 置換を始める前の段取り(権限検査、一時領域の作成、全件の取得)。
-    /// 出力先は何も置き換わっていない。
-    async fn prepare_export(
-        &self,
-        targets: &[ExportTarget<'_>],
-        input: &ExportInput,
-    ) -> Result<(Vec<(PathBuf, Staging)>, Vec<ExportedIssue>), BalomaError> {
-        // 出力先を作るより前に検査する
-        check_export_permissions(targets, !input.no_attachments)?;
+/// 置換を始める前の段取り(権限検査、一時領域の作成、全件の取得)。出力先は何も置き換わっていない。
+/// 取得結果は `targets` での位置つきで返す。
+async fn prepare_export(
+    targets: &[ExportTarget<'_>],
+    input: &ExportInput,
+) -> Result<(Vec<Replacement>, Vec<(usize, ExportedIssue)>), BalomaError> {
+    // 出力先を作るより前に検査する
+    check_export_permissions(targets, !input.no_attachments)?;
 
-        let mut stagings: Vec<(PathBuf, Staging)> = Vec::new();
-        for target in targets {
-            if !stagings.iter().any(|(dir, _)| *dir == target.output_dir) {
-                let staging = Staging::create(&target.output_dir).await?;
-                stagings.push((target.output_dir.clone(), staging));
+    // 出力先ごとの一時領域と、そこへ書き出す課題の `targets` での位置
+    let mut outputs: BTreeMap<&Path, (Staging, Vec<usize>)> = BTreeMap::new();
+    for (index, target) in targets.iter().enumerate() {
+        let (_, members) = match outputs.entry(&target.output_dir) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert((Staging::create(&target.output_dir).await?, Vec::new()))
             }
-        }
-        let staging_of = |target: &ExportTarget| {
-            stagings
-                .iter()
-                .find(|(dir, _)| *dir == target.output_dir)
-                .map(|(_, staging)| staging)
         };
+        members.push(index);
+    }
 
-        let exported = try_join_all(targets.iter().map(|target| async {
-            let staging = staging_of(target)
-                .ok_or_else(|| BalomaError::internal_error("出力先の一時領域がありません"))?;
-            target
+    let exported = try_join_all(outputs.values().flat_map(|(staging, members)| {
+        members.iter().map(move |&index| async move {
+            let target = &targets[index];
+            let mut exported = target
                 .space
                 .export_one_issue(&target.issue_key, staging, input)
-                .await
-        }))
-        .await?;
-        Ok((stagings, exported))
-    }
+                .await?;
+            exported.dir = target.output_dir.join(&exported.key);
+            Ok::<_, BalomaError>((index, exported))
+        })
+    }))
+    .await?;
+
+    let replacements = outputs
+        .into_values()
+        .map(|(staging, members)| Replacement {
+            staging,
+            keys: members
+                .iter()
+                .map(|&index| targets[index].issue_key.to_string())
+                .collect(),
+        })
+        .collect();
+    Ok((replacements, exported))
 }
 
 /// (スペース, プロジェクト)の組すべてについて、エクスポートに必要な権限を確かめる。
