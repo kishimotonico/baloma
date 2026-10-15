@@ -73,11 +73,15 @@ pub(super) async fn run(
 fn show(args: ShowArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let settings = config::load(&env.paths, &env.vars)?;
     let layers = &settings.permissions;
-    let known_hosts: Vec<_> = settings.credentials.hosts().collect();
+    // 認証情報にあるスペースは、設定に現れなくても既定権限の表を出す
+    let targets = match &args.space {
+        Some(host) => layers.space_targets(host),
+        None => layers.targets(settings.credentials.hosts()),
+    };
 
     output.write_styled(
         Meta::none(),
-        || json::PermissionShowJson::new(layers, known_hosts.iter().copied(), args.space.as_ref()),
-        || text::permission_show_lines(layers, known_hosts.iter().copied(), args.space.as_ref()),
+        || json::PermissionShowJson::new(layers, &targets),
+        || text::permission_show_lines(layers, &targets),
     )
 }

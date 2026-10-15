@@ -11,7 +11,6 @@ use crate::permission::{
     all_permissions,
 };
 use crate::service::{AttachedFile, DownloadedAttachment, ExportedIssue};
-use crate::space::SpaceHost;
 use crate::stats::StatsResult;
 
 /// タブ・改行を含む件名を1行表示用に正規化する。
@@ -200,12 +199,10 @@ pub(crate) fn stats_lines(stats: &StatsResult) -> Vec<String> {
     lines
 }
 
-/// `permission show` の表示。読み込んだ設定ファイルと、対象ごとの権限の表。
-/// `known_hosts` は認証情報にあるスペースで、設定に現れなくても既定権限の表を出す。
-pub(crate) fn permission_show_lines<'a>(
+/// `permission show` の表示。読み込んだ設定ファイルと、`targets` ごとの権限の表。
+pub(crate) fn permission_show_lines(
     layers: &PermissionLayers,
-    known_hosts: impl IntoIterator<Item = &'a SpaceHost>,
-    space: Option<&SpaceHost>,
+    targets: &[PermissionTarget],
 ) -> Vec<String> {
     let path_label = |path: Option<&std::path::Path>| {
         path.map_or("なし".to_string(), |path| path.display().to_string())
@@ -218,14 +215,10 @@ pub(crate) fn permission_show_lines<'a>(
         format!("ローカル設定: {}", path_label(layers.local_config_path())),
     ];
 
-    let targets = match space {
-        Some(host) => layers.space_targets(host),
-        None => layers.targets(known_hosts),
-    };
     for target in targets {
         lines.push(String::new());
         lines.push(target.to_string());
-        lines.extend(permission_table_lines(&target, &layers.breakdown(&target)));
+        lines.extend(permission_table_lines(target, &layers.breakdown(target)));
     }
     lines
 }
@@ -364,6 +357,7 @@ fn inherited_note(inherited: &[(&str, LayerSource)]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::models::{IssueType, Priority, Status, User};
+    use crate::space::SpaceHost;
 
     fn user(id: u64, user_id: &str, name: &str) -> User {
         User {
@@ -739,7 +733,7 @@ mod tests {
         let layers = permission_layers(&[(project("CLIENT"), &["issue:read"])], None);
         let known = [host("myco.backlog.com")];
 
-        let lines: Vec<String> = permission_show_lines(&layers, &known, None)
+        let lines: Vec<String> = permission_show_lines(&layers, &layers.targets(&known))
             .iter()
             .map(|line| anstream::adapter::strip_str(line).to_string())
             .collect();
