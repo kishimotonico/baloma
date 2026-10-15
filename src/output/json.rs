@@ -326,22 +326,14 @@ pub(crate) struct PermissionShowJson {
 }
 
 impl PermissionShowJson {
-    pub(crate) fn new<'a>(
-        layers: &PermissionLayers,
-        known_hosts: impl IntoIterator<Item = &'a SpaceHost>,
-        space: Option<&SpaceHost>,
-    ) -> Self {
+    pub(crate) fn new(layers: &PermissionLayers, targets: &[PermissionTarget]) -> Self {
         let path = |path: Option<&std::path::Path>| path.map(|p| p.display().to_string());
-        let targets = match space {
-            Some(host) => layers.space_targets(host),
-            None => layers.targets(known_hosts),
-        };
         Self {
             global_config_path: path(layers.global_config_path()),
             local_config_path: path(layers.local_config_path()),
             targets: targets
-                .into_iter()
-                .map(|target| PermissionTargetJson::new(&target, layers.breakdown(&target)))
+                .iter()
+                .map(|target| PermissionTargetJson::new(target, layers.breakdown(target)))
                 .collect(),
         }
     }

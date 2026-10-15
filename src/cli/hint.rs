@@ -87,6 +87,10 @@ fn reason_hint(reason: &Reason, err: &BalomaError) -> String {
             "git リポジトリの中で実行するか、--global でグローバル設定を編集してください"
                 .to_string()
         }
+        Reason::NoEditableSpace => {
+            "baloma auth login でスペースを登録するか、--space でスペースを指定してください"
+                .to_string()
+        }
         Reason::SpaceAmbiguous { hosts } => {
             let options: Vec<String> = hosts.iter().map(|host| format!("--space {host}")).collect();
             format!(

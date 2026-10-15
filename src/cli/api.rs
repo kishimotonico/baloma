@@ -50,8 +50,8 @@ pub(crate) struct ApiArgs {
     #[arg(short = 'f', num_args = 1)]
     pub params: Vec<String>,
 
-    /// 対象のスペース(ホスト。使えるスペースが複数あるときは必須)
-    #[arg(long, value_name = "ホスト", value_parser = super::parse_space_host)]
+    /// 対象のスペース(ホスト名または URL。使えるスペースが複数あるときは必須)
+    #[arg(long, value_name = super::SPACE_VALUE_NAME, value_parser = super::parse_space_host)]
     pub space: Option<SpaceHost>,
 }
 

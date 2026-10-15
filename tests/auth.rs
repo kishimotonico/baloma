@@ -145,38 +145,6 @@ fn auth_status_with_env_shows_space_source_and_user() {
     assert_eq!(entry["error"], json!(null));
 }
 
-/// HTTP リクエストのログ行にスペース(ホスト)が入る
-#[test]
-fn http_request_log_records_the_space() {
-    let home = TestHome::new("http_log_space");
-    let server = common::start_mock_server();
-    myself_mock(&server, "yamada", "山田太郎");
-
-    let output = baloma(&home)
-        .env("BALOMA_SPACE_URL", server.base_url())
-        .env("BALOMA_API_KEY", "test-key")
-        .args(["auth", "status"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-
-    let log_dir = home.0.join("state").join("baloma").join("logs");
-    let requests: Vec<Value> = std::fs::read_dir(log_dir)
-        .unwrap()
-        .flat_map(|entry| {
-            std::fs::read_to_string(entry.unwrap().path())
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .filter(|line| line["message"] == json!("HTTP request"))
-        .collect();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0]["space"], json!(common::host(&server)));
-    assert_eq!(requests[0]["path"], json!("/api/v2/users/myself"));
-}
-
 #[test]
 fn auth_status_lists_every_registered_space() {
     let home = TestHome::new("auth_status_multi");

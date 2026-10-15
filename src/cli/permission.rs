@@ -26,7 +26,7 @@ pub(crate) enum PermissionCommand {
 #[derive(Args)]
 pub(crate) struct ShowArgs {
     /// 1つのスペースに絞る(ホスト名または URL)
-    #[arg(long, value_name = "HOST", value_parser = super::parse_space_host)]
+    #[arg(long, value_name = super::SPACE_VALUE_NAME, value_parser = super::parse_space_host)]
     pub space: Option<SpaceHost>,
 }
 
@@ -37,7 +37,7 @@ pub(crate) struct EditArgs {
     pub target: Option<TargetArg>,
 
     /// 編集するスペース(ホスト名または URL。認証していないスペースも指定できる)
-    #[arg(long, value_name = "HOST", value_parser = super::parse_space_host)]
+    #[arg(long, value_name = super::SPACE_VALUE_NAME, value_parser = super::parse_space_host)]
     pub space: Option<SpaceHost>,
 
     /// グローバル設定を編集する(省略すると選ぶ)
@@ -73,11 +73,15 @@ pub(super) async fn run(
 fn show(args: ShowArgs, env: &Environment, output: &Output) -> Result<(), BalomaError> {
     let settings = config::load(&env.paths, &env.vars)?;
     let layers = &settings.permissions;
-    let known_hosts: Vec<_> = settings.credentials.hosts().collect();
+    // 認証情報にあるスペースは、設定に現れなくても既定権限の表を出す
+    let targets = match &args.space {
+        Some(host) => layers.space_targets(host),
+        None => layers.targets(settings.credentials.hosts()),
+    };
 
     output.write_styled(
         Meta::none(),
-        || json::PermissionShowJson::new(layers, known_hosts.iter().copied(), args.space.as_ref()),
-        || text::permission_show_lines(layers, known_hosts.iter().copied(), args.space.as_ref()),
+        || json::PermissionShowJson::new(layers, &targets),
+        || text::permission_show_lines(layers, &targets),
     )
 }

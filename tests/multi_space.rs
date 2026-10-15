@@ -150,6 +150,50 @@ fn view_discovers_the_space_and_reports_it_in_meta() {
     issue_b.assert_calls(1);
 }
 
+/// HTTP リクエストのログ行に、送り先のスペース(ホスト)が入る
+#[test]
+fn http_request_log_records_the_space() {
+    let home = TestHome::new("multi_http_log_space");
+    let (a, b) = (common::start_mock_server(), common::start_mock_server());
+    home.write_credentials(&[&a, &b]);
+    mock_projects(&a, &["OTHER"]);
+    mock_projects(&b, &["PROJ"]);
+    mock_issue(&b, "PROJ-1", "ログイン画面のエラー");
+
+    let output = baloma(&home)
+        .args(["issue", "view", "PROJ-1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let log_dir = home.0.join("state").join("baloma").join("logs");
+    let mut requests: Vec<(String, String)> = std::fs::read_dir(log_dir)
+        .unwrap()
+        .flat_map(|entry| {
+            std::fs::read_to_string(entry.unwrap().path())
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .filter(|line| line["message"] == json!("HTTP request"))
+        .map(|line| {
+            (
+                line["space"].as_str().unwrap().to_string(),
+                line["path"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let mut expected = vec![
+        (common::host(&a), "/api/v2/projects".to_string()),
+        (common::host(&b), "/api/v2/projects".to_string()),
+        (common::host(&b), "/api/v2/issues/PROJ-1".to_string()),
+    ];
+    requests.sort();
+    expected.sort();
+    assert_eq!(requests, expected);
+}
+
 #[test]
 fn project_in_both_spaces_is_ambiguous_until_space_is_given() {
     let home = TestHome::new("multi_view_ambiguous");
