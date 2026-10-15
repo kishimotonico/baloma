@@ -43,8 +43,10 @@ baloma/
     ├── atomic_write.rs # 一時ファイルからの置き換えによる書き込み(設定ファイルと resolver キャッシュ)
     ├── permission.rs   # 権限モデルと実効権限の解決
     ├── permission_edit.rs # permission edit の選択肢・変更内容の組み立て(端末に依存しない部分)
+    ├── issue_key.rs    # 課題キー(PROJ-123 形式)の検証済み型
+    ├── project_key.rs  # プロジェクトキーの検証済み型(大文字に正規化。設定の個別設定キーは大文字の綴りを要求)
     ├── input.rs        # 書式を検証して保持する入力値(空文字でクリアできる値、日付、時間数、一覧の取得件数)
-    ├── client.rs       # Backlog API クライアント(client/api_error.rs: エラーレスポンスの写像、client/issue_write.rs: 課題の作成・更新の送信内容)
+    ├── client.rs       # Backlog API クライアント(client/api_error.rs: エラーレスポンスの写像、client/issue_write.rs: 課題の作成・更新の送信内容、client/issue_query.rs: 課題一覧の検索条件、client/comment.rs: コメントの追加・一覧の送信内容)
     ├── error.rs        # BalomaError と ErrorKind(コード・終了コード)
     ├── secrets.rs      # API キーの保持型とマスク処理
     ├── logging.rs      # ファイルログの初期化と古いログの削除
