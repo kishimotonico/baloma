@@ -382,7 +382,7 @@ baloma stats --json
 
 ```
 $ baloma issue view PROJ-999
-エラー: 課題が見つかりません: PROJ-999(課題キーを確認するか、baloma issue list で一覧を確認してください)
+エラー: 課題が見つかりません: example.backlog.com の PROJ-999(課題キーを確認するか、baloma issue list で一覧を確認してください)
 ```
 
 `--json` 指定時はエラーも構造化して返し、エージェントがエラーコードで分岐できるようにします。
@@ -391,7 +391,7 @@ $ baloma issue view PROJ-999
 {
   "error": {
     "code": "not_found",
-    "message": "課題が見つかりません: PROJ-999",
+    "message": "課題が見つかりません: example.backlog.com の PROJ-999",
     "hint": "課題キーを確認するか、baloma issue list で一覧を確認してください"
   }
 }
