@@ -69,7 +69,7 @@ pub(crate) struct ListArgs {
     #[arg(long, conflicts_with = "status")]
     pub include_done: bool,
 
-    /// 担当者(`@me`、表示名、またはログイン ID)
+    /// 担当者(`@me`、表示名、ログイン ID、またはユーザー ID)
     #[arg(long)]
     pub assignee: Vec<String>,
 
@@ -182,7 +182,7 @@ pub(crate) struct IssueFieldArgs {
     #[arg(long, conflicts_with = "body")]
     pub body_file: Option<std::path::PathBuf>,
 
-    /// 担当者(`@me`、表示名、またはログイン ID)
+    /// 担当者(`@me`、表示名、ログイン ID、またはユーザー ID)
     #[arg(long)]
     pub assignee: Option<String>,
 
@@ -226,7 +226,7 @@ pub(crate) struct IssueFieldArgs {
     #[arg(long)]
     pub attach: Vec<std::path::PathBuf>,
 
-    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    /// お知らせするユーザー(`@me`、表示名、ログイン ID、またはユーザー ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
 }
@@ -312,7 +312,7 @@ pub(crate) struct CommentAddArgs {
     #[arg(long)]
     pub attach: Vec<std::path::PathBuf>,
 
-    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    /// お知らせするユーザー(`@me`、表示名、ログイン ID、またはユーザー ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
 
@@ -346,7 +346,7 @@ pub(crate) struct CommentEditArgs {
     #[arg(long, conflicts_with = "body")]
     pub body_file: Option<std::path::PathBuf>,
 
-    /// お知らせするユーザー(`@me`、表示名、またはログイン ID。繰り返し指定可)
+    /// お知らせするユーザー(`@me`、表示名、ログイン ID、またはユーザー ID。繰り返し指定可)
     #[arg(long)]
     pub notify: Vec<String>,
 
