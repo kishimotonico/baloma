@@ -419,6 +419,7 @@ mod tests {
                 permissions: config,
             }),
             local: None,
+            ..PermissionLayers::default()
         };
         let service = service_of(vec![
             space_for("a.backlog.jp", &a, dir.path(), deny_all),

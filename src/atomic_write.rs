@@ -45,6 +45,10 @@ pub(crate) fn replace(
             .set_permissions(permissions)
             .map_err(|e| context("権限を設定できません", e))?;
     }
+    // 電源断のあとに空のファイルへ置き換わらないよう、中身をディスクに書き出してから置き換える
+    file.as_file()
+        .sync_all()
+        .map_err(|e| context("書き込めません", e))?;
     file.persist(path)
         .map(|_| ())
         .map_err(|e| context("置き換えられません", e.error))

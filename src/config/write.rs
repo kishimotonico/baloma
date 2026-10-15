@@ -121,7 +121,7 @@ pub(crate) fn remove_permissions_entry(
 
 const PERMISSIONS_KEY: &str = "permissions";
 
-/// `target` の `permissions` を持つテーブル。`create` が偽でなければ`None`を返しうる。
+/// `target` の `permissions` を持つテーブル。`create` が偽なら `None` を返しうる。
 fn target_table<'a>(
     doc: &'a mut DocumentMut,
     target: &PermissionTarget,

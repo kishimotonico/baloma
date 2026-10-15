@@ -282,19 +282,23 @@ impl PermissionConfig {
         }
     }
 
+    /// `target` の記述を消す。既定権限も個別設定もなくなったスペースは取り除く。
     pub(crate) fn remove_entry(&mut self, target: &PermissionTarget) {
-        match target {
-            PermissionTarget::Common => self.common = None,
-            PermissionTarget::Space(host) => {
-                if let Some(space) = self.spaces.get_mut(host) {
-                    space.default = None;
-                }
+        let Some(host) = target.space() else {
+            self.common = None;
+            return;
+        };
+        let Some(space) = self.spaces.get_mut(host) else {
+            return;
+        };
+        match target.project() {
+            Some(key) => {
+                space.projects.remove(key);
             }
-            PermissionTarget::Project(host, key) => {
-                if let Some(space) = self.spaces.get_mut(host) {
-                    space.projects.remove(key);
-                }
-            }
+            None => space.default = None,
+        }
+        if *space == SpacePermissions::default() {
+            self.spaces.remove(host);
         }
     }
 
@@ -398,6 +402,8 @@ pub(crate) struct PermissionLayers {
     pub global: Option<Layer>,
     /// 読み込んだローカル設定。`.baloma.toml` が見つからなければ `None`
     pub local: Option<Layer>,
+    /// 設定ファイルに `[spaces."<ホスト>"]` のあるスペース。権限の記述がないものも含む
+    pub config_hosts: BTreeSet<SpaceHost>,
 }
 
 /// 設定ファイル1つ分の権限。
@@ -466,12 +472,13 @@ impl PermissionLayers {
         }
     }
 
-    /// 両層に現れるスペース(既定権限か個別設定のあるもの)。
+    /// 設定ファイルに現れるスペース。権限の記述のあるものと `config_hosts`。
     pub(crate) fn hosts(&self) -> BTreeSet<SpaceHost> {
         [self.global_config(), self.local_config()]
             .into_iter()
             .flatten()
             .flat_map(|config| config.hosts().cloned())
+            .chain(self.config_hosts.iter().cloned())
             .collect()
     }
 
@@ -650,6 +657,7 @@ mod tests {
         PermissionLayers {
             global: global.map(layer),
             local: local.map(layer),
+            ..PermissionLayers::default()
         }
     }
 
@@ -985,6 +993,22 @@ mod tests {
     }
 
     #[test]
+    fn targets_include_config_hosts_without_permission_entries() {
+        let mut layers = layers(Some(&[(project(&acme(), "CLIENT"), &["issue:read"])]), None);
+        layers.config_hosts = [acme(), myco()].into();
+
+        assert_eq!(
+            layers.targets([]),
+            vec![
+                common(),
+                space(&acme()),
+                project(&acme(), "CLIENT"),
+                space(&myco()),
+            ]
+        );
+    }
+
+    #[test]
     fn target_display_names() {
         assert_eq!(common().to_string(), "全体の既定");
         assert_eq!(space(&acme()).to_string(), "acme.backlog.jp: 既定");
@@ -1010,5 +1034,19 @@ mod tests {
 
         config.remove_entry(&target);
         assert_eq!(config.entry(&target), None);
+        assert_eq!(config.hosts().count(), 0);
+    }
+
+    #[test]
+    fn remove_entry_keeps_space_while_it_has_other_entries() {
+        let mut config = config(&[
+            (space(&acme()), &["issue:read"]),
+            (project(&acme(), "CLIENT"), &["issue:read"]),
+        ]);
+
+        config.remove_entry(&space(&acme()));
+        assert_eq!(config.hosts().collect::<Vec<_>>(), vec![&acme()]);
+        config.remove_entry(&project(&acme(), "CLIENT"));
+        assert_eq!(config.hosts().count(), 0);
     }
 }

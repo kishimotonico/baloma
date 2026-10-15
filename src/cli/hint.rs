@@ -20,7 +20,7 @@ pub(super) fn with_cli_hint(err: BalomaError) -> BalomaError {
 fn kind_hint(kind: ErrorKind) -> Option<String> {
     match kind {
         ErrorKind::ConfigMissing => Some(
-            "baloma auth login を実行するか、環境変数 BALOMA_SPACE_URL と BALOMA_API_KEY を設定してください"
+            "baloma auth login でスペースを登録してください。環境変数 BALOMA_SPACE_URL と BALOMA_API_KEY を設定している間は、そのスペースだけを使います"
                 .to_string(),
         ),
         ErrorKind::ProjectRequired => Some(
