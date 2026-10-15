@@ -474,3 +474,26 @@ fn broken_credentials_file_does_not_leak_the_api_key() {
     }
     assert!(logged > 0, "ログファイルができているはず");
 }
+
+#[test]
+fn credentials_type_error_does_not_leak_the_value() {
+    let home = TestHome::new("auth_status_credentials_type_error");
+    home.write_credentials("[spaces]\n\"acme.backlog.jp\" = \"REVIEW_SECRET_SENTINEL\"\n");
+
+    let output = baloma(&home)
+        .args(["auth", "status", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("config_invalid"), "{stderr}");
+    assert!(!stderr.contains("REVIEW_SECRET_SENTINEL"), "{stderr}");
+    let mut logged = 0;
+    for entry in std::fs::read_dir(home.log_dir()).unwrap().flatten() {
+        let content = std::fs::read_to_string(entry.path()).unwrap();
+        assert!(!content.contains("REVIEW_SECRET_SENTINEL"), "{content}");
+        logged += 1;
+    }
+    assert!(logged > 0, "ログファイルができているはず");
+}

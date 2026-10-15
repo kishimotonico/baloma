@@ -6,7 +6,7 @@ use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
-use super::{read_optional_config, redacted_toml_error};
+use super::{credentials_format_error, read_optional_config};
 use crate::atomic_write;
 use crate::error::BalomaError;
 use crate::permission::{Permission, PermissionTarget};
@@ -205,7 +205,7 @@ fn child_table<'a>(
 }
 
 /// 既存ファイルを `DocumentMut` として読み込む。ファイルがなければ `None`。
-/// `secret` のときは、エラーにソースの引用を含めない。
+/// `secret` のときは、エラーに TOML のメッセージを含めない。
 fn read_document(
     path: &Path,
     label: &str,
@@ -214,13 +214,11 @@ fn read_document(
     read_optional_config(path, label)?
         .map(|content| {
             content.parse::<DocumentMut>().map_err(|e| {
-                let detail = if secret {
-                    redacted_toml_error(&content, e.message(), e.span())
-                } else {
-                    e.to_string()
-                };
+                if secret {
+                    return credentials_format_error(path, &content, e.span());
+                }
                 BalomaError::config_invalid(format!(
-                    "{label}の形式が不正です ({}): {detail}",
+                    "{label}の形式が不正です ({}): {e}",
                     path.display()
                 ))
             })
@@ -349,19 +347,23 @@ done_statuses = ["完了"]
 
     #[test]
     fn credentials_syntax_error_does_not_quote_the_source() {
-        let dir = tempdir();
-        let path = dir.path().join("credentials.toml");
-        fs::write(
-            &path,
+        for content in [
             "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\" oops\n",
-        )
-        .unwrap();
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\n",
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"SECRET\"\napi_key = \"SECRET\"\n",
+        ] {
+            let dir = tempdir();
+            let path = dir.path().join("credentials.toml");
+            fs::write(&path, content).unwrap();
 
-        let error = save_credential(&path, &acme(), &ApiKey::new("new")).unwrap_err();
+            let error = save_credential(&path, &acme(), &ApiKey::new("new")).unwrap_err();
 
-        assert_eq!(error.code(), "config_invalid");
-        assert!(!error.message.contains("SECRET"), "{}", error.message);
-        assert!(error.message.contains("2 行目"), "{}", error.message);
+            assert_eq!(error.code(), "config_invalid");
+            assert!(!error.message.contains("SECRET"), "{}", error.message);
+            assert!(error.message.contains("行目"), "{}", error.message);
+            let hint = error.hint.unwrap();
+            assert!(!hint.contains("SECRET"), "{hint}");
+        }
     }
 
     #[cfg(unix)]
