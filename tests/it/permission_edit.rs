@@ -11,7 +11,7 @@ struct Edit {
 /// 非端末で実行する `permission edit`。`.git` を置いて `.baloma.toml` の探索境界をホームに固定する。
 fn run_edit(label: &str, args: &[&str]) -> Edit {
     let home = TestHome::new(label);
-    std::fs::create_dir_all(home.0.join(".git")).unwrap();
+    std::fs::create_dir_all(home.path().join(".git")).unwrap();
     home.write_global_config(GLOBAL_CONFIG);
 
     let output = baloma(&home)
@@ -33,7 +33,7 @@ fn permission_edit_requires_a_terminal() {
     assert!(stderr.contains("端末"), "stderr: {stderr}");
     assert!(!stderr.contains("toml"));
     // 何も書き換えない
-    assert!(!edit.home.0.join(".baloma.toml").exists());
+    assert!(!edit.home.path().join(".baloma.toml").exists());
     assert_eq!(
         std::fs::read_to_string(edit.home.global_config_path()).unwrap(),
         GLOBAL_CONFIG

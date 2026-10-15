@@ -787,7 +787,7 @@ fn attach_list_json_format() {
 fn attach_download_japanese_filename() {
     let home = TestHome::new("attach_download_japanese");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("downloads");
+    let output_dir = home.path().join("downloads");
     std::fs::create_dir_all(&output_dir).unwrap();
 
     server.mock(|when, then| {
@@ -881,7 +881,7 @@ fn attach_download_name_ambiguous_error() {
 fn attach_download_rejects_existing_file() {
     let home = TestHome::new("attach_download_rejects_existing");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("downloads");
+    let output_dir = home.path().join("downloads");
     std::fs::create_dir_all(&output_dir).unwrap();
     std::fs::write(output_dir.join("design.png"), b"existing").unwrap();
 
@@ -935,7 +935,7 @@ fn attach_download_rejects_existing_file() {
 fn attach_download_cleans_up_after_interrupted_download_and_can_retry() {
     let home = TestHome::new("attach_download_interrupted");
     let server = common::start_mock_server();
-    let output_dir = home.0.join("downloads");
+    let output_dir = home.path().join("downloads");
     std::fs::create_dir_all(&output_dir).unwrap();
 
     server.mock(|when, then| {

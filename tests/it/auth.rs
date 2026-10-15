@@ -258,7 +258,7 @@ fn auth_commands_work_with_broken_config_files() {
     home.write_space_credentials(&[&server]);
     home.write_global_config("[permissions]\nこれは旧形式で壊れている = = =\n");
     std::fs::write(
-        home.0.join(".baloma.toml"),
+        home.path().join(".baloma.toml"),
         "space_url = \"x\"\n[permissions]\n",
     )
     .unwrap();
