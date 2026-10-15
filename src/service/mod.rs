@@ -77,20 +77,6 @@ const ATTACHMENT_WRITE: Permission = Permission::new(Resource::Attachment, Actio
 const API_READ: Permission = Permission::new(Resource::Api, Action::Read);
 const API_WRITE: Permission = Permission::new(Resource::Api, Action::Write);
 
-/// client の汎用エラー(「対象が見つかりません」)を、課題キーの分かる
-/// メッセージに差し替える。文脈を知っているのはこの層だけなので、ここで補う。
-fn with_issue_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
-    if err.kind == ErrorKind::NotFound {
-        err.with_message_and_hint(
-            format!("課題が見つかりません: {issue_key}"),
-            Some("課題キーを確認するか、課題の一覧で確認してください".to_string()),
-        )
-        .with_reason(Reason::IssueNotFound)
-    } else {
-        err
-    }
-}
-
 /// 使えるスペース全体。対象スペースを決めて、1スペース分の [`SpaceService`] を返す。
 pub(crate) struct Service {
     spaces: Vec<SpaceService>,
@@ -146,10 +132,7 @@ impl Service {
     /// `--project` は CLI の value_parser で不正値を弾くため API を呼ばずに失敗するが、
     /// `default_project` は設定ファイル・環境変数由来なのでここで検証しないと、
     /// 数値のプロジェクト ID などで権限の個別設定を迂回できてしまう。
-    pub(crate) fn resolve_project_key(
-        &self,
-        project: Option<ProjectKey>,
-    ) -> Result<ProjectKey, BalomaError> {
+    fn resolve_project_key(&self, project: Option<ProjectKey>) -> Result<ProjectKey, BalomaError> {
         match project {
             Some(key) => Ok(key),
             None => {
@@ -221,5 +204,19 @@ impl SpaceService {
     /// このスペースで api の権限 `required` を満たすか確かめる。
     fn check_api(&self, required: Permission) -> Result<(), BalomaError> {
         self.permissions.check_api(&self.host, required)
+    }
+
+    /// client の汎用エラー(「対象が見つかりません」)を、課題キーとスペースの分かる
+    /// メッセージに差し替える。文脈を知っているのはこの層だけなので、ここで補う。
+    fn with_issue_context(&self, err: BalomaError, issue_key: &IssueKey) -> BalomaError {
+        if err.kind == ErrorKind::NotFound {
+            err.with_message_and_hint(
+                format!("課題が見つかりません: {} の {issue_key}", self.host),
+                Some("課題キーを確認するか、課題の一覧で確認してください".to_string()),
+            )
+            .with_reason(Reason::IssueNotFound)
+        } else {
+            err
+        }
     }
 }

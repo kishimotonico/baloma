@@ -4,25 +4,27 @@ use super::attachment::validate_attachment_files;
 use super::attachment::{AttachmentOperation, not_registered};
 use super::{
     ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, SpaceService,
-    fetch_first, with_issue_context,
+    fetch_first,
 };
 use crate::client::{CommentQuery, CommentWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
 use crate::models::Comment;
 
-/// コメント編集系 API の 403 は、他人のコメントか存在しないコメント ID のときに返る。
-fn with_comment_edit_context(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
-    if err.kind == ErrorKind::Forbidden {
-        err.with_message_and_hint(
-            "コメントを編集できません",
-            Some(
-                "編集できるのは自分が投稿したコメントだけです。コメント ID を確認してください"
-                    .to_string(),
-            ),
-        )
-    } else {
-        with_issue_context(err, issue_key)
+impl SpaceService {
+    /// コメント編集系 API の 403 は、他人のコメントか存在しないコメント ID のときに返る。
+    fn with_comment_edit_context(&self, err: BalomaError, issue_key: &IssueKey) -> BalomaError {
+        if err.kind == ErrorKind::Forbidden {
+            err.with_message_and_hint(
+                "コメントを編集できません",
+                Some(
+                    "編集できるのは自分が投稿したコメントだけです。コメント ID を確認してください"
+                        .to_string(),
+                ),
+            )
+        } else {
+            self.with_issue_context(err, issue_key)
+        }
     }
 }
 
@@ -137,7 +139,7 @@ impl SpaceService {
         self.client
             .get_issue_comments(issue_key, query)
             .await
-            .map_err(|err| with_issue_context(err, issue_key))
+            .map_err(|err| self.with_issue_context(err, issue_key))
     }
 
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
@@ -201,7 +203,7 @@ impl SpaceService {
             .client
             .add_comment(&issue_key, &write)
             .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))?;
 
         // changeLog にはサイズがないので、ファイル名で1対1に消し込む
         let mut remaining = comment.attachments().map(|a| &a.name).collect::<Vec<_>>();
@@ -272,7 +274,7 @@ impl SpaceService {
                     .client
                     .update_comment_content(&issue_key, input.comment_id, &content)
                     .await
-                    .map_err(|err| with_comment_edit_context(err, &issue_key))?;
+                    .map_err(|err| self.with_comment_edit_context(err, &issue_key))?;
                 (comment, unresolved)
             }
             None => {
@@ -280,7 +282,7 @@ impl SpaceService {
                     .client
                     .get_comment(&issue_key, input.comment_id)
                     .await
-                    .map_err(|err| with_comment_edit_context(err, &issue_key))?;
+                    .map_err(|err| self.with_comment_edit_context(err, &issue_key))?;
                 (comment, Vec::new())
             }
         };
@@ -301,7 +303,7 @@ impl SpaceService {
                     if body_updated {
                         after_body_updated(err)
                     } else {
-                        with_comment_edit_context(err, &issue_key)
+                        self.with_comment_edit_context(err, &issue_key)
                     }
                 })?
         };

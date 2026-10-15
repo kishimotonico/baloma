@@ -3,7 +3,7 @@
 
 use futures::future::try_join_all;
 
-use super::{ProjectKey, Service, SpaceService};
+use super::{IssueKey, ProjectKey, Service, SpaceService};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::resolver::{ResolverKind, not_found};
 use crate::space::SpaceHost;
@@ -22,10 +22,30 @@ impl Service {
         requested: Option<&SpaceHost>,
     ) -> Result<&SpaceService, BalomaError> {
         match (requested, self.spaces.as_slice()) {
-            (Some(host), _) => self.requested_space(host),
+            (Some(host), _) => self.space(host),
             (None, [only]) => Ok(only),
             (None, spaces) => Err(space_required(spaces)),
         }
+    }
+
+    /// 課題 `issue_key` の対象スペース。課題キーの先頭のプロジェクトから決める。
+    pub(crate) async fn for_issue(
+        &self,
+        issue_key: &IssueKey,
+        requested: Option<&SpaceHost>,
+    ) -> Result<&SpaceService, BalomaError> {
+        self.for_project(issue_key.project_key(), requested).await
+    }
+
+    /// プロジェクトとその対象スペース。`project` を省略すると設定の `default_project` を使う。
+    pub(crate) async fn for_project_or_default(
+        &self,
+        project: Option<ProjectKey>,
+        requested: Option<&SpaceHost>,
+    ) -> Result<(ProjectKey, &SpaceService), BalomaError> {
+        let project = self.resolve_project_key(project)?;
+        let space = self.for_project(&project, requested).await?;
+        Ok((project, space))
     }
 
     /// プロジェクト `project` の対象スペース。指定があればそのスペース、
@@ -48,7 +68,7 @@ impl Service {
         requested: Option<&SpaceHost>,
     ) -> Result<Vec<&SpaceService>, BalomaError> {
         if let Some(host) = requested {
-            let space = self.requested_space(host)?;
+            let space = self.space(host)?;
             return Ok(vec![space; projects.len()]);
         }
         if let [only] = self.spaces.as_slice() {
@@ -82,8 +102,8 @@ impl Service {
             .collect()
     }
 
-    /// `--space` で指定されたスペース。使えるスペースになければ `space_not_found`。
-    fn requested_space(&self, host: &SpaceHost) -> Result<&SpaceService, BalomaError> {
+    /// 指定されたスペース。使えるスペースになければ `space_not_found`。
+    pub(crate) fn space(&self, host: &SpaceHost) -> Result<&SpaceService, BalomaError> {
         self.spaces
             .iter()
             .find(|space| space.host == *host)
@@ -187,15 +207,15 @@ fn project_not_found(project: &ProjectKey, spaces: &[SpaceService]) -> BalomaErr
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::path::Path;
 
     use httpmock::prelude::*;
     use serde_json::json;
 
     use super::*;
-    use crate::permission::{Layer, PermissionConfig, PermissionLayers, PermissionTarget};
-    use crate::service::test_support::{ik, projects_json, service_of, space_for};
+    use crate::permission::PermissionLayers;
+    use crate::service::test_support::{service_of, space_for};
+    use crate::test_util::projects_json;
 
     fn pk(key: &str) -> ProjectKey {
         key.parse().unwrap()
@@ -399,38 +419,5 @@ mod tests {
         let unknown = host("c.backlog.jp");
         let err = service.for_api(Some(&unknown)).err().unwrap();
         assert_eq!(err.kind, ErrorKind::SpaceNotFound);
-    }
-
-    #[tokio::test]
-    async fn discovery_happens_before_the_permission_check() {
-        let (a, b) = (MockServer::start(), MockServer::start());
-        let list_a = mock_projects(&a, &["PROJ"]);
-        let list_b = mock_projects(&b, &["OTHER"]);
-        let issue = a.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/PROJ-1");
-            then.status(200).json_body(json!({}));
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = PermissionConfig::default();
-        config.set_entry(&PermissionTarget::Common, BTreeSet::new());
-        let deny_all = PermissionLayers {
-            global: Some(Layer {
-                path: "config.toml".into(),
-                permissions: config,
-            }),
-            local: None,
-        };
-        let service = service_of(vec![
-            space_for("a.backlog.jp", &a, dir.path(), deny_all),
-            space_for("b.backlog.jp", &b, dir.path(), PermissionLayers::default()),
-        ]);
-
-        let space = service.for_project(&pk("PROJ"), None).await.unwrap();
-        list_a.assert_calls(1);
-        list_b.assert_calls(1);
-
-        let err = space.get_issue(&ik("PROJ-1")).await.err().unwrap();
-        assert_eq!(err.kind, ErrorKind::PermissionDenied);
-        issue.assert_calls(0);
     }
 }

@@ -5,7 +5,7 @@ use super::attachment::AttachmentOperation;
 use super::attachment::{registered_attachments, validate_attachment_files};
 use super::{
     ATTACHMENT_WRITE, COMMENT_WRITE, Clearable, Date, Hours, ISSUE_READ, ISSUE_WRITE, IssueKey,
-    Limit, MAX_COUNT, ProjectKey, SpaceService, fetch_first, with_issue_context,
+    Limit, MAX_COUNT, ProjectKey, SpaceService, fetch_first,
 };
 use crate::client::{CustomFieldValues, IssueQuery, IssueWrite};
 use crate::error::{BalomaError, Reason};
@@ -282,7 +282,7 @@ impl SpaceService {
         self.client
             .get_issue(issue_key)
             .await
-            .map_err(|err| with_issue_context(err, issue_key))
+            .map_err(|err| self.with_issue_context(err, issue_key))
     }
 
     #[tracing::instrument(skip_all)]
@@ -422,7 +422,7 @@ impl SpaceService {
             .client
             .update_issue(&issue_key, &write)
             .await
-            .map_err(|err| with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))?;
         if !uploaded.is_empty() {
             registered_attachments(
                 &uploaded,

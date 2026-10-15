@@ -769,7 +769,10 @@ fn issue_view_not_found_shows_contextual_message() {
 
     assert_eq!(output.status.code(), Some(4));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("課題が見つかりません: PROJ-999"));
+    assert!(stderr.contains(&format!(
+        "課題が見つかりません: {} の PROJ-999",
+        server.address()
+    )));
     assert!(stderr.contains("課題キーを確認するか、baloma issue list で一覧を確認してください"));
     assert!(stderr.contains("API からの詳細: No issue."));
     view_mock.assert();

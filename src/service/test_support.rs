@@ -40,15 +40,11 @@ pub(super) fn service_for(server: &MockServer) -> TestService {
 
 /// 権限は既定(組み込みの初期値)のまま。接続先はモックサーバー(平文 http)
 pub(super) fn service_with_cache_dir(server: &MockServer, cache_dir: &Path) -> SpaceService {
-    let api_key = ApiKey::new("test-key");
-    let client = BacklogClient::new(&crate::test_util::http_base_url(server), &api_key).unwrap();
-    SpaceService::with_client(
-        SpaceHost::parse_input("test.backlog.jp").unwrap(),
-        client,
-        &api_key,
-        config::default_done_statuses(),
+    space_for(
+        "test.backlog.jp",
+        server,
+        cache_dir,
         PermissionLayers::default(),
-        Some(cache_dir),
     )
 }
 
@@ -76,17 +72,6 @@ pub(super) fn service_of(spaces: Vec<SpaceService>) -> Service {
         spaces,
         default_project: None,
     }
-}
-
-pub(super) fn projects_json(keys: &[&str]) -> serde_json::Value {
-    let projects: Vec<_> = keys
-        .iter()
-        .enumerate()
-        .map(|(i, key)| {
-            json!({"id": i + 1, "projectKey": key, "name": format!("案件{key}"), "textFormattingRule": "markdown"})
-        })
-        .collect();
-    json!(projects)
 }
 
 pub(super) fn issue_json(key: &str, id: u64) -> serde_json::Value {
