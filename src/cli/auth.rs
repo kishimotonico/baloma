@@ -25,7 +25,7 @@ pub(crate) enum AuthCommand {
     Login {
         /// スペースの URL(省略すると質問する)
         url: Option<String>,
-        /// この場所(git のルート、git 管理外ならカレントディレクトリ)でだけ使えるスペースにする
+        /// この場所(git のルート、git 管理外ならカレントディレクトリ)を使える場所に加える。どこでも使えるスペースは変えない
         #[arg(long)]
         here: bool,
     },
