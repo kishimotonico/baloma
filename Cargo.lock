@@ -186,6 +186,7 @@ dependencies = [
  "bytes",
  "clap",
  "directories",
+ "dunce",
  "futures",
  "httpmock",
  "inquire",

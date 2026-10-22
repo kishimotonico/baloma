@@ -21,8 +21,14 @@ pub(crate) struct AuthArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum AuthCommand {
-    /// 対話的にスペース URL と API キーを登録する
-    Login,
+    /// スペースの API キーを対話的に登録する
+    Login {
+        /// スペースの URL(省略すると質問する)
+        url: Option<String>,
+        /// この場所(git のルート、git 管理外ならカレントディレクトリ)でだけ使えるスペースにする
+        #[arg(long)]
+        here: bool,
+    },
     /// 登録したスペースの認証情報を削除する
     Logout,
     /// 認証状態を確認する
@@ -35,18 +41,39 @@ pub(super) async fn run(
     output: &Output,
 ) -> Result<(), BalomaError> {
     match args.command {
-        AuthCommand::Login => login(env, output).await,
+        AuthCommand::Login { url, here } => login(url, here, env, output).await,
         AuthCommand::Logout => logout(env, output),
         AuthCommand::Status => status(env, output).await,
     }
 }
 
-async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
+async fn login(
+    url: Option<String>,
+    here: bool,
+    env: &Environment,
+    output: &Output,
+) -> Result<(), BalomaError> {
     let path = config::credentials_file(&env.paths)?;
     let registered = config::read_credentials_file(path)?;
+    let here_place = if here {
+        let cwd =
+            env.paths.cwd.as_deref().ok_or_else(|| {
+                BalomaError::internal_error("カレントディレクトリを取得できません")
+            })?;
+        Some(config::login_place(cwd))
+    } else {
+        None
+    };
 
-    let host = prompt_space()?;
-    let api_key = prompt_api_key(registered.get(&host))?;
+    let host = match url {
+        Some(url) => SpaceHost::parse_input(&url)?,
+        None => prompt_space()?,
+    };
+    let api_key = prompt_api_key(registered.get(&host).map(|entry| &entry.api_key))?;
+    let keeps_anywhere = registered
+        .get(&host)
+        .is_some_and(|entry| entry.usable_in.is_none());
+    let place = here_place.filter(|_| !keeps_anywhere);
 
     // 保存する前に、入力された認証情報が実際に通るかを確かめる
     let user = BacklogClient::for_space(&host, &api_key)?
@@ -54,8 +81,11 @@ async fn login(env: &Environment, output: &Output) -> Result<(), BalomaError> {
         .get_myself()
         .await?;
 
-    config::save_credential(path, &host, &api_key)?;
+    config::save_credential(path, &host, &api_key, place.as_deref())?;
     output.note(format!("認証情報を保存しました: {}", path.display()));
+    if here && keeps_anywhere {
+        output.note("どこでも使えるスペースなので、使える場所は変えていません");
+    }
     if let Some(note) = env_credential_note(&env.vars, FileChange::Saved) {
         output.note(note);
     }
@@ -151,22 +181,25 @@ fn choose_space(hosts: Vec<SpaceHost>) -> Result<SpaceHost, BalomaError> {
 }
 
 async fn status(env: &Environment, output: &Output) -> Result<(), BalomaError> {
-    let credentials = config::load_credentials(&env.paths, &env.vars)?;
-    if credentials.spaces().is_empty() {
+    let spaces = config::registered_spaces(&env.paths, &env.vars)?;
+    if spaces.is_empty() {
         return Err(config::credentials_missing());
     }
 
     let notice = output.rate_limit_notice();
-    let statuses = join_all(credentials.spaces().iter().map(|space| {
+    let statuses = join_all(spaces.into_iter().map(|space| {
         let notice = notice.clone();
         async move {
-            let user = match BacklogClient::for_space(&space.host, &space.api_key) {
+            let credential = &space.credential;
+            let user = match BacklogClient::for_space(&credential.host, &credential.api_key) {
                 Ok(client) => client.with_rate_limit_notice(notice).get_myself().await,
                 Err(error) => Err(error),
             };
             SpaceStatus {
-                host: space.host.clone(),
-                source: space.source,
+                host: credential.host.clone(),
+                source: credential.source,
+                usable_in: space.usable_in,
+                usable_here: space.usable_here,
                 user,
             }
         }

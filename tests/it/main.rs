@@ -12,4 +12,5 @@ mod permission_enforcement;
 mod permission_show;
 mod project_key;
 mod stats_commands;
+mod usable_in;
 mod usage_error;

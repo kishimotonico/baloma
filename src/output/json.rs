@@ -335,6 +335,8 @@ impl LogoutJson {
 pub(crate) struct AuthStatusJson {
     space: String,
     api_key_source: &'static str,
+    usable_in: Option<Vec<String>>,
+    usable_here: bool,
     user: Option<UserJson>,
     error: Option<ErrorJson>,
 }
@@ -353,6 +355,13 @@ impl From<&SpaceStatus> for AuthStatusJson {
                 ConfigSource::Env => "env",
                 ConfigSource::File => "file",
             },
+            usable_in: status.usable_in.as_ref().map(|places| {
+                places
+                    .iter()
+                    .map(|place| place.display().to_string())
+                    .collect()
+            }),
+            usable_here: status.usable_here,
             user: status.user.as_ref().ok().map(UserJson::from),
             error: status.user.as_ref().err().map(|error| ErrorJson {
                 code: error.code(),
