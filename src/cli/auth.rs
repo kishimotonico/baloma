@@ -55,13 +55,7 @@ async fn login(
 ) -> Result<(), BalomaError> {
     let path = config::credentials_file(&env.paths)?;
     let registered = config::read_credentials_file(path)?;
-
-    let host = match url {
-        Some(url) => SpaceHost::parse_input(&url)?,
-        None => prompt_space()?,
-    };
-    let api_key = prompt_api_key(registered.get(&host).map(|entry| &entry.api_key))?;
-    let place = if here {
+    let here_place = if here {
         let cwd =
             env.paths.cwd.as_deref().ok_or_else(|| {
                 BalomaError::internal_error("カレントディレクトリを取得できません")
@@ -71,6 +65,16 @@ async fn login(
         None
     };
 
+    let host = match url {
+        Some(url) => SpaceHost::parse_input(&url)?,
+        None => prompt_space()?,
+    };
+    let api_key = prompt_api_key(registered.get(&host).map(|entry| &entry.api_key))?;
+    let keeps_anywhere = registered
+        .get(&host)
+        .is_some_and(|entry| entry.usable_in.is_none());
+    let place = here_place.filter(|_| !keeps_anywhere);
+
     // 保存する前に、入力された認証情報が実際に通るかを確かめる
     let user = BacklogClient::for_space(&host, &api_key)?
         .with_rate_limit_notice(output.rate_limit_notice())
@@ -79,6 +83,9 @@ async fn login(
 
     config::save_credential(path, &host, &api_key, place.as_deref())?;
     output.note(format!("認証情報を保存しました: {}", path.display()));
+    if here && keeps_anywhere {
+        output.note("どこでも使えるスペースなので、使える場所は変えていません");
+    }
     if let Some(note) = env_credential_note(&env.vars, FileChange::Saved) {
         output.note(note);
     }
