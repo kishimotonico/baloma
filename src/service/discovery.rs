@@ -199,7 +199,7 @@ fn space_ambiguous(project: &ProjectKey, found: &[&SpaceService]) -> BalomaError
 }
 
 fn project_not_found(project: &ProjectKey, spaces: &[SpaceService]) -> BalomaError {
-    let err = not_found(ResolverKind::Project, project.as_str(), &[]);
+    let err = not_found(ResolverKind::Project, None, project.as_str(), &[]);
     let message = format!("{} (探索したスペース: {})", err.message, host_list(spaces));
     let hint = err.hint.clone();
     err.with_message_and_hint(message, hint)

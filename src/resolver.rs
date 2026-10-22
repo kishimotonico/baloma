@@ -165,6 +165,25 @@ trait Lookup {
     fn matches(&self, query: &str) -> bool {
         self.name() == query
     }
+
+    /// 見つからないときの候補で `query` を含むものを先に並べるための判定
+    fn contains(&self, query: &str) -> bool {
+        contains_ignore_ascii_case(self.name(), query)
+    }
+}
+
+fn contains_ignore_ascii_case(text: &str, query: &str) -> bool {
+    text.to_ascii_lowercase()
+        .contains(&query.to_ascii_lowercase())
+}
+
+/// 候補の表示名。`query` を含むものを先に、残りを元の順で後ろに並べる
+fn ordered_candidates<I: Lookup>(items: &[I], query: &str) -> Vec<String> {
+    let (hits, rest): (Vec<&I>, Vec<&I>) = items.iter().partition(|item| item.contains(query));
+    hits.into_iter()
+        .chain(rest)
+        .map(|item| item.name().to_string())
+        .collect()
 }
 
 impl Lookup for Named {
@@ -186,6 +205,11 @@ impl Lookup for Member {
 
     fn matches(&self, query: &str) -> bool {
         self.names().any(|name| name == query) || self.id.to_string() == query
+    }
+
+    fn contains(&self, query: &str) -> bool {
+        self.names()
+            .any(|name| contains_ignore_ascii_case(name, query))
     }
 }
 
@@ -378,6 +402,7 @@ impl Resolver {
     async fn find<I, F>(
         &self,
         kind: ResolverKind,
+        project: Option<&ProjectKey>,
         query: &str,
         slot: impl Fn(&mut CacheData) -> &mut Slot<Vec<I>>,
         fetch: impl Fn() -> F,
@@ -399,9 +424,8 @@ impl Resolver {
             .cloned()
             .collect();
         if matches.is_empty() {
-            let candidates: Vec<String> =
-                items.iter().map(|item| item.name().to_string()).collect();
-            return Err(not_found(kind, query, &candidates));
+            let candidates = ordered_candidates(&items, query);
+            return Err(not_found(kind, project, query, &candidates));
         }
         tracing::debug!(source, matches = matches.len(), "resolved");
         Ok(matches)
@@ -446,7 +470,9 @@ impl Resolver {
                 .get_project(project.as_str())
                 .await
                 .map_err(|err| match err.kind {
-                    ErrorKind::NotFound => not_found(ResolverKind::Project, project.as_str(), &[]),
+                    ErrorKind::NotFound => {
+                        not_found(ResolverKind::Project, None, project.as_str(), &[])
+                    }
                     _ => err,
                 })?;
             Ok(ProjectInfo {
@@ -484,6 +510,7 @@ impl Resolver {
         let found = self
             .find(
                 ResolverKind::Status,
+                None,
                 name,
                 |data| &mut data.project(project).statuses,
                 || convert(self.client.get_project_statuses(project.as_str())),
@@ -527,6 +554,7 @@ impl Resolver {
         let found = self
             .find(
                 ResolverKind::IssueType,
+                None,
                 name,
                 |data| &mut data.project(project).issue_types,
                 || convert(self.client.get_project_issue_types(project.as_str())),
@@ -543,6 +571,7 @@ impl Resolver {
         let found = self
             .find(
                 ResolverKind::Category,
+                None,
                 name,
                 |data| &mut data.project(project).categories,
                 || convert(self.client.get_project_categories(project.as_str())),
@@ -561,6 +590,7 @@ impl Resolver {
         let found = self
             .find(
                 kind,
+                None,
                 name,
                 |data| &mut data.project(project).versions,
                 || convert(self.client.get_project_versions(project.as_str())),
@@ -573,6 +603,7 @@ impl Resolver {
         let found = self
             .find(
                 ResolverKind::Priority,
+                None,
                 name,
                 |data| &mut data.priorities,
                 || convert(self.client.get_priorities()),
@@ -585,6 +616,7 @@ impl Resolver {
         let found = self
             .find(
                 ResolverKind::Resolution,
+                None,
                 name,
                 |data| &mut data.resolutions,
                 || convert(self.client.get_resolutions()),
@@ -601,6 +633,7 @@ impl Resolver {
         let mut found = self
             .find(
                 ResolverKind::CustomField,
+                None,
                 name,
                 |data| &mut data.project(project).custom_fields,
                 || convert(self.client.get_project_custom_fields(project.as_str())),
@@ -624,6 +657,7 @@ impl Resolver {
         let found = self
             .find(
                 kind,
+                Some(project),
                 name,
                 |data| &mut data.project(project).users,
                 || convert(self.client.get_project_users(project.as_str())),
@@ -710,9 +744,10 @@ pub(crate) fn custom_field_item_id(
         return Ok(item.id);
     }
 
-    let candidates: Vec<String> = field.items.iter().map(|i| i.name.clone()).collect();
+    let candidates = ordered_candidates(&field.items, item_name);
     Err(not_found(
         ResolverKind::CustomFieldItem,
+        None,
         item_name,
         &candidates,
     ))
@@ -798,7 +833,7 @@ impl ResolverKind {
         }
     }
 
-    fn not_found_hint(self, candidates: &[String]) -> Option<String> {
+    fn not_found_hint(self, project: Option<&ProjectKey>, candidates: &[String]) -> Option<String> {
         if self == Self::Project {
             return Some(
                 "プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください"
@@ -812,6 +847,17 @@ impl ResolverKind {
         Some(match self {
             Self::Priority | Self::Resolution => format!("{}: {list}", self.label()),
             Self::CustomFieldItem => format!("この属性で指定できる値: {list}"),
+            Self::Assignee | Self::NotifyTarget => {
+                let mut hint = format!("このプロジェクトの{}: {list}", self.label());
+                if let Some(project) = project
+                    && candidates.len() > MAX_HINT_CANDIDATES
+                {
+                    hint.push_str(&format!(
+                        "。全員は baloma api /projects/{project}/users で確認できます"
+                    ));
+                }
+                hint
+            }
             _ => format!("このプロジェクトの{}: {list}", self.label()),
         })
     }
@@ -831,11 +877,16 @@ impl ResolverKind {
 }
 
 /// 名前が見つからないときのエラー。有効な候補をヒントに並べる
-pub(crate) fn not_found(kind: ResolverKind, name: &str, candidates: &[String]) -> BalomaError {
+pub(crate) fn not_found(
+    kind: ResolverKind,
+    project: Option<&ProjectKey>,
+    name: &str,
+    candidates: &[String],
+) -> BalomaError {
     BalomaError::new(
         ErrorKind::NotFound,
         format!("{}が見つかりません: {name}", kind.label()),
-        kind.not_found_hint(candidates),
+        kind.not_found_hint(project, candidates),
     )
 }
 
@@ -870,6 +921,7 @@ mod tests {
     fn not_found_puts_candidates_in_hint() {
         let err = not_found(
             ResolverKind::Status,
+            None,
             "対応中",
             &["未対応".to_string(), "処理中".to_string()],
         );
@@ -882,7 +934,7 @@ mod tests {
 
     #[test]
     fn project_not_found_has_fixed_hint_without_candidates() {
-        let err = not_found(ResolverKind::Project, "PROJ", &[]);
+        let err = not_found(ResolverKind::Project, None, "PROJ", &[]);
         assert_eq!(err.message, "プロジェクトが見つかりません: PROJ");
         assert_eq!(
             err.hint.as_deref(),
@@ -892,20 +944,86 @@ mod tests {
 
     #[test]
     fn not_found_omits_hint_without_candidates() {
-        let err = not_found(ResolverKind::Status, "対応中", &[]);
+        let err = not_found(ResolverKind::Status, None, "対応中", &[]);
         assert!(err.hint.is_none());
     }
 
     #[test]
     fn hint_truncates_many_candidates() {
         let candidates: Vec<String> = (1..=25).map(|i| format!("候補{i}")).collect();
-        let hint = not_found(ResolverKind::Assignee, "不明", &candidates)
+        let hint = not_found(ResolverKind::Assignee, None, "不明", &candidates)
             .hint
             .expect("expected hint");
         assert!(hint.contains("候補1"));
         assert!(hint.contains("候補20"));
         assert!(!hint.contains("候補21"));
         assert!(hint.contains("ほか 5 件"));
+    }
+
+    fn member(name: &str, user_id: &str) -> Member {
+        Member {
+            id: 1,
+            user_id: Some(user_id.to_string()),
+            name: name.to_string(),
+            unique_id: None,
+        }
+    }
+
+    #[test]
+    fn ordered_candidates_put_containing_names_first_and_keep_order() {
+        let items: Vec<Named> = ["未対応", "処理中 Alpha", "完了", "alpha 確認"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Named {
+                id: i as u64,
+                name: name.to_string(),
+            })
+            .collect();
+        assert_eq!(
+            ordered_candidates(&items, "ALPHA"),
+            ["処理中 Alpha", "alpha 確認", "未対応", "完了"]
+        );
+    }
+
+    #[test]
+    fn ordered_member_candidates_match_login_id_but_show_display_name() {
+        let members = vec![
+            member("田中 花子", "hanako"),
+            member("営業部佐藤", "sato.sales"),
+            member("佐藤 太郎", "taro"),
+            member("鈴木 一郎", "ichiro"),
+        ];
+        assert_eq!(
+            ordered_candidates(&members, "佐藤"),
+            ["営業部佐藤", "佐藤 太郎", "田中 花子", "鈴木 一郎"]
+        );
+        assert_eq!(
+            ordered_candidates(&members, "ICHI"),
+            ["鈴木 一郎", "田中 花子", "営業部佐藤", "佐藤 太郎"]
+        );
+    }
+
+    #[test]
+    fn assignee_hint_points_to_users_api_only_when_truncated() {
+        let project = ProjectKey::parse_relaxed("PROJ").unwrap();
+        let many: Vec<String> = (1..=21).map(|i| format!("候補{i}")).collect();
+        let hint = not_found(ResolverKind::Assignee, Some(&project), "不明", &many)
+            .hint
+            .expect("expected hint");
+        assert!(
+            hint.ends_with("、ほか 1 件。全員は baloma api /projects/PROJ/users で確認できます")
+        );
+
+        let few: Vec<String> = (1..=20).map(|i| format!("候補{i}")).collect();
+        let hint = not_found(ResolverKind::NotifyTarget, Some(&project), "不明", &few)
+            .hint
+            .expect("expected hint");
+        assert!(!hint.contains("baloma api"));
+
+        let hint = not_found(ResolverKind::Status, Some(&project), "不明", &many)
+            .hint
+            .expect("expected hint");
+        assert!(!hint.contains("baloma api"));
     }
 
     #[test]
