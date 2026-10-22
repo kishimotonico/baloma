@@ -6,7 +6,7 @@
 
 | ファイル | 中身 | 書くもの |
 |---|---|---|
-| `~/.config/baloma/credentials.toml` | スペースごとの API キー | `auth login` / `auth logout` |
+| `~/.config/baloma/credentials.toml` | スペースごとの API キーと使える場所 | `auth login` / `auth logout` |
 | `~/.config/baloma/config.toml`(グローバル設定) | 既定プロジェクト・完了扱いの状態・権限 | `permission edit`、手書き |
 | `.baloma.toml`(ローカル設定) | グローバル設定と同じ | `permission edit`、手書き(コミット可) |
 
@@ -14,6 +14,7 @@
 # ~/.config/baloma/credentials.toml(所有者のみ読み書き可)
 [spaces."acme.backlog.jp"]
 api_key = "yyyy"
+usable_in = ["/home/me/work/acme"]
 
 [spaces."myco.backlog.com"]
 api_key = "xxxx"
@@ -44,7 +45,7 @@ BALOMA_DEFAULT_PROJECT="CLIENT"
 - 設定ファイルに `url` や `api_key` は書けません。秘密を持つのは `credentials.toml` だけです
 - 知らないキーは、書いた場所によらず設定エラー(`config_invalid`)にします。古い書き方(`space_url` やトップレベルの `[permissions]` 表)を黙って無視すると、制限が知らないうちに外れるため
 - 設定ファイルには、`credentials.toml` にないスペースを書いても構いません。logout したあとや、環境変数だけで動かす CI でも、書いてある意味は変わりません
-- 環境変数 `BALOMA_SPACE_URL` と `BALOMA_API_KEY` は組で指定します(片方だけなら設定エラー、空文字は未指定と同じ)。指定すると `credentials.toml` の代わりに、そのスペース1つだけを使います。設定ファイルの `[spaces."<ホスト>"]` は URL のホストでそのまま当たるので、CI に `credentials.toml` は要りません
+- 環境変数 `BALOMA_SPACE_URL` と `BALOMA_API_KEY` は組で指定します(片方だけなら設定エラー、空文字は未指定と同じ)。指定すると `credentials.toml` の代わりに、そのスペース1つだけを使います(`usable_in` による制限もかかりません)。設定ファイルの `[spaces."<ホスト>"]` は URL のホストでそのまま当たるので、CI に `credentials.toml` は要りません
 - `BALOMA_DEFAULT_PROJECT` は設定ファイルの `default_project` より優先します
 
 このほか `BALOMA_LOG` でログレベルを変更できます(既定は `info`。詳細は [cli-design.md](cli-design.md) のログを参照)。
@@ -59,6 +60,15 @@ BALOMA_DEFAULT_PROJECT="CLIENT"
 - 正規化は1か所で行い、設定・キャッシュ・ログで同じ値を使います
 
 対象スペースの決め方(プロジェクトキーからの探索と `--space`)は [cli-design.md](cli-design.md) の「スペースの決め方」を参照してください。
+
+### 使える場所(usable_in)
+
+特定のリポジトリでしか扱わないスペースは、`credentials.toml` の `usable_in` に使える場所(ディレクトリ)を書きます。カレントディレクトリがどれかの配下にあるときだけ使えるスペースになり、外では未登録と同じ扱いです。`usable_in` がなければどこでも使えます。
+
+- パスは絶対パスで書く。比べるときはカレントディレクトリと両方のシンボリックリンクを解決する。存在しないパスは一致しないだけでエラーにしない
+- 空の配列や相対パスは設定エラー(`config_invalid`)
+- カレントディレクトリが分からないときは、`usable_in` のあるスペースは使えない扱いにする
+- 使える範囲を決めるのはリポジトリの外のファイルだけで、ローカル設定では広げられない(権限と同じ考え方)
 
 ### 解決
 
