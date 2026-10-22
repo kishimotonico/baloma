@@ -58,7 +58,9 @@ fn auth_status_with_env_shows_space_source_and_user() {
     );
     assert_eq!(
         String::from_utf8_lossy(&text.stdout),
-        format!("スペース: {host}\nAPIキー: 設定済み (環境変数)\nユーザー: 山田太郎 (yamada)\n")
+        format!(
+            "スペース: {host}\nAPIキー: 設定済み (環境変数)\n使える場所: どこでも\nこの場所で使える: はい\nユーザー: 山田太郎 (yamada)\n"
+        )
     );
 
     let json_output = baloma(&home)

@@ -115,12 +115,21 @@ struct CredentialsFile {
 #[serde(deny_unknown_fields)]
 struct CredentialsEntry {
     api_key: ApiKey,
+    usable_in: Option<Vec<PathBuf>>,
+}
+
+/// `credentials.toml` の1スペース分。
+#[derive(Debug, Clone)]
+pub(crate) struct FileCredential {
+    pub api_key: ApiKey,
+    /// 使える場所。`None` ならどこでも使える
+    pub usable_in: Option<Vec<PathBuf>>,
 }
 
 /// `credentials.toml` の中身(ホスト順)。ファイルがなければ空。環境変数は見ない。
 pub(crate) fn read_credentials_file(
     path: &Path,
-) -> Result<BTreeMap<SpaceHost, ApiKey>, BalomaError> {
+) -> Result<BTreeMap<SpaceHost, FileCredential>, BalomaError> {
     let Some(content) = read_optional_config(path, "認証情報ファイル")? else {
         return Ok(BTreeMap::new());
     };
@@ -139,7 +148,30 @@ pub(crate) fn read_credentials_file(
                     &format!("{host} の api_key が空です"),
                 ));
             }
-            Ok((host, entry.api_key))
+            if let Some(places) = &entry.usable_in {
+                if places.is_empty() {
+                    return Err(credentials_invalid(
+                        path,
+                        &format!("{host} の usable_in が空です"),
+                    ));
+                }
+                if let Some(place) = places.iter().find(|place| !place.is_absolute()) {
+                    return Err(credentials_invalid(
+                        path,
+                        &format!(
+                            "{host} の usable_in は絶対パスで書いてください: {}",
+                            place.display()
+                        ),
+                    ));
+                }
+            }
+            Ok((
+                host,
+                FileCredential {
+                    api_key: entry.api_key,
+                    usable_in: entry.usable_in,
+                },
+            ))
         })
         .collect()
 }
@@ -169,8 +201,91 @@ fn credentials_invalid(path: &Path, detail: &str) -> BalomaError {
             "認証情報ファイルの形式が不正です ({}): {detail}",
             path.display()
         ),
-        "`[spaces.\"<ホスト>\"]` の下に `api_key = \"...\"` の形で書いてください",
+        "`[spaces.\"<ホスト>\"]` の下に `api_key = \"...\"` の形で書いてください。`usable_in` を書くなら絶対パスの空でない配列にしてください",
     )
+}
+
+/// 登録したスペース1つ分。使える場所の判定結果を持つ。
+#[derive(Debug, Clone)]
+pub(crate) struct RegisteredSpace {
+    pub credential: SpaceCredential,
+    pub usable_in: Option<Vec<PathBuf>>,
+    pub usable_here: bool,
+}
+
+/// 登録したスペースを、使える場所の外も含めてすべて返す(ホスト順)。環境変数があればそのスペース
+/// 1つで、`usable_in` は関係ない。
+pub(crate) fn registered_spaces(
+    paths: &AppPaths,
+    env: &EnvVars,
+) -> Result<Vec<RegisteredSpace>, BalomaError> {
+    if let Some(credential) = env_credential(env)? {
+        return Ok(vec![RegisteredSpace {
+            credential,
+            usable_in: None,
+            usable_here: true,
+        }]);
+    }
+    let file = match &paths.credentials_file {
+        Some(path) => read_credentials_file(path)?,
+        None => BTreeMap::new(),
+    };
+    // 解決できないまま使えない扱いにすると、探索の送り先が変わりうるので失敗させる
+    let cwd = if file.values().any(|entry| entry.usable_in.is_some()) {
+        Some(resolved_cwd(paths)?)
+    } else {
+        None
+    };
+    file.into_iter()
+        .map(|(host, entry)| {
+            let usable_here = match (&entry.usable_in, &cwd) {
+                (Some(places), Some(cwd)) => is_under_any(places, cwd)?,
+                _ => true,
+            };
+            Ok(RegisteredSpace {
+                usable_here,
+                usable_in: entry.usable_in,
+                credential: SpaceCredential {
+                    host,
+                    api_key: entry.api_key,
+                    source: ConfigSource::File,
+                },
+            })
+        })
+        .collect()
+}
+
+fn resolved_cwd(paths: &AppPaths) -> Result<PathBuf, BalomaError> {
+    let cwd = paths.cwd.as_deref().ok_or_else(|| {
+        BalomaError::config_invalid(
+            "usable_in を判定できません: カレントディレクトリを取得できません",
+        )
+    })?;
+    dunce::canonicalize(cwd).map_err(|e| {
+        BalomaError::config_invalid(format!(
+            "usable_in を判定できません: カレントディレクトリを解決できません ({}): {e}",
+            cwd.display()
+        ))
+    })
+}
+
+/// 解決済みの `cwd` が `places` のどれかの配下(要素単位)にあるか。存在しないパスは一致しないだけで、
+/// それ以外の解決の失敗はエラー。
+fn is_under_any(places: &[PathBuf], cwd: &Path) -> Result<bool, BalomaError> {
+    for place in places {
+        match dunce::canonicalize(place) {
+            Ok(resolved) if cwd.starts_with(&resolved) => return Ok(true),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(BalomaError::config_invalid(format!(
+                    "usable_in のパスを解決できません ({}): {e}",
+                    place.display()
+                )));
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// 使えるスペースの認証情報。`auth` のコマンドはこれだけを使い、設定ファイルは読まない。
@@ -178,23 +293,11 @@ pub(crate) fn load_credentials(
     paths: &AppPaths,
     env: &EnvVars,
 ) -> Result<Credentials, BalomaError> {
-    if let Some(credential) = env_credential(env)? {
-        return Ok(Credentials {
-            spaces: vec![credential],
-        });
-    }
-    let file = match &paths.credentials_file {
-        Some(path) => read_credentials_file(path)?,
-        None => BTreeMap::new(),
-    };
     Ok(Credentials {
-        spaces: file
+        spaces: registered_spaces(paths, env)?
             .into_iter()
-            .map(|(host, api_key)| SpaceCredential {
-                host,
-                api_key,
-                source: ConfigSource::File,
-            })
+            .filter(|space| space.usable_here)
+            .map(|space| space.credential)
             .collect(),
     })
 }
@@ -514,6 +617,11 @@ fn git_root(start: &Path, has_git: &impl Fn(&Path) -> bool) -> Option<PathBuf> {
 /// git 管理下なら git のルート直下、git 管理外なら `None`。
 pub(crate) fn new_local_config_path(start: &Path) -> Option<PathBuf> {
     new_local_config_path_with(start, git_ancestor_marker)
+}
+
+/// `auth login` で「この場所」として登録するディレクトリ。git のルート、git 管理外なら `start`。
+pub(crate) fn login_place(start: &Path) -> PathBuf {
+    git_root(start, &git_ancestor_marker).unwrap_or_else(|| start.to_path_buf())
 }
 
 fn new_local_config_path_with(start: &Path, has_git: impl Fn(&Path) -> bool) -> Option<PathBuf> {
@@ -1213,5 +1321,262 @@ projects.CLIENT.permissions = ["comment:write"]
         let error =
             read_optional_config(&parent_file.join("config.toml"), "設定ファイル").unwrap_err();
         assert_eq!(error.code(), "config_invalid");
+    }
+}
+
+#[cfg(test)]
+mod usable_in_tests {
+    use super::*;
+
+    fn host(value: &str) -> SpaceHost {
+        SpaceHost::parse_config(value).unwrap()
+    }
+
+    fn paths_in(dir: &Path, cwd: Option<PathBuf>, credentials: &str) -> AppPaths {
+        let credentials_file = dir.join("credentials.toml");
+        fs::write(&credentials_file, credentials).unwrap();
+        AppPaths {
+            config_file: None,
+            credentials_file: Some(credentials_file),
+            cache_dir: None,
+            log_dir: None,
+            home: None,
+            cwd,
+        }
+    }
+
+    fn usable_hosts(paths: &AppPaths, env: &EnvVars) -> Vec<String> {
+        load_credentials(paths, env)
+            .unwrap()
+            .hosts()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn entry(usable_in: &[&Path]) -> String {
+        let places: Vec<String> = usable_in
+            .iter()
+            .map(|p| format!("{:?}", p.to_str().unwrap()))
+            .collect();
+        format!(
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"k\"\nusable_in = [{}]\n",
+            places.join(", ")
+        )
+    }
+
+    fn dirs(names: &[&str]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for name in names {
+            fs::create_dir_all(root.path().join(name)).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn usable_in_is_parsed() {
+        let dir = dirs(&[]);
+        let paths = paths_in(
+            dir.path(),
+            None,
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"k\"\nusable_in = [\"/a/b\", \"/c\"]\n",
+        );
+        let entries = read_credentials_file(paths.credentials_file.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            entries[&host("acme.backlog.jp")].usable_in,
+            Some(vec![PathBuf::from("/a/b"), PathBuf::from("/c")])
+        );
+    }
+
+    #[test]
+    fn empty_or_relative_usable_in_is_config_invalid() {
+        for value in ["[]", "[\"work/acme\"]", "[\"/abs\", \"\"]", "\"/abs\""] {
+            let dir = dirs(&[]);
+            let paths = paths_in(
+                dir.path(),
+                None,
+                &format!("[spaces.\"acme.backlog.jp\"]\napi_key = \"k\"\nusable_in = {value}\n"),
+            );
+            let error = load_credentials(&paths, &EnvVars::default()).unwrap_err();
+            assert_eq!(error.code(), "config_invalid", "{value}");
+            assert!(error.message.contains("credentials.toml"), "{value}");
+        }
+    }
+
+    #[test]
+    fn usable_inside_the_place_and_below_but_not_siblings() {
+        let root = dirs(&["a/acme/web", "a/acme2", "a/other"]);
+        let acme = root.path().join("a/acme");
+        let credentials = entry(&[&acme]);
+        for (cwd, expected) in [
+            ("a/acme", true),
+            ("a/acme/web", true),
+            ("a/acme2", false),
+            ("a/other", false),
+            ("a", false),
+        ] {
+            let paths = paths_in(root.path(), Some(root.path().join(cwd)), &credentials);
+            assert_eq!(
+                usable_hosts(&paths, &EnvVars::default()).len(),
+                usize::from(expected),
+                "{cwd}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_of_several_places_matches() {
+        let root = dirs(&["x", "y", "z"]);
+        let credentials = entry(&[&root.path().join("x"), &root.path().join("y")]);
+        let paths = paths_in(root.path(), Some(root.path().join("y")), &credentials);
+        assert_eq!(usable_hosts(&paths, &EnvVars::default()).len(), 1);
+        let paths = paths_in(root.path(), Some(root.path().join("z")), &credentials);
+        assert!(usable_hosts(&paths, &EnvVars::default()).is_empty());
+    }
+
+    #[test]
+    fn japanese_paths_are_compared() {
+        let root = dirs(&["案件/顧客A/src", "案件/顧客B"]);
+        let credentials = entry(&[&root.path().join("案件/顧客A")]);
+        let inside = paths_in(
+            root.path(),
+            Some(root.path().join("案件/顧客A/src")),
+            &credentials,
+        );
+        assert_eq!(usable_hosts(&inside, &EnvVars::default()).len(), 1);
+        let outside = paths_in(
+            root.path(),
+            Some(root.path().join("案件/顧客B")),
+            &credentials,
+        );
+        assert!(usable_hosts(&outside, &EnvVars::default()).is_empty());
+    }
+
+    #[test]
+    fn missing_place_does_not_match_and_is_not_an_error() {
+        let root = dirs(&["here"]);
+        let credentials = entry(&[&root.path().join("gone")]);
+        let paths = paths_in(root.path(), Some(root.path().join("here")), &credentials);
+        assert!(usable_hosts(&paths, &EnvVars::default()).is_empty());
+    }
+
+    #[test]
+    fn spaces_without_usable_in_are_usable_anywhere() {
+        let root = dirs(&["here"]);
+        let paths = paths_in(
+            root.path(),
+            Some(root.path().join("here")),
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"k\"\n",
+        );
+        assert_eq!(usable_hosts(&paths, &EnvVars::default()).len(), 1);
+    }
+
+    #[test]
+    fn unknown_cwd_fails_only_when_usable_in_exists() {
+        let root = dirs(&["p"]);
+        let paths = paths_in(root.path(), None, &entry(&[&root.path().join("p")]));
+        let error = load_credentials(&paths, &EnvVars::default()).unwrap_err();
+        assert_eq!(error.code(), "config_invalid");
+        assert!(error.message.contains("カレントディレクトリ"));
+
+        let paths = paths_in(
+            root.path(),
+            None,
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"k\"\n",
+        );
+        assert_eq!(usable_hosts(&paths, &EnvVars::default()).len(), 1);
+    }
+
+    #[test]
+    fn unresolvable_cwd_fails_when_usable_in_exists() {
+        let root = dirs(&["p"]);
+        let paths = paths_in(
+            root.path(),
+            Some(root.path().join("deleted")),
+            &entry(&[&root.path().join("p")]),
+        );
+        let error = load_credentials(&paths, &EnvVars::default()).unwrap_err();
+        assert!(error.message.contains("deleted"), "{}", error.message);
+    }
+
+    #[test]
+    fn env_pair_ignores_usable_in() {
+        let root = dirs(&["p", "q"]);
+        let paths = paths_in(root.path(), None, &entry(&[&root.path().join("p")]));
+        let env: EnvVars = [
+            (ENV_SPACE_URL, "https://env.backlog.com"),
+            (ENV_API_KEY, "k"),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(usable_hosts(&paths, &env), vec!["env.backlog.com"]);
+        let registered = registered_spaces(&paths, &env).unwrap();
+        assert!(registered[0].usable_here && registered[0].usable_in.is_none());
+    }
+
+    #[test]
+    fn registered_spaces_include_those_outside() {
+        let root = dirs(&["p", "q"]);
+        let paths = paths_in(
+            root.path(),
+            Some(root.path().join("q")),
+            &entry(&[&root.path().join("p")]),
+        );
+        let registered = registered_spaces(&paths, &EnvVars::default()).unwrap();
+        assert_eq!(registered.len(), 1);
+        assert!(!registered[0].usable_here);
+        assert!(registered[0].usable_in.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_resolved_on_both_sides() {
+        use std::os::unix::fs::symlink;
+        let root = dirs(&["real/acme/web"]);
+        symlink(root.path().join("real"), root.path().join("link")).unwrap();
+
+        // 登録パスがリンク、カレントが実体
+        let paths = paths_in(
+            root.path(),
+            Some(root.path().join("real/acme/web")),
+            &entry(&[&root.path().join("link/acme")]),
+        );
+        assert_eq!(usable_hosts(&paths, &EnvVars::default()).len(), 1);
+
+        // 登録パスが実体、カレントがリンク経由
+        let paths = paths_in(
+            root.path(),
+            Some(root.path().join("link/acme/web")),
+            &entry(&[&root.path().join("real/acme")]),
+        );
+        assert_eq!(usable_hosts(&paths, &EnvVars::default()).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unresolvable_place_other_than_not_found_fails() {
+        use std::os::unix::fs::symlink;
+        let root = dirs(&["here"]);
+        symlink(root.path().join("loop"), root.path().join("loop")).unwrap();
+        let paths = paths_in(
+            root.path(),
+            Some(root.path().join("here")),
+            &entry(&[&root.path().join("loop")]),
+        );
+        let error = load_credentials(&paths, &EnvVars::default()).unwrap_err();
+        assert_eq!(error.code(), "config_invalid");
+        assert!(error.message.contains("loop"), "{}", error.message);
+    }
+
+    #[test]
+    fn login_place_is_git_root_or_start() {
+        let root = dirs(&["repo/.git", "repo/src/deep", "plain/sub"]);
+        assert_eq!(
+            login_place(&root.path().join("repo/src/deep")),
+            root.path().join("repo")
+        );
+        assert_eq!(
+            login_place(&root.path().join("plain/sub")),
+            root.path().join("plain/sub")
+        );
     }
 }

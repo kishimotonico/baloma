@@ -172,6 +172,25 @@ pub(crate) fn auth_status_lines(statuses: &[SpaceStatus]) -> Vec<String> {
                 ConfigSource::File => "認証情報ファイル",
             }
         ));
+        lines.push(match &status.usable_in {
+            None => "使える場所: どこでも".to_string(),
+            Some(places) => format!(
+                "使える場所: {}",
+                places
+                    .iter()
+                    .map(|place| place.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        });
+        lines.push(format!(
+            "この場所で使える: {}",
+            if status.usable_here {
+                "はい"
+            } else {
+                "いいえ"
+            }
+        ));
         match &status.user {
             Ok(user) => lines.push(format!("ユーザー: {} ({})", user.name, user.display_id())),
             Err(error) => lines.push(format!(
