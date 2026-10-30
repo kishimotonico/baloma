@@ -58,7 +58,7 @@ async fn login(
     let here_place = if here {
         let cwd =
             env.paths.cwd.as_deref().ok_or_else(|| {
-                BalomaError::internal_error("カレントディレクトリを取得できません")
+                BalomaError::config_invalid("カレントディレクトリを取得できません")
             })?;
         Some(config::login_place(cwd))
     } else {
@@ -83,6 +83,9 @@ async fn login(
 
     config::save_credential(path, &host, &api_key, place.as_deref())?;
     output.note(format!("認証情報を保存しました: {}", path.display()));
+    if let Some(place) = &place {
+        output.note(format!("使える場所に加えました: {}", place.display()));
+    }
     if here && keeps_anywhere {
         output.note("どこでも使えるスペースなので、使える場所は変えていません");
     }

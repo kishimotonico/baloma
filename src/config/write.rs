@@ -39,11 +39,16 @@ pub(crate) fn save_credential(
 }
 
 fn add_usable_in(space: &mut dyn TableLike, place: &Path) -> Result<(), BalomaError> {
-    let place = place.to_string_lossy();
+    let place = place.to_str().ok_or_else(|| {
+        BalomaError::config_invalid(format!(
+            "UTF-8 でないパスは usable_in に保存できません: {}",
+            place.display()
+        ))
+    })?;
     if space.get("usable_in").is_none() {
         space.insert(
             "usable_in",
-            Item::Value(Value::from(toml_edit::Array::from_iter([place.as_ref()]))),
+            Item::Value(Value::from(toml_edit::Array::from_iter([place]))),
         );
         return Ok(());
     }
@@ -51,8 +56,8 @@ fn add_usable_in(space: &mut dyn TableLike, place: &Path) -> Result<(), BalomaEr
         .get_mut("usable_in")
         .and_then(Item::as_array_mut)
         .ok_or_else(|| BalomaError::config_invalid("usable_in が配列ではありません"))?;
-    if !array.iter().any(|item| item.as_str() == Some(&place)) {
-        array.push(place.as_ref());
+    if !array.iter().any(|item| item.as_str() == Some(place)) {
+        array.push(place);
     }
     Ok(())
 }
@@ -388,6 +393,20 @@ done_statuses = ["完了"]
 
         save_credential(&path, &acme(), &ApiKey::new("new"), None).unwrap();
         assert_eq!(usable().unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_credential_rejects_non_utf8_place_before_writing() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempdir();
+        let path = dir.path().join("credentials.toml");
+        let place = Path::new(std::ffi::OsStr::from_bytes(b"/work/\xff"));
+
+        let error = save_credential(&path, &acme(), &ApiKey::new("k"), Some(place)).unwrap_err();
+
+        assert_eq!(error.code(), "config_invalid");
+        assert!(!path.exists());
     }
 
     #[test]
