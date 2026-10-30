@@ -177,7 +177,7 @@ fn space_not_found(host: &SpaceHost, spaces: &[SpaceService]) -> BalomaError {
             "スペースが見つかりません: {host} (使えるスペース: {})",
             host_list(spaces)
         ),
-        Some("認証情報を登録したスペースを指定してください".to_string()),
+        Some("使えるスペースを指定してください".to_string()),
     )
     .with_reason(Reason::SpaceNotFound)
 }

@@ -4,6 +4,7 @@
 pub(crate) mod json;
 pub(crate) mod text;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -31,6 +32,8 @@ impl OutputFormat {
 pub(crate) struct SpaceStatus {
     pub host: SpaceHost,
     pub source: ConfigSource,
+    pub usable_in: Option<Vec<PathBuf>>,
+    pub usable_here: bool,
     pub user: Result<User, BalomaError>,
 }
 

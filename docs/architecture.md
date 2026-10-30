@@ -124,7 +124,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 
 ### config
 
-- 認証情報 `credentials.toml` と環境変数 `BALOMA_SPACE_URL` / `BALOMA_API_KEY` から、使えるスペースの一覧を作る。API キーは値と出どころ(ファイルか環境変数か)の組で持つ
+- 認証情報 `credentials.toml` と環境変数 `BALOMA_SPACE_URL` / `BALOMA_API_KEY` から、使えるスペースの一覧を作る。API キーは値と出どころ(ファイルか環境変数か)の組で持つ。`usable_in` とカレントディレクトリの照合はここだけで行い、サービス層は範囲外のスペースを知らない(`auth status` は照合前の一覧を使う)
 - グローバル設定 `config.toml` とローカル設定 `.baloma.toml` は同じ型で読み、層として重ねる。値の設定(`default_project`・`done_statuses`)は層×範囲の規則で解決し、権限は読み込んだファイルのパスと組の層として権限の層(permission)に渡す
 - スペースのホストの正規化は1か所(設定の検証、環境変数、`--space`、キャッシュ、ログで共通)で行う
 - ローカル設定はカレントディレクトリから親へ辿って探す。詳細は [config.md](config.md)

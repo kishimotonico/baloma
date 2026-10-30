@@ -39,6 +39,7 @@ url = "2.5.8"
 inquire = { version = "0.9.4", default-features = false, features = ["crossterm"] }
 pulldown-cmark = { version = "0.13.4", default-features = false }
 uuid = { version = "1.26.1", features = ["v4"] }
+dunce = "1.0.5"
 
 [dev-dependencies]
 httpmock = { version = "0.8.3", features = ["https"] }

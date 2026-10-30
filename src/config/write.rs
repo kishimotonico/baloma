@@ -13,12 +13,14 @@ use crate::permission::{Permission, PermissionTarget};
 use crate::secrets::ApiKey;
 use crate::space::SpaceHost;
 
-/// `auth login` の保存。`[spaces."<ホスト>"]` の `api_key` を書く(登録済みなら上書き)。
+/// `auth login` の保存。`[spaces."<ホスト>"]` の `api_key` を書く(登録済みなら上書き)。`here` があれば
+/// `usable_in` にその場所を加える(重複させない)。
 /// ほかのスペースやコメントはそのまま残す。ファイルは 0600、親ディレクトリは作るときだけ 0700 にする。
 pub(crate) fn save_credential(
     path: &Path,
     host: &SpaceHost,
     api_key: &ApiKey,
+    here: Option<&Path>,
 ) -> Result<(), BalomaError> {
     let mut doc = read_document(path, "認証情報ファイル", true)?.unwrap_or_default();
     let spaces = child_table(doc.as_table_mut(), "spaces", Some(implicit_table))?
@@ -30,7 +32,34 @@ pub(crate) fn save_credential(
         *new_value.decor_mut() = old.decor().clone();
     }
     space.insert("api_key", Item::Value(new_value));
+    if let Some(place) = here {
+        add_usable_in(space, place)?;
+    }
     write_private(&doc, path)
+}
+
+fn add_usable_in(space: &mut dyn TableLike, place: &Path) -> Result<(), BalomaError> {
+    let place = place.to_str().ok_or_else(|| {
+        BalomaError::config_invalid(format!(
+            "UTF-8 でないパスは usable_in に保存できません: {}",
+            place.display()
+        ))
+    })?;
+    if space.get("usable_in").is_none() {
+        space.insert(
+            "usable_in",
+            Item::Value(Value::from(toml_edit::Array::from_iter([place]))),
+        );
+        return Ok(());
+    }
+    let array = space
+        .get_mut("usable_in")
+        .and_then(Item::as_array_mut)
+        .ok_or_else(|| BalomaError::config_invalid("usable_in が配列ではありません"))?;
+    if !array.iter().any(|item| item.as_str() == Some(place)) {
+        array.push(place);
+    }
+    Ok(())
 }
 
 /// `auth logout` の保存。`[spaces."<ホスト>"]` の項目ごと消す。消したかどうかを返す。
@@ -295,14 +324,23 @@ done_statuses = ["完了"]
         let dir = tempdir();
         let path = dir.path().join("baloma").join("credentials.toml");
 
-        save_credential(&path, &acme(), &ApiKey::new("first")).unwrap();
-        save_credential(&path, &host("myco.backlog.com"), &ApiKey::new("other")).unwrap();
-        save_credential(&path, &acme(), &ApiKey::new("second")).unwrap();
+        save_credential(&path, &acme(), &ApiKey::new("first"), None).unwrap();
+        save_credential(
+            &path,
+            &host("myco.backlog.com"),
+            &ApiKey::new("other"),
+            None,
+        )
+        .unwrap();
+        save_credential(&path, &acme(), &ApiKey::new("second"), None).unwrap();
 
         let credentials = super::super::read_credentials_file(&path).unwrap();
         assert_eq!(credentials.len(), 2);
-        assert_eq!(credentials[&acme()].expose(), "second");
-        assert_eq!(credentials[&host("myco.backlog.com")].expose(), "other");
+        assert_eq!(credentials[&acme()].api_key.expose(), "second");
+        assert_eq!(
+            credentials[&host("myco.backlog.com")].api_key.expose(),
+            "other"
+        );
         let content = fs::read_to_string(&path).unwrap();
         assert!(
             content.contains("[spaces.\"acme.backlog.jp\"]"),
@@ -321,12 +359,74 @@ done_statuses = ["完了"]
         )
         .unwrap();
 
-        save_credential(&path, &acme(), &ApiKey::new("yyyy")).unwrap();
+        save_credential(&path, &acme(), &ApiKey::new("yyyy"), None).unwrap();
 
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.starts_with("# メモ\n"));
         assert!(content.contains("api_key = \"xxxx\" # 会社"));
         assert!(content.contains("api_key = \"yyyy\""));
+    }
+
+    #[test]
+    fn save_credential_here_adds_the_place_without_duplicates() {
+        let dir = tempdir();
+        let path = dir.path().join("credentials.toml");
+        let usable = || {
+            super::super::read_credentials_file(&path).unwrap()[&acme()]
+                .usable_in
+                .clone()
+        };
+        let key = ApiKey::new("k");
+
+        save_credential(&path, &acme(), &key, None).unwrap();
+        assert_eq!(usable(), None);
+
+        save_credential(&path, &acme(), &key, Some(Path::new("/work/案件"))).unwrap();
+        assert_eq!(usable(), Some(vec!["/work/案件".into()]));
+
+        save_credential(&path, &acme(), &key, Some(Path::new("/work/other"))).unwrap();
+        save_credential(&path, &acme(), &key, Some(Path::new("/work/other"))).unwrap();
+        assert_eq!(
+            usable(),
+            Some(vec!["/work/案件".into(), "/work/other".into()])
+        );
+
+        save_credential(&path, &acme(), &ApiKey::new("new"), None).unwrap();
+        assert_eq!(usable().unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_credential_rejects_non_utf8_place_before_writing() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempdir();
+        let path = dir.path().join("credentials.toml");
+        let place = Path::new(std::ffi::OsStr::from_bytes(b"/work/\xff"));
+
+        let error = save_credential(&path, &acme(), &ApiKey::new("k"), Some(place)).unwrap_err();
+
+        assert_eq!(error.code(), "config_invalid");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn save_credential_keeps_comments_around_usable_in() {
+        let dir = tempdir();
+        let path = dir.path().join("credentials.toml");
+        fs::write(
+            &path,
+            "[spaces.\"acme.backlog.jp\"]\napi_key = \"a\"\nusable_in = [\"/x\"] # 場所\n\n[spaces.\"myco.backlog.com\"]\napi_key = \"m\" # 会社\n",
+        )
+        .unwrap();
+
+        save_credential(&path, &acme(), &ApiKey::new("b"), Some(Path::new("/y"))).unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(
+            content.contains("usable_in = [\"/x\", \"/y\"] # 場所"),
+            "{content}"
+        );
+        assert!(content.contains("api_key = \"m\" # 会社"), "{content}");
     }
 
     #[test]
@@ -339,7 +439,7 @@ done_statuses = ["完了"]
         )
         .unwrap();
 
-        save_credential(&path, &acme(), &ApiKey::new("yyyy")).unwrap();
+        save_credential(&path, &acme(), &ApiKey::new("yyyy"), None).unwrap();
 
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains("api_key = \"yyyy\" # 本番"), "{content}");
@@ -356,7 +456,7 @@ done_statuses = ["完了"]
             let path = dir.path().join("credentials.toml");
             fs::write(&path, content).unwrap();
 
-            let error = save_credential(&path, &acme(), &ApiKey::new("new")).unwrap_err();
+            let error = save_credential(&path, &acme(), &ApiKey::new("new"), None).unwrap_err();
 
             assert_eq!(error.code(), "config_invalid");
             assert!(!error.message.contains("SECRET"), "{}", error.message);
@@ -374,8 +474,8 @@ done_statuses = ["完了"]
         let dir = tempdir();
         let path = dir.path().join("baloma").join("credentials.toml");
 
-        save_credential(&path, &acme(), &ApiKey::new("key")).unwrap();
-        save_credential(&path, &acme(), &ApiKey::new("key2")).unwrap();
+        save_credential(&path, &acme(), &ApiKey::new("key"), None).unwrap();
+        save_credential(&path, &acme(), &ApiKey::new("key2"), None).unwrap();
 
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
@@ -386,8 +486,8 @@ done_statuses = ["完了"]
     fn remove_credential_removes_only_the_host_entry() {
         let dir = tempdir();
         let path = dir.path().join("credentials.toml");
-        save_credential(&path, &acme(), &ApiKey::new("a")).unwrap();
-        save_credential(&path, &host("myco.backlog.com"), &ApiKey::new("m")).unwrap();
+        save_credential(&path, &acme(), &ApiKey::new("a"), None).unwrap();
+        save_credential(&path, &host("myco.backlog.com"), &ApiKey::new("m"), None).unwrap();
 
         assert!(remove_credential(&path, &acme()).unwrap());
 
@@ -415,7 +515,7 @@ done_statuses = ["完了"]
     fn remove_last_credential_leaves_loadable_file() {
         let dir = tempdir();
         let path = dir.path().join("credentials.toml");
-        save_credential(&path, &acme(), &ApiKey::new("a")).unwrap();
+        save_credential(&path, &acme(), &ApiKey::new("a"), None).unwrap();
 
         assert!(remove_credential(&path, &acme()).unwrap());
 
@@ -435,7 +535,7 @@ done_statuses = ["完了"]
         fs::write(&marker, "keep me").unwrap();
 
         // ディレクトリを認証情報ファイルとして読もうとして失敗する(既存の内容は保持される)
-        let error = save_credential(&path, &acme(), &ApiKey::new("key")).unwrap_err();
+        let error = save_credential(&path, &acme(), &ApiKey::new("key"), None).unwrap_err();
 
         assert_eq!(error.code(), "config_invalid");
         assert_eq!(fs::read_to_string(marker).unwrap(), "keep me");
