@@ -12,7 +12,7 @@ use std::future::Future;
 use std::path::Path;
 
 use crate::client::{BacklogClient, RateLimitNotice};
-use crate::config::{self, Settings};
+use crate::config::Settings;
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::input::MAX_COUNT;
 pub(crate) use crate::input::{Clearable, Count, Date, Hours};
@@ -102,7 +102,7 @@ impl Service {
         notice: RateLimitNotice,
     ) -> Result<Self, BalomaError> {
         if settings.credentials.spaces().is_empty() {
-            return Err(config::credentials_missing());
+            return Err(settings.credentials.none_usable_error());
         }
         let spaces = settings
             .credentials

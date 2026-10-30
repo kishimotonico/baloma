@@ -104,6 +104,9 @@ fn reason_hint(reason: &Reason, err: &BalomaError) -> String {
         Reason::SpaceRequired => {
             "--space <ホスト> を付けて対象のスペースを指定してください".to_string()
         }
+        Reason::NoUsableSpaceHere => {
+            "baloma auth status で使える場所を確認してください".to_string()
+        }
         Reason::SpaceNotFound => {
             "--space には使えるスペースのホストを指定してください。baloma auth status で確認できます"
                 .to_string()

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::environment::{AppPaths, EnvVars};
-use crate::error::BalomaError;
+use crate::error::{BalomaError, Reason};
 use crate::permission::{
     Layer, PermissionConfig, PermissionLayers, PermissionTarget, parse_permissions,
 };
@@ -62,9 +62,25 @@ pub(crate) struct SpaceCredential {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Credentials {
     spaces: Vec<SpaceCredential>,
+    /// `usable_in` の外で使えないスペースが登録されている
+    has_outside: bool,
 }
 
 impl Credentials {
+    /// 使えるスペースがないときのエラー。登録はあるが場所の外なら、その旨を伝える。
+    pub(crate) fn none_usable_error(&self) -> BalomaError {
+        if self.has_outside {
+            BalomaError::new(
+                crate::error::ErrorKind::ConfigMissing,
+                "この場所で使えるスペースがありません",
+                None,
+            )
+            .with_reason(Reason::NoUsableSpaceHere)
+        } else {
+            credentials_missing()
+        }
+    }
+
     pub(crate) fn spaces(&self) -> &[SpaceCredential] {
         &self.spaces
     }
@@ -272,11 +288,15 @@ fn resolved_cwd(paths: &AppPaths) -> Result<PathBuf, BalomaError> {
 /// 解決済みの `cwd` が `places` のどれかの配下(要素単位)にあるか。存在しないパスは一致しないだけで、
 /// それ以外の解決の失敗はエラー。
 fn is_under_any(places: &[PathBuf], cwd: &Path) -> Result<bool, BalomaError> {
+    let mut matched = false;
     for place in places {
         match dunce::canonicalize(place) {
-            Ok(resolved) if cwd.starts_with(&resolved) => return Ok(true),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(resolved) => matched |= cwd.starts_with(&resolved),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(e) => {
                 return Err(BalomaError::config_invalid(format!(
                     "usable_in のパスを解決できません ({}): {e}",
@@ -285,7 +305,7 @@ fn is_under_any(places: &[PathBuf], cwd: &Path) -> Result<bool, BalomaError> {
             }
         }
     }
-    Ok(false)
+    Ok(matched)
 }
 
 /// 使えるスペースの認証情報。`auth` のコマンドはこれだけを使い、設定ファイルは読まない。
@@ -293,12 +313,12 @@ pub(crate) fn load_credentials(
     paths: &AppPaths,
     env: &EnvVars,
 ) -> Result<Credentials, BalomaError> {
+    let (usable, outside): (Vec<_>, Vec<_>) = registered_spaces(paths, env)?
+        .into_iter()
+        .partition(|space| space.usable_here);
     Ok(Credentials {
-        spaces: registered_spaces(paths, env)?
-            .into_iter()
-            .filter(|space| space.usable_here)
-            .map(|space| space.credential)
-            .collect(),
+        spaces: usable.into_iter().map(|space| space.credential).collect(),
+        has_outside: !outside.is_empty(),
     })
 }
 
@@ -1565,6 +1585,31 @@ mod usable_in_tests {
         let error = load_credentials(&paths, &EnvVars::default()).unwrap_err();
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains("loop"), "{}", error.message);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unresolvable_place_fails_in_either_order_even_after_a_match() {
+        use std::os::unix::fs::symlink;
+        let root = dirs(&["here"]);
+        symlink(root.path().join("loop"), root.path().join("loop")).unwrap();
+        let here = root.path().join("here");
+        let looped = root.path().join("loop");
+        for places in [[&here, &looped], [&looped, &here]] {
+            let places = places.map(PathBuf::as_path);
+            let paths = paths_in(root.path(), Some(here.clone()), &entry(&places));
+            let error = load_credentials(&paths, &EnvVars::default()).unwrap_err();
+            assert_eq!(error.code(), "config_invalid");
+        }
+    }
+
+    #[test]
+    fn place_through_a_file_does_not_match_and_is_not_an_error() {
+        let root = dirs(&["here"]);
+        fs::write(root.path().join("file"), "").unwrap();
+        let credentials = entry(&[&root.path().join("file/sub")]);
+        let paths = paths_in(root.path(), Some(root.path().join("here")), &credentials);
+        assert!(usable_hosts(&paths, &EnvVars::default()).is_empty());
     }
 
     #[test]

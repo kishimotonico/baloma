@@ -157,6 +157,56 @@ fn env_pair_ignores_usable_in() {
 }
 
 #[test]
+fn all_spaces_outside_their_places_is_config_missing_with_its_own_message() {
+    let home = TestHome::new("usable_in_all_outside");
+    std::fs::create_dir_all(home.path().join("work/acme")).unwrap();
+    std::fs::create_dir_all(home.path().join("elsewhere")).unwrap();
+    home.write_credentials(&format!(
+        "[spaces.\"acme.backlog.jp\"]\napi_key = \"k\"\nusable_in = [{:?}]\n",
+        home.path().join("work/acme").to_str().unwrap(),
+    ));
+
+    let output = baloma(&home)
+        .current_dir(home.path().join("elsewhere"))
+        .args(["--json", "issue", "view", "PROJ-1"])
+        .output()
+        .unwrap();
+
+    let value: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(value["error"]["code"], "config_missing");
+    assert_eq!(
+        value["error"]["message"],
+        "この場所で使えるスペースがありません"
+    );
+    assert!(
+        value["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("baloma auth status")
+    );
+}
+
+#[test]
+fn no_registered_space_is_config_missing_asking_for_login() {
+    let home = TestHome::new("usable_in_unregistered");
+
+    let output = baloma(&home)
+        .args(["--json", "issue", "view", "PROJ-1"])
+        .output()
+        .unwrap();
+
+    let value: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(value["error"]["code"], "config_missing");
+    assert_eq!(value["error"]["message"], "スペースの認証情報が未設定です");
+    assert!(
+        value["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("baloma auth login")
+    );
+}
+
+#[test]
 fn invalid_usable_in_is_config_invalid() {
     let home = TestHome::new("usable_in_invalid");
     for value in ["[]", "[\"relative/path\"]"] {

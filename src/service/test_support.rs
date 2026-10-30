@@ -4,6 +4,7 @@ use httpmock::prelude::*;
 use serde_json::json;
 
 use super::*;
+use crate::config;
 use crate::error::{BalomaError, Reason};
 
 /// テスト用の課題キー(必ず妥当な形式なので unwrap してよい)。
