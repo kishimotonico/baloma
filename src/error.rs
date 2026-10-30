@@ -128,6 +128,8 @@ pub enum Reason {
     },
     /// 使えるスペースが複数あり、対象を決める手がかりがない
     SpaceRequired,
+    /// 登録したスペースはあるが、すべて `usable_in` の外にある
+    NoUsableSpaceHere,
     /// 指定されたスペースが使えるスペースにない
     SpaceNotFound,
     /// スペースの探索で、プロジェクト一覧を取得できなかった
