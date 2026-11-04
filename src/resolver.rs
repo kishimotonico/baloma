@@ -402,7 +402,7 @@ impl Resolver {
     async fn find<I, F>(
         &self,
         kind: ResolverKind,
-        project: Option<&ProjectKey>,
+        list_command: Option<&str>,
         query: &str,
         slot: impl Fn(&mut CacheData) -> &mut Slot<Vec<I>>,
         fetch: impl Fn() -> F,
@@ -425,7 +425,7 @@ impl Resolver {
             .collect();
         if matches.is_empty() {
             let candidates = ordered_candidates(&items, query);
-            return Err(not_found(kind, project, query, &candidates));
+            return Err(not_found(kind, list_command, query, &candidates));
         }
         tracing::debug!(source, matches = matches.len(), "resolved");
         Ok(matches)
@@ -654,10 +654,11 @@ impl Resolver {
             return self.resolve_myself_id().await;
         }
 
+        let list_command = format!("baloma api --space {} /projects/{project}/users", self.host);
         let found = self
             .find(
                 kind,
-                Some(project),
+                Some(&list_command),
                 name,
                 |data| &mut data.project(project).users,
                 || convert(self.client.get_project_users(project.as_str())),
@@ -833,7 +834,7 @@ impl ResolverKind {
         }
     }
 
-    fn not_found_hint(self, project: Option<&ProjectKey>, candidates: &[String]) -> Option<String> {
+    fn not_found_hint(self, list_command: Option<&str>, candidates: &[String]) -> Option<String> {
         if self == Self::Project {
             return Some(
                 "プロジェクトキーが正しいか、そのプロジェクトに参加しているかを確認してください"
@@ -844,22 +845,17 @@ impl ResolverKind {
             return None;
         }
         let list = format_candidates(candidates);
-        Some(match self {
+        let mut hint = match self {
             Self::Priority | Self::Resolution => format!("{}: {list}", self.label()),
             Self::CustomFieldItem => format!("この属性で指定できる値: {list}"),
-            Self::Assignee | Self::NotifyTarget => {
-                let mut hint = format!("このプロジェクトの{}: {list}", self.label());
-                if let Some(project) = project
-                    && candidates.len() > MAX_HINT_CANDIDATES
-                {
-                    hint.push_str(&format!(
-                        "。全員は baloma api /projects/{project}/users で確認できます"
-                    ));
-                }
-                hint
-            }
             _ => format!("このプロジェクトの{}: {list}", self.label()),
-        })
+        };
+        if let Some(command) = list_command
+            && candidates.len() > MAX_HINT_CANDIDATES
+        {
+            hint.push_str(&format!("。すべての候補は {command} で確認できます"));
+        }
+        Some(hint)
     }
 
     fn ambiguous_hint(self, candidates: &[String]) -> Option<String> {
@@ -876,17 +872,18 @@ impl ResolverKind {
     }
 }
 
-/// 名前が見つからないときのエラー。有効な候補をヒントに並べる
+/// 名前が見つからないときのエラー。有効な候補をヒントに並べ、省略したときは
+/// `list_command` があればすべての候補を見るコマンドを添える
 pub(crate) fn not_found(
     kind: ResolverKind,
-    project: Option<&ProjectKey>,
+    list_command: Option<&str>,
     name: &str,
     candidates: &[String],
 ) -> BalomaError {
     BalomaError::new(
         ErrorKind::NotFound,
         format!("{}が見つかりません: {name}", kind.label()),
-        kind.not_found_hint(project, candidates),
+        kind.not_found_hint(list_command, candidates),
     )
 }
 
@@ -1004,26 +1001,21 @@ mod tests {
     }
 
     #[test]
-    fn assignee_hint_points_to_users_api_only_when_truncated() {
-        let project = ProjectKey::parse_relaxed("PROJ").unwrap();
+    fn hint_adds_list_command_only_when_truncated() {
         let many: Vec<String> = (1..=21).map(|i| format!("候補{i}")).collect();
-        let hint = not_found(ResolverKind::Assignee, Some(&project), "不明", &many)
-            .hint
-            .expect("expected hint");
-        assert!(
-            hint.ends_with("、ほか 1 件。全員は baloma api /projects/PROJ/users で確認できます")
-        );
-
         let few: Vec<String> = (1..=20).map(|i| format!("候補{i}")).collect();
-        let hint = not_found(ResolverKind::NotifyTarget, Some(&project), "不明", &few)
-            .hint
-            .expect("expected hint");
-        assert!(!hint.contains("baloma api"));
+        let hint = |command, candidates: &[String]| {
+            not_found(ResolverKind::Assignee, command, "不明", candidates)
+                .hint
+                .expect("expected hint")
+        };
 
-        let hint = not_found(ResolverKind::Status, Some(&project), "不明", &many)
-            .hint
-            .expect("expected hint");
-        assert!(!hint.contains("baloma api"));
+        assert!(
+            hint(Some("baloma api /x"), &many)
+                .ends_with("、ほか 1 件。すべての候補は baloma api /x で確認できます")
+        );
+        assert!(!hint(Some("baloma api /x"), &few).contains("baloma api"));
+        assert!(!hint(None, &many).contains("baloma api"));
     }
 
     #[test]
@@ -1366,6 +1358,25 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.message, "担当者が見つかりません: 0123");
+    }
+
+    #[tokio::test]
+    async fn user_not_found_hint_lists_all_users_with_space() {
+        let server = MockServer::start();
+        let users: Vec<_> = (1..=21)
+            .map(|i| json!({"id": i, "userId": format!("user{i}"), "name": format!("ユーザー{i}")}))
+            .collect();
+        mock_get(&server, "projects/PROJ/users", json!(users));
+        let dir = tempfile::tempdir().unwrap();
+        let resolver = resolver(&server, &dir);
+
+        let err = resolver
+            .resolve_user_id(&pk("PROJ"), "不明", ResolverKind::NotifyTarget)
+            .await
+            .unwrap_err();
+        assert!(err.hint.unwrap().ends_with(
+            "すべての候補は baloma api --space test.backlog.jp /projects/PROJ/users で確認できます"
+        ));
     }
 
     #[tokio::test]
