@@ -38,7 +38,9 @@ baloma issue create --project PROJ --type タスク --summary "新機能の実�
 baloma issue create --project PROJ --type バグ --summary "ログインできない" \
   --body-file ./draft.md --priority 高 --assignee @me --field "環境=本番" --json
 baloma issue update PROJ-123 --status 処理中 --json
-baloma issue comment add PROJ-123 --body "再現手順を教えてください" --json
+# 本文の @名前 はメンションになる
+baloma issue comment add PROJ-123 --body "@佐藤 太郎 再現手順を教えてください" --json
+baloma issue comment edit PROJ-123 45678 --body-file ./fixed.md --json
 # 状態や担当者の変更とコメントは1回の update で
 baloma issue update PROJ-123 --status 処理済み --comment "修正しました。ご確認ください" --json
 baloma issue update PROJ-123 --assignee "佐藤 太郎" --due-date 2026-10-31 \

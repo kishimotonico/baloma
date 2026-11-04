@@ -84,7 +84,10 @@ async fn login(
     config::save_credential(path, &host, &api_key, place.as_deref())?;
     output.note(format!("認証情報を保存しました: {}", path.display()));
     if let Some(place) = &place {
-        output.note(format!("この場所で使えるようにしました: {}", place.display()));
+        output.note(format!(
+            "この場所で使えるようにしました: {}",
+            place.display()
+        ));
     }
     if here && keeps_anywhere {
         output.note("どこでも使えるスペースなので、使える場所は変えていません");
