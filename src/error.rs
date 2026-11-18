@@ -39,6 +39,7 @@ pub enum ErrorKind {
     ApiError,
     /// 引数のパースに失敗したとき(未知のフラグ、必須引数の欠落など)。
     UsageError,
+    FilterError,
     /// 端末からの人間の操作が必須のコマンドを、端末でない環境で実行したとき。
     TerminalRequired,
     /// 対話での編集を利用者が取りやめたとき(Esc、保存確認での No)。
@@ -77,6 +78,7 @@ impl ErrorKind {
             Self::RateLimited => ("rate_limited", 6),
             Self::ApiError => ("api_error", 7),
             Self::UsageError => ("usage_error", 2),
+            Self::FilterError => ("filter_error", 2),
             Self::TerminalRequired => ("terminal_required", 5),
             Self::Cancelled => ("cancelled", 1),
             Self::Interrupted => ("interrupted", 130),
@@ -230,6 +232,11 @@ impl BalomaError {
     /// 引数のパース失敗(clap のエラー)を JSON エラーとして返すためのコンストラクタ。
     pub fn usage_error(message: impl Into<String>, hint: Option<String>) -> Self {
         Self::new(ErrorKind::UsageError, message, hint)
+    }
+
+    /// `--jq` の式の実行失敗。
+    pub fn filter_error(message: impl Into<String>, hint: Option<String>) -> Self {
+        Self::new(ErrorKind::FilterError, message, hint)
     }
 
     pub fn cancelled() -> Self {
