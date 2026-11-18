@@ -25,6 +25,7 @@ baloma/
     │   ├── permission.rs #   permission show / edit
     │   ├── permission_edit.rs #   permission edit の対話(inquire の呼び出し)
     │   ├── stats.rs    #   stats コマンド
+    │   ├── written.rs  #   書き込みの結果の出力と、書き込んだあとの失敗(already_written)のメッセージ・ヒント・details
     │   └── hint.rs     #   エラーに CLI のオプション名やコマンド行を使った案内を付け直す
     ├── service/        # アプリケーションサービス層(各操作の本体。Service がスペースごとの SpaceService を持ち、impl を操作の種類ごとに分ける)
     │   ├── mod.rs      #   構築、権限定数、共通のエラー文脈
@@ -33,6 +34,7 @@ baloma/
     │   ├── comment.rs  #   コメントの一覧・追加・編集
     │   ├── attachment.rs #   添付の一覧・ダウンロード・アップロードと登録の確認
     │   ├── mention.rs  #   メンション変換と通知先の解決
+    │   ├── written.rs  #   書き込んだあとの問題と、送った値が応答に反映されたかの確認
     │   ├── export.rs   #   エクスポートの段取り(権限検査・並行取得・出力先の置換)
     │   └── api.rs      #   汎用 api コマンド
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
