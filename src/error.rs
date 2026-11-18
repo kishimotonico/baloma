@@ -47,6 +47,8 @@ pub enum ErrorKind {
     Interrupted,
     /// パイプの読み手が先に閉じたとき。メッセージを出さず終了コード 0 で静かに終わる。
     BrokenPipe,
+    /// 何かを書き込んだあとで失敗したとき。同じコマンドを再実行させない。
+    AlreadyWritten,
 }
 
 impl ErrorKind {
@@ -81,6 +83,7 @@ impl ErrorKind {
             Self::Cancelled => ("cancelled", 1),
             Self::Interrupted => ("interrupted", 130),
             Self::BrokenPipe => ("broken_pipe", 0),
+            Self::AlreadyWritten => ("already_written", 8),
         }
     }
 
@@ -272,6 +275,7 @@ mod tests {
             (ErrorKind::Interrupted, "interrupted", 130),
             (ErrorKind::TerminalRequired, "terminal_required", 5),
             (ErrorKind::BrokenPipe, "broken_pipe", 0),
+            (ErrorKind::AlreadyWritten, "already_written", 8),
         ];
         for (kind, code, exit_code) in cases {
             assert_eq!(kind.code(), code, "{kind:?}");
