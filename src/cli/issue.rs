@@ -6,7 +6,7 @@ use crate::environment::{AppPaths, Environment};
 use crate::error::BalomaError;
 use crate::mention::Unresolved;
 use crate::models::{Comment, IssueWithParent};
-use crate::output::{Meta, Output, json, text};
+use crate::output::{Meta, Output, json};
 use crate::service::{
     AttachAddInput, AttachmentDownloadInput, AttachmentListInput, AttachmentSelection, Clearable,
     CommentAddInput, CommentEditInput, CommentListInput, Count, CustomFieldAssignment, Date,
@@ -591,24 +591,14 @@ async fn list(args: ListArgs, env: &Environment, output: &Output) -> Result<(), 
         .await?;
 
     let space_url = service.space_url();
-    output.write(
+    output.write_json(
         Meta::page(result.issues.len(), result.has_more).in_space(Some(service.host())),
-        || {
-            result
-                .issues
-                .iter()
-                .map(|issue| json::IssueSummaryJson::new(issue, space_url))
-                .collect::<Vec<_>>()
-        },
-        || text::issue_list_lines(&result.issues),
-    )?;
-    if result.has_more {
-        output.text_note(format!(
-            "注記: {}件を表示しました。さらに課題があります。全件は --all を使ってください",
-            result.issues.len()
-        ));
-    }
-    Ok(())
+        result
+            .issues
+            .iter()
+            .map(|issue| json::IssueSummaryJson::new(issue, space_url))
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// `--parent` を指定した一覧の対象プロジェクト。親の課題キーが決める。
@@ -639,39 +629,34 @@ async fn view(args: ViewArgs, env: &Environment, output: &Output) -> Result<(), 
     let issue = service.get_issue(&args.issue_key).await?;
     let space_url = service.space_url();
 
-    output.write(
+    output.write_json(
         Meta::none().in_space(Some(service.host())),
-        || json::IssueJson::new(&issue, space_url),
-        || text::issue_view_lines(&issue, space_url),
+        json::IssueJson::new(&issue, space_url),
     )
 }
 
-/// 作成・更新した課題。テキストでは課題キーだけを出す
+/// 作成・更新した課題
 fn write_issue(
     output: &Output,
     issue: &IssueWithParent,
     service: &SpaceService,
 ) -> Result<(), BalomaError> {
-    let space_url = service.space_url();
-    output.write(
+    output.write_json(
         Meta::none().in_space(Some(service.host())),
-        || json::IssueJson::new(issue, space_url),
-        || vec![issue.issue.issue_key.to_string()],
+        json::IssueSummaryJson::new(issue, service.space_url()),
     )
 }
 
-/// 追加・編集したコメント。テキストではパーマリンクだけを出す
+/// 追加・編集したコメント
 fn write_comment(
     output: &Output,
     comment: &Comment,
     service: &SpaceService,
     issue_key: &IssueKey,
 ) -> Result<(), BalomaError> {
-    let space_url = service.space_url();
-    output.write(
+    output.write_json(
         Meta::none().in_space(Some(service.host())),
-        || json::CommentJson::new(comment, space_url, issue_key),
-        || vec![issue_key.comment_url(space_url, comment.id)],
+        json::CommentJson::new(comment, service.space_url(), issue_key),
     )
 }
 
@@ -752,39 +737,23 @@ async fn comment_list(
         .await?;
 
     let space_url = service.space_url();
-    output.write(
+    output.write_json(
         Meta::page(result.comments.len(), result.has_more)
             .omitted(result.omitted)
             .in_space(Some(service.host())),
-        || {
-            result
-                .comments
-                .iter()
-                .map(|comment| {
-                    let item = json::CommentJson::new(comment, space_url, &issue_key);
-                    if args.full {
-                        item.with_change_log(comment)
-                    } else {
-                        item
-                    }
-                })
-                .collect::<Vec<_>>()
-        },
-        || text::comment_list_lines(&result.comments, args.full),
-    )?;
-    if result.has_more {
-        output.text_note(format!(
-            "注記: {}件を表示しました。さらにコメントがあります。全件は --all を使ってください",
-            result.comments.len()
-        ));
-    }
-    if result.omitted > 0 {
-        output.text_note(format!(
-            "注記: 本文のないコメント(操作履歴)を{}件省きました。--full で変更内容つきで表示できます",
-            result.omitted
-        ));
-    }
-    Ok(())
+        result
+            .comments
+            .iter()
+            .map(|comment| {
+                let item = json::CommentJson::new(comment, space_url, &issue_key);
+                if args.full {
+                    item.with_change_log(comment)
+                } else {
+                    item
+                }
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 async fn comment_add(
@@ -886,16 +855,13 @@ async fn attach_list(
         })
         .await?;
 
-    output.write(
+    output.write_json(
         Meta::count(result.attachments.len()).in_space(Some(service.host())),
-        || {
-            result
-                .attachments
-                .iter()
-                .map(json::AttachmentJson::from)
-                .collect::<Vec<_>>()
-        },
-        || text::attachment_list_lines(&result.attachments),
+        result
+            .attachments
+            .iter()
+            .map(json::AttachmentJson::from)
+            .collect::<Vec<_>>(),
     )
 }
 
@@ -915,16 +881,13 @@ async fn attach_add(
         })
         .await?;
 
-    output.write(
+    output.write_json(
         Meta::count(result.files.len()).in_space(Some(service.host())),
-        || {
-            result
-                .files
-                .iter()
-                .map(json::AttachedFileJson::from)
-                .collect::<Vec<_>>()
-        },
-        || text::attached_file_lines(&result.files),
+        result
+            .files
+            .iter()
+            .map(json::AttachedFileJson::from)
+            .collect::<Vec<_>>(),
     )
 }
 
@@ -968,16 +931,13 @@ async fn issue_export(
         .all(|exported| Some(&exported.space) == first)
         .then_some(first)
         .flatten();
-    output.write(
+    output.write_json(
         Meta::count(result.exports.len()).in_space(single_space),
-        || {
-            result
-                .exports
-                .iter()
-                .map(json::ExportJson::from)
-                .collect::<Vec<_>>()
-        },
-        || text::export_lines(&result.exports),
+        result
+            .exports
+            .iter()
+            .map(json::ExportJson::from)
+            .collect::<Vec<_>>(),
     )
 }
 
@@ -1006,16 +966,13 @@ async fn attach_download(
         })
         .await?;
 
-    output.write(
+    output.write_json(
         Meta::count(result.files.len()).in_space(Some(service.host())),
-        || {
-            result
-                .files
-                .iter()
-                .map(json::DownloadedFileJson::from)
-                .collect::<Vec<_>>()
-        },
-        || text::downloaded_file_lines(&result.files),
+        result
+            .files
+            .iter()
+            .map(json::DownloadedFileJson::from)
+            .collect::<Vec<_>>(),
     )
 }
 

@@ -3,8 +3,8 @@ use httpmock::prelude::*;
 use serde_json::json;
 
 #[test]
-fn api_get_pretty_prints_json() {
-    let home = TestHome::new("api_get_pretty_prints_json");
+fn api_get_prints_json_on_one_line() {
+    let home = TestHome::new("api_get_prints_json_on_one_line");
     let server = common::start_mock_server();
 
     let users_mock = server.mock(|when, then| {
@@ -35,8 +35,9 @@ fn api_get_pretty_prints_json() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(parsed[0]["userId"], "admin");
-    // pretty-print なので改行が入る
-    assert!(stdout.contains('\n'));
+    // 整形せず、エンベロープにも包まず1行で出す
+    assert_eq!(stdout.trim_end().lines().count(), 1, "stdout: {stdout}");
+    assert!(parsed.is_array());
     users_mock.assert();
 }
 

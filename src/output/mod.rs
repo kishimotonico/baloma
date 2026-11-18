@@ -1,5 +1,5 @@
 //! CLI の表示層。結果は stdout、診断情報は stderr に出す。
-//! テキストの行は text、`--json` の `data` の型は json で組み立てる。
+//! テキストの行は text、JSON の `data` の型は json で組み立てる。
 
 pub(crate) mod json;
 pub(crate) mod text;
@@ -37,7 +37,7 @@ pub(crate) struct SpaceStatus {
     pub user: Result<User, BalomaError>,
 }
 
-/// `--json` の `meta`。一覧系は件数を、ページングするものは続きの有無も入れる
+/// JSON の `meta`。一覧系は件数を、ページングするものは続きの有無も入れる
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Meta {
@@ -111,6 +111,12 @@ struct ErrorBody<'a> {
     details: Option<&'a serde_json::Value>,
 }
 
+fn write_envelope<T: Serialize>(envelope: &SuccessEnvelope<T>) -> Result<(), BalomaError> {
+    let json = serde_json::to_string(envelope)
+        .map_err(|e| BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}")))?;
+    write_stdout_line(&json)
+}
+
 /// stdout へ1行書き出す。`baloma issue list | head` のように読み手が先に閉じた場合、
 /// `println!` はパニックするため、SIGPIPE 相当として静かに終了する。
 fn write_stdout_line(line: &str) -> Result<(), BalomaError> {
@@ -160,7 +166,7 @@ impl Output {
         Self { format }
     }
 
-    /// コマンドの結果を出す。`--json` なら `data` と `meta` のエンベロープで、
+    /// テキストと JSON を選べるコマンドの結果を出す。JSON なら `data` と `meta` のエンベロープで、
     /// テキストなら `text` の行を出す。使わない側は組み立てない。
     pub(crate) fn write<T: Serialize>(
         &self,
@@ -181,6 +187,11 @@ impl Output {
         self.write_with(meta, data, text, write_styled_stdout_line)
     }
 
+    /// JSON だけを出すコマンドの結果を、`data` と `meta` のエンベロープで1行に出す。
+    pub(crate) fn write_json<T: Serialize>(&self, meta: Meta, data: T) -> Result<(), BalomaError> {
+        write_envelope(&SuccessEnvelope { data, meta })
+    }
+
     fn write_with<T: Serialize>(
         &self,
         meta: Meta,
@@ -190,13 +201,7 @@ impl Output {
     ) -> Result<(), BalomaError> {
         match self.format {
             OutputFormat::Text => text().iter().try_for_each(|line| write_line(line)),
-            OutputFormat::Json => {
-                let envelope = SuccessEnvelope { data: data(), meta };
-                let json = serde_json::to_string_pretty(&envelope).map_err(|e| {
-                    BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}"))
-                })?;
-                write_stdout_line(&json)
-            }
+            OutputFormat::Json => self.write_json(meta, data()),
         }
     }
 
@@ -237,13 +242,6 @@ impl Output {
         eprintln!("{}", message.as_ref());
     }
 
-    /// テキスト出力のときだけ stderr に出す注記。`--json` では meta で伝える内容に使う
-    pub(crate) fn text_note(&self, message: impl AsRef<str>) {
-        if self.format == OutputFormat::Text {
-            self.note(message);
-        }
-    }
-
     /// client がレート制限で待機するときに、待機秒数を note として知らせる。
     pub(crate) fn rate_limit_notice(&self) -> RateLimitNotice {
         let output = self.clone();
@@ -264,7 +262,7 @@ impl Output {
         }
     }
 
-    /// api コマンドのレスポンス出力。JSON なら整形して、それ以外は生バイトのまま stdout へ。
+    /// api コマンドのレスポンス出力。JSON なら1行にして、それ以外は生バイトのまま stdout へ。
     pub(crate) fn write_api_response(&self, response: &ApiResponse) -> Result<(), BalomaError> {
         use std::io::IsTerminal;
 
@@ -275,7 +273,7 @@ impl Output {
         if response.is_json
             && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body)
         {
-            let json = serde_json::to_string_pretty(&value).map_err(|e| {
+            let json = serde_json::to_string(&value).map_err(|e| {
                 BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}"))
             })?;
             return write_stdout_line(&json);
