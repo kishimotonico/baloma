@@ -37,7 +37,7 @@ pub(crate) use issue::{
 };
 #[cfg(test)]
 pub(crate) use written::NotApplied;
-pub(crate) use written::{WriteFailure, WriteProblems};
+pub(crate) use written::{NotAppliedKind, WriteFailure, WriteProblems};
 
 /// 先頭 `count` 件を取得し、続きがあるかも調べる。`count + 1` 件を取得して判定し、
 /// 上限まで取得したときは `probe` で続きを別に確かめる。

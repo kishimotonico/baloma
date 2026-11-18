@@ -27,9 +27,20 @@ impl WriteProblems {
 /// 応答に反映されていなかった指定。値は出力の JSON と同じ形
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NotApplied {
+    pub kind: NotAppliedKind,
     pub field: String,
     pub requested: Value,
     pub actual: Value,
+}
+
+/// 反映されていなかった指定の種類。`field` は名前なので、同名のものと区別するのに使う
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotAppliedKind {
+    /// 課題の項目
+    Issue,
+    CustomField,
+    /// コメントの本文
+    CommentText,
 }
 
 #[derive(Debug)]
@@ -271,7 +282,12 @@ impl Expected {
 
     fn check(&self, issue: &IssueWithParent) -> Option<NotApplied> {
         let actual = self.field.value(issue);
+        let kind = match self.field {
+            IssueField::Custom(_) => NotAppliedKind::CustomField,
+            _ => NotAppliedKind::Issue,
+        };
         (!same(self.compare, &self.requested, &actual)).then(|| NotApplied {
+            kind,
             field: self.name.clone(),
             requested: self.requested.clone(),
             actual,
@@ -293,25 +309,27 @@ pub(super) fn text_not_applied(
     let requested = json!(requested);
     let actual = json!(actual);
     (!same(Compare::Text, &requested, &actual)).then(|| NotApplied {
+        kind: NotAppliedKind::CommentText,
         field: field.to_string(),
         requested,
         actual,
     })
 }
 
+fn is_assignee(item: &NotApplied) -> bool {
+    item.kind == NotAppliedKind::Issue && item.field == IssueField::Assignee.name()
+}
+
 /// ユーザーを指定した担当者が反映されなかったか
 pub(super) fn has_requested_user(not_applied: &[NotApplied]) -> bool {
     not_applied
         .iter()
-        .any(|item| item.field == IssueField::Assignee.name() && !item.requested.is_null())
+        .any(|item| is_assignee(item) && !item.requested.is_null())
 }
 
 /// 反映されなかった担当者の指定に、メンバーの一覧からユーザーの項目を補う
 pub(super) fn fill_requested_users(not_applied: &mut [NotApplied], members: &[Member]) {
-    for item in not_applied
-        .iter_mut()
-        .filter(|item| item.field == IssueField::Assignee.name())
-    {
+    for item in not_applied.iter_mut().filter(|item| is_assignee(item)) {
         let id = item.requested.get("id").and_then(Value::as_u64);
         if let Some(member) = members.iter().find(|m| Some(m.id) == id) {
             item.requested = json!({
@@ -497,26 +515,31 @@ mod tests {
             not_applied(&expected, &issue()),
             [
                 NotApplied {
+                    kind: NotAppliedKind::Issue,
                     field: "status".to_string(),
                     requested: json!({"id": 1, "name": "未対応"}),
                     actual: json!({"id": 2, "name": "処理中"}),
                 },
                 NotApplied {
+                    kind: NotAppliedKind::Issue,
                     field: "startDate".to_string(),
                     requested: json!("2026-08-01T00:00:00Z"),
                     actual: json!(null),
                 },
                 NotApplied {
+                    kind: NotAppliedKind::Issue,
                     field: "estimatedHours".to_string(),
                     requested: json!(null),
                     actual: json!(2.5),
                 },
                 NotApplied {
+                    kind: NotAppliedKind::Issue,
                     field: "assignee".to_string(),
                     requested: json!(null),
                     actual: json!({"id": 5, "userId": "sato", "uniqueId": null, "name": "佐藤"}),
                 },
                 NotApplied {
+                    kind: NotAppliedKind::CustomField,
                     field: "属性".to_string(),
                     requested: json!({"id": 4, "name": "検証"}),
                     actual: json!({"id": 3, "name": "本番"}),
@@ -560,6 +583,7 @@ mod tests {
         assert_eq!(
             text_not_applied("content", "a", None),
             Some(NotApplied {
+                kind: NotAppliedKind::CommentText,
                 field: "content".to_string(),
                 requested: json!("a"),
                 actual: json!(null),

@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::error::{BalomaError, ErrorKind};
 use crate::output::{Meta, Output, json};
-use crate::service::{IssueKey, ProjectKey, WriteFailure, WriteProblems};
+use crate::service::{IssueKey, NotAppliedKind, ProjectKey, WriteFailure, WriteProblems};
 
 /// コメント投稿後の添付漏れのヒントに付ける注記
 const AFTER_COMMENT_NOTE: &str = "(コメントには後から添付できないため、課題への添付になります)";
@@ -135,15 +135,20 @@ fn already_written(written: Written<'_>, problems: &WriteProblems) -> BalomaErro
             "指定した項目が反映されていません: {}",
             fields.join(", ")
         ));
-        let (comment, issue): (Vec<&str>, Vec<&str>) = fields
+        let has_comment = problems
+            .not_applied
             .iter()
-            .partition(|field| matches!(**field, "content" | "comment"));
-        if !issue.is_empty() {
+            .any(|item| item.kind == NotAppliedKind::CommentText);
+        let has_issue = problems
+            .not_applied
+            .iter()
+            .any(|item| item.kind != NotAppliedKind::CommentText);
+        if has_issue {
             hints.push(format!(
                 "反映されなかった項目は、スペースのプランで使えない項目でなければ baloma issue update {key} で指定し直してください"
             ));
         }
-        if !comment.is_empty() {
+        if has_comment {
             hints.push("コメントの本文は baloma issue comment edit で直してください".to_string());
         }
     }
@@ -223,6 +228,25 @@ mod tests {
     use super::*;
     use crate::service::NotApplied;
 
+    #[test]
+    fn custom_field_named_content_gets_the_issue_hint() {
+        let key = key();
+        let problems = WriteProblems {
+            not_applied: vec![NotApplied {
+                kind: NotAppliedKind::CustomField,
+                field: "content".to_string(),
+                requested: json!("a"),
+                actual: json!(null),
+            }],
+            ..WriteProblems::default()
+        };
+        let hint = already_written(Written::IssueUpdated(&key), &problems)
+            .hint
+            .unwrap();
+        assert!(hint.contains("baloma issue update PROJ-1"));
+        assert!(!hint.contains("comment edit"));
+    }
+
     fn key() -> IssueKey {
         "PROJ-1".parse().unwrap()
     }
@@ -232,6 +256,7 @@ mod tests {
         let key = key();
         let problems = WriteProblems {
             not_applied: vec![NotApplied {
+                kind: NotAppliedKind::Issue,
                 field: "startDate".to_string(),
                 requested: json!("2026-08-01T00:00:00Z"),
                 actual: json!(null),
