@@ -58,7 +58,7 @@ npx skills add kishimotonico/baloma
 スキルを使わない場合も、AGENTS.md や CLAUDE.md に一行あれば使えます。
 
 ```markdown
-Backlog の課題操作には baloma CLI を使う(常に --json を付ける)。使い方は baloma --help を参照。
+Backlog の課題操作には baloma CLI を使う。使い方は baloma --help を参照。
 ```
 
 ## ドキュメント
