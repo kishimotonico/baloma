@@ -52,7 +52,7 @@ baloma/
     ├── logging.rs      # ファイルログの初期化と古いログの削除
     ├── stats.rs        # リクエストログの集計
     ├── models.rs       # Backlog API のレスポンス型
-    ├── output/         # 出力の形式(text.rs: auth・permission・stats のテキストの行、json.rs: JSON の data の型)
+    ├── output/         # 出力の形式(text.rs: auth・permission・stats のテキストの行、json.rs: JSON の data の型、filter.rs: `--jq` の評価)
     └── export.rs       # エクスポートの出力(issue.md の整形、一時ディレクトリへの書き出しと出力先の置換)。service から呼ばれる
 ```
 
@@ -80,6 +80,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 | 非同期ユーティリティ | futures | 添付の並行ダウンロードなど、複数の Future の待ち合わせ |
 | HTTP | reqwest | 書き込み系は form(`application/x-www-form-urlencoded`)、添付アップロードは multipart。JSON はレスポンスの読み取りのみ |
 | シリアライズ | serde + serde_json | API レスポンスと JSON 出力 |
+| jq の式 | jaq-core / jaq-std / jaq-json | `--jq` の評価。jq の標準関数も使える。式は起動時に構文を確かめ、評価のたびにコンパイルする |
 | TOML | toml / toml_edit | 設定ファイルの読込 / 書き込み(コメントや対象外の記述を残す) |
 | エラー | thiserror | 単一の `BalomaError`(コード・メッセージ・ヒント・終了コードを持つ)に `Error` を導出する。終了コードをエラーの型から決めるため anyhow は使わず、型付きのまま伝播させる |
 | URL | url | スペース URL の検証と正規化、クエリ文字列の組み立て |

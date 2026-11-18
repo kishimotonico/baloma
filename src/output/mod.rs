@@ -1,8 +1,11 @@
 //! CLI の表示層。結果は stdout、診断情報は stderr に出す。
 //! テキストの行は text、JSON の `data` の型は json で組み立てる。
 
+mod filter;
 pub(crate) mod json;
 pub(crate) mod text;
+
+use filter::JqFilter;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -89,9 +92,9 @@ impl Meta {
 }
 
 #[derive(Serialize)]
-struct SuccessEnvelope<T: Serialize> {
+struct SuccessEnvelope<'a, T: Serialize> {
     data: T,
-    meta: Meta,
+    meta: &'a Meta,
 }
 
 #[derive(Serialize)]
@@ -111,10 +114,9 @@ struct ErrorBody<'a> {
     details: Option<&'a serde_json::Value>,
 }
 
-fn write_envelope<T: Serialize>(envelope: &SuccessEnvelope<T>) -> Result<(), BalomaError> {
-    let json = serde_json::to_string(envelope)
-        .map_err(|e| BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}")))?;
-    write_stdout_line(&json)
+fn envelope_json<T: Serialize>(envelope: &SuccessEnvelope<T>) -> Result<String, BalomaError> {
+    serde_json::to_string(envelope)
+        .map_err(|e| BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}")))
 }
 
 /// stdout へ1行書き出す。`baloma issue list | head` のように読み手が先に閉じた場合、
@@ -159,11 +161,83 @@ fn map_stdout_result(result: std::io::Result<()>) -> Result<(), BalomaError> {
 #[derive(Clone)]
 pub struct Output {
     format: OutputFormat,
+    jq: Option<JqFilter>,
+    /// 書き込みのコマンドか。`--jq` が失敗しても、書き込みの成功は失敗にしない
+    writes: bool,
 }
 
 impl Output {
     pub fn new(format: OutputFormat) -> Self {
-        Self { format }
+        Self {
+            format,
+            jq: None,
+            writes: false,
+        }
+    }
+
+    /// `--jq` の式を設定する。式の構文の誤りは `usage_error`。
+    pub fn with_jq(self, code: &str, writes: bool) -> Result<Self, BalomaError> {
+        Ok(Self {
+            jq: Some(JqFilter::parse(code)?),
+            writes,
+            ..self
+        })
+    }
+
+    /// stdout に出す JSON を1つ出す。`--jq` があれば式を当てて出す。
+    fn emit_json(&self, json: &str, meta: Option<&Meta>) -> Result<(), BalomaError> {
+        let Some(jq) = &self.jq else {
+            return write_stdout_line(json);
+        };
+        match jq.apply(json.as_bytes()) {
+            Ok(lines) => {
+                if let Some(meta) = meta {
+                    self.note_truncation(meta);
+                }
+                if lines.is_empty() {
+                    Ok(())
+                } else {
+                    write_stdout_line(&lines.join("\n"))
+                }
+            }
+            Err(message) => self.jq_failed(&message, || write_stdout_line(json)),
+        }
+    }
+
+    /// `--jq` の失敗を扱う。書き込みのあとなら警告して絞らない結果を出し、読み取りならエラーにする。
+    fn jq_failed(
+        &self,
+        message: &str,
+        unfiltered: impl FnOnce() -> Result<(), BalomaError>,
+    ) -> Result<(), BalomaError> {
+        if self.writes {
+            self.note(format!(
+                "警告: --jq の式を実行できなかったため、絞らない結果を出力しました。書き込みは成功しています: {message}"
+            ));
+            unfiltered()
+        } else {
+            Err(BalomaError::filter_error(
+                format!("--jq の式を実行できませんでした: {message}"),
+                Some(
+                    "式を当てる JSON の形を確認してください(--jq なしで出力を見られます)"
+                        .to_string(),
+                ),
+            ))
+        }
+    }
+
+    /// 続きや省いた分は絞った結果から見えなくなるので、stderr で知らせる。
+    fn note_truncation(&self, meta: &Meta) {
+        if meta.has_more == Some(true) {
+            self.note("注記: 続きがあります(meta.hasMore が true)。--jq の結果には含まれません");
+        }
+        if let Some(omitted) = meta.omitted_count
+            && omitted >= 1
+        {
+            self.note(format!(
+                "注記: 省いた項目が {omitted} 件あります(meta.omittedCount)。--jq の結果には含まれません"
+            ));
+        }
     }
 
     /// テキストと JSON を選べるコマンドの結果を出す。JSON なら `data` と `meta` のエンベロープで、
@@ -189,7 +263,8 @@ impl Output {
 
     /// JSON だけを出すコマンドの結果を、`data` と `meta` のエンベロープで1行に出す。
     pub(crate) fn write_json<T: Serialize>(&self, meta: Meta, data: T) -> Result<(), BalomaError> {
-        write_envelope(&SuccessEnvelope { data, meta })
+        let json = envelope_json(&SuccessEnvelope { data, meta: &meta })?;
+        self.emit_json(&json, Some(&meta))
     }
 
     fn write_with<T: Serialize>(
@@ -263,20 +338,47 @@ impl Output {
     }
 
     /// api コマンドのレスポンス出力。JSON なら1行にして、それ以外は生バイトのまま stdout へ。
+    /// `--jq` があれば JSON のレスポンスに式を当てる。
     pub(crate) fn write_api_response(&self, response: &ApiResponse) -> Result<(), BalomaError> {
-        use std::io::IsTerminal;
+        let json = if response.is_json {
+            serde_json::from_slice::<serde_json::Value>(&response.body).ok()
+        } else {
+            None
+        };
+
+        if let (Some(jq), Some(value)) = (&self.jq, &json) {
+            let compact = serde_json::to_string(value).map_err(|e| {
+                BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}"))
+            })?;
+            return match jq.apply(compact.as_bytes()) {
+                Ok(lines) if lines.is_empty() => Ok(()),
+                Ok(lines) => write_stdout_line(&lines.join("\n")),
+                Err(message) => self.jq_failed(&message, || write_stdout_line(&compact)),
+            };
+        }
+        if self.jq.is_some() {
+            return self.jq_failed("レスポンスが JSON ではありません", || {
+                self.write_api_raw(response)
+            });
+        }
 
         if response.body.is_empty() {
             return Ok(());
         }
-
-        if response.is_json
-            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body)
-        {
-            let json = serde_json::to_string(&value).map_err(|e| {
+        if let Some(value) = json {
+            let compact = serde_json::to_string(&value).map_err(|e| {
                 BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}"))
             })?;
-            return write_stdout_line(&json);
+            return write_stdout_line(&compact);
+        }
+        self.write_api_raw(response)
+    }
+
+    fn write_api_raw(&self, response: &ApiResponse) -> Result<(), BalomaError> {
+        use std::io::IsTerminal;
+
+        if response.body.is_empty() {
+            return Ok(());
         }
 
         if std::io::stdout().is_terminal() {

@@ -40,6 +40,9 @@ inquire = { version = "0.9.4", default-features = false, features = ["crossterm"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 uuid = { version = "1.26.1", features = ["v4"] }
 dunce = "1.0.5"
+jaq-core = "3.1.2"
+jaq-std = "3.0.4"
+jaq-json = "2.0.3"
 
 [dev-dependencies]
 httpmock = { version = "0.8.3", features = ["https"] }

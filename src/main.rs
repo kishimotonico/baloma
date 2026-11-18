@@ -17,7 +17,14 @@ async fn main() -> std::process::ExitCode {
 
     init_logging(cli.verbose, &env);
 
-    let output = Output::new(cli.output_format());
+    let output = match cli.output() {
+        Ok(output) => output,
+        Err(err) => {
+            logging::log_error(&err);
+            let _ = Output::new(OutputFormat::Json).write_error(&err);
+            return exit_code_from_i32(err.exit_code());
+        }
+    };
 
     async {
         logging::log_startup();

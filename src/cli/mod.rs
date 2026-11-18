@@ -38,6 +38,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub(crate) json: bool,
 
+    /// JSON を jq の式で絞って出力する(auth・permission・stats でも JSON を絞る)
+    #[arg(long, global = true, value_name = "式")]
+    pub(crate) jq: Option<String>,
+
     /// 詳細な診断ログを stderr に出力する
     #[arg(long, global = true)]
     pub verbose: bool,
@@ -73,7 +77,37 @@ impl Cli {
     pub fn output_format(&self) -> OutputFormat {
         match self.command {
             Command::Issue(_) | Command::Api(_) => OutputFormat::Json,
-            _ => OutputFormat::from_json_flag(self.json),
+            _ => OutputFormat::from_json_flag(self.json || self.jq.is_some()),
+        }
+    }
+
+    /// 出力先を組み立てる。`--jq` の式の誤りは、API を呼ぶ前にここで `usage_error` にする。
+    pub fn output(&self) -> Result<Output, BalomaError> {
+        let output = Output::new(self.output_format());
+        match &self.jq {
+            Some(code) => output.with_jq(code, self.writes()),
+            None => Ok(output),
+        }
+    }
+
+    /// Backlog に書き込むコマンドか
+    fn writes(&self) -> bool {
+        use issue::{AttachCommand, CommentCommand, IssueCommand};
+
+        match &self.command {
+            Command::Issue(args) => match &args.command {
+                IssueCommand::Create(_) | IssueCommand::Update(_) => true,
+                IssueCommand::Comment(comment) => {
+                    matches!(
+                        comment.command,
+                        CommentCommand::Add(_) | CommentCommand::Edit(_)
+                    )
+                }
+                IssueCommand::Attach(attach) => matches!(attach.command, AttachCommand::Add(_)),
+                _ => false,
+            },
+            Command::Api(args) => !matches!(args.method, api::HttpMethod::Get),
+            _ => false,
         }
     }
 }
@@ -238,12 +272,17 @@ fn subcommand_path<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 pub fn json_error_requested<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
     let mut json_flag = false;
     let mut command = None;
+    let mut skip_value = false;
     for arg in args {
         if arg == "--" {
             break;
         }
-        if arg == "--json" {
+        if std::mem::take(&mut skip_value) {
+            continue;
+        }
+        if arg == "--json" || arg == "--jq" || arg.starts_with("--jq=") {
             json_flag = true;
+            skip_value = arg == "--jq";
         } else if command.is_none() && !arg.starts_with('-') {
             command = Some(arg);
         }
@@ -383,5 +422,10 @@ mod tests {
         assert_eq!(format(&["baloma", "api", "/users"]), OutputFormat::Json);
         assert_eq!(format(&["baloma", "stats"]), OutputFormat::Text);
         assert_eq!(format(&["baloma", "stats", "--json"]), OutputFormat::Json);
+        assert_eq!(
+            format(&["baloma", "stats", "--jq", ".data"]),
+            OutputFormat::Json
+        );
+        assert!(json_error_requested(["--jq", ".x", "stats", "--bogus"]));
     }
 }
