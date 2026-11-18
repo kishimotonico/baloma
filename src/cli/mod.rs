@@ -34,7 +34,7 @@ const HELP_TEMPLATE: &str = "\
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// 機械可読な JSON 形式で出力する(エージェントからの利用では常に指定を推奨)
+    /// JSON 形式で出力する(issue と api は常に JSON なので指定は不要)
     #[arg(long, global = true)]
     pub(crate) json: bool,
 
@@ -69,8 +69,12 @@ pub(crate) enum Command {
 }
 
 impl Cli {
+    /// `issue` と `api` は JSON だけを出す。ほかは `--json` で JSON にする
     pub fn output_format(&self) -> OutputFormat {
-        OutputFormat::from_json_flag(self.json)
+        match self.command {
+            Command::Issue(_) | Command::Api(_) => OutputFormat::Json,
+            _ => OutputFormat::from_json_flag(self.json),
+        }
     }
 }
 
@@ -228,17 +232,27 @@ fn subcommand_path<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     path
 }
 
-/// argv に `--json` が含まれるかを判定する。`--` 以降(位置引数扱い)は見ない。
-pub fn json_flag_requested<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
+/// 引数のパースに失敗したとき、エラーを JSON で出すかを argv から判定する。
+/// `issue` と `api` は常に JSON、`auth`・`permission`・`stats` は `--json` があるとき。
+/// サブコマンドが決まらないときは false。`--` 以降(位置引数扱い)は見ない。
+pub fn json_error_requested<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut json_flag = false;
+    let mut command = None;
     for arg in args {
         if arg == "--" {
-            return false;
+            break;
         }
         if arg == "--json" {
-            return true;
+            json_flag = true;
+        } else if command.is_none() && !arg.starts_with('-') {
+            command = Some(arg);
         }
     }
-    false
+    match command {
+        Some("issue" | "api") => true,
+        Some("auth" | "permission" | "stats") => json_flag,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -341,9 +355,33 @@ mod tests {
     }
 
     #[test]
-    fn json_flag_requested_ignores_tokens_after_double_dash() {
-        assert!(json_flag_requested(["issue", "list", "--json"]));
-        assert!(!json_flag_requested(["issue", "view", "--", "--json"]));
-        assert!(!json_flag_requested(["issue", "list"]));
+    fn json_error_requested_follows_the_command_kind() {
+        // issue と api は常に JSON
+        assert!(json_error_requested(["issue", "list"]));
+        assert!(json_error_requested(["issue", "view", "--", "--json"]));
+        assert!(json_error_requested(["--verbose", "api", "--bogus"]));
+        // テキストのコマンドは --json があるときだけ
+        assert!(json_error_requested(["stats", "--json", "--bogus"]));
+        assert!(json_error_requested([
+            "--json", "auth", "status", "--bogus"
+        ]));
+        assert!(!json_error_requested(["stats", "--bogus"]));
+        assert!(!json_error_requested(["stats", "--", "--json"]));
+        // サブコマンドが決まらないときは clap 標準
+        assert!(!json_error_requested(["isue", "list", "--json"]));
+        assert!(!json_error_requested(["--json"]));
+        assert!(!json_error_requested(["--json", "--bogus"]));
+    }
+
+    #[test]
+    fn issue_and_api_always_output_json() {
+        let format = |args: &[&str]| parse_from(args).unwrap().0.output_format();
+        assert_eq!(
+            format(&["baloma", "issue", "view", "PROJ-1"]),
+            OutputFormat::Json
+        );
+        assert_eq!(format(&["baloma", "api", "/users"]), OutputFormat::Json);
+        assert_eq!(format(&["baloma", "stats"]), OutputFormat::Text);
+        assert_eq!(format(&["baloma", "stats", "--json"]), OutputFormat::Json);
     }
 }

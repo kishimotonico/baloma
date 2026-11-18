@@ -1,4 +1,4 @@
-//! Backlog API のレスポンス型。`--json` の出力の形は output::json で決める。
+//! Backlog API のレスポンス型。JSON の出力の形は output::json で決める。
 
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +131,7 @@ pub(crate) struct CustomFieldItem {
 /// 課題のカスタム属性の値。形は属性の種類で変わる(リスト系は `{id, name}` かその配列)
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CustomField {
+    pub id: u64,
     pub name: String,
     pub value: serde_json::Value,
 }
@@ -229,7 +230,6 @@ impl ChangeLogEntry {
             "limitDate" => "dueDate",
             "component" => "category",
             "version" => "versions",
-            "parentIssue" => "parent",
             other => other,
         }
     }
@@ -309,7 +309,7 @@ mod tests {
             ("version", "versions"),
             ("milestone", "milestone"),
             ("issueType", "issueType"),
-            ("parentIssue", "parent"),
+            ("parentIssue", "parentIssue"),
             ("status", "status"),
             ("estimatedHours", "estimatedHours"),
             ("カスタム項目", "カスタム項目"),

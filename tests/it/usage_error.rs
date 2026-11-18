@@ -26,20 +26,76 @@ fn unknown_flag_with_json_returns_usage_error_envelope() {
 }
 
 #[test]
-fn unknown_flag_without_json_uses_clap_human_output() {
-    let home = TestHome::new("unknown_flag_without_json_uses_clap_human_output");
+fn issue_and_api_usage_errors_are_json_without_the_flag() {
+    let home = TestHome::new("issue_and_api_usage_errors_are_json_without_the_flag");
+    for args in [
+        ["issue", "list", "--nonexistent"].as_slice(),
+        ["api", "--nonexistent"].as_slice(),
+    ] {
+        let output = baloma(&home)
+            .args(args)
+            .output()
+            .expect("baloma を実行できません");
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "stdout: {:?}", output.stdout);
+        let stderr = String::from_utf8(output.stderr).expect("stderr が UTF-8 ではありません");
+        let json: Value =
+            serde_json::from_str(stderr.trim()).expect("stderr が JSON ではありません");
+        assert_eq!(json["error"]["code"], "usage_error", "{args:?}");
+    }
+}
+
+#[test]
+fn text_command_usage_error_is_json_only_with_the_flag() {
+    let home = TestHome::new("text_command_usage_error_is_json_only_with_the_flag");
+    let run = |args: &[&str]| {
+        baloma(&home)
+            .args(args)
+            .output()
+            .expect("baloma を実行できません")
+    };
+
+    let output = run(&["stats", "--nonexistent"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty(), "stdout: {:?}", output.stdout);
+    let stderr = String::from_utf8(output.stderr).expect("stderr が UTF-8 ではありません");
+    assert!(stderr.contains("--nonexistent"));
+    // clap 既定の人間向け出力のままで、JSON にはしない
+    assert!(!stderr.trim_start().starts_with('{'));
+
+    let output = run(&["stats", "--json", "--nonexistent"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("stderr が UTF-8 ではありません");
+    let json: Value = serde_json::from_str(stderr.trim()).expect("stderr が JSON ではありません");
+    assert_eq!(json["error"]["code"], "usage_error");
+}
+
+#[test]
+fn unresolved_subcommand_uses_clap_output_even_with_json_flag() {
+    let home = TestHome::new("unresolved_subcommand_uses_clap_output_even_with_json_flag");
     let output = baloma(&home)
-        .args(["issue", "list", "--nonexistent"])
+        .args(["--json", "isue", "list"])
         .output()
         .expect("baloma を実行できません");
 
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty(), "stdout: {:?}", output.stdout);
-
     let stderr = String::from_utf8(output.stderr).expect("stderr が UTF-8 ではありません");
-    assert!(stderr.contains("--nonexistent"));
-    // clap 既定の人間向け出力のままで、JSON エンベロープにはしない
     assert!(!stderr.trim_start().starts_with('{'));
+}
+
+#[test]
+fn text_command_error_is_one_line_and_json_error_follows_the_flag() {
+    let home = TestHome::new("text_command_error_is_one_line_and_json_error_follows_the_flag");
+    let output = baloma(&home)
+        .args(["stats", "--since", "week"])
+        .output()
+        .expect("baloma を実行できません");
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("stderr が UTF-8 ではありません");
+    assert!(stderr.starts_with("エラー: 期間の書式が不正です: week"));
+    assert_eq!(stderr.trim_end().lines().count(), 1, "stderr: {stderr}");
 }
 
 #[test]
@@ -57,10 +113,10 @@ fn help_flag_exits_zero_regardless_of_json_handling_changes() {
 #[test]
 fn json_flag_after_double_dash_is_not_treated_as_json_output() {
     let home = TestHome::new("json_flag_after_double_dash_is_not_treated_as_json_output");
-    // `issue view` は課題キーを1つだけ取るので、`--` の後ろの余分な位置引数がエラーになる。
+    // `stats` は位置引数を取らないので、`--` の後ろの引数がエラーになる。
     // ここでの `--json` は値として渡されているだけで、--json オプションとしては扱われない。
     let output = baloma(&home)
-        .args(["issue", "view", "--", "PROJ-1", "--json"])
+        .args(["stats", "--", "--json"])
         .output()
         .expect("baloma を実行できません");
 
