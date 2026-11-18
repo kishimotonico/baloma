@@ -1,7 +1,6 @@
 //! 下位層のエラーに、CLI のオプション名やコマンド行を使った案内を付け直す。
 
 use crate::error::{BalomaError, ErrorKind, Reason};
-use crate::service::AFTER_COMMENT_NOTE;
 
 pub(super) fn with_cli_hint(err: BalomaError) -> BalomaError {
     let hint = match err.reason() {
@@ -62,29 +61,6 @@ fn reason_hint(reason: &Reason, err: &BalomaError) -> String {
         }
         Reason::NoCommentEdit => {
             "--body、--body-file、--notify のいずれかを指定してください".to_string()
-        }
-        Reason::CommentNotifyFailed => {
-            let retry = "--notify だけを指定して comment edit を再実行してください";
-            if err.kind == ErrorKind::Forbidden {
-                format!("お知らせを追加する権限がありません。{retry}")
-            } else {
-                retry.to_string()
-            }
-        }
-        Reason::ParentKeyUnresolved { issue_key } => format!(
-            "更新は再実行せず、baloma issue view {issue_key} で結果を確認してください"
-        ),
-        Reason::AttachmentNotRegistered {
-            issue_key,
-            after_comment,
-        } => {
-            let mut hint = format!(
-                "元のコマンドは再実行せず、未登録のファイルだけを `baloma issue attach add {issue_key} <ファイル>` で添付し直してください"
-            );
-            if *after_comment {
-                hint.push_str(AFTER_COMMENT_NOTE);
-            }
-            hint
         }
         Reason::LocalLayerUnavailable => {
             "git リポジトリの中で実行するか、--global でグローバル設定を編集してください"
@@ -155,20 +131,6 @@ mod tests {
     }
 
     #[test]
-    fn attachment_not_registered_names_attach_add_command() {
-        let err = BalomaError::invalid_request("msg", None).with_reason(
-            Reason::AttachmentNotRegistered {
-                issue_key: "PROJ-1".to_string(),
-                after_comment: true,
-            },
-        );
-        let hint = hint_of(err);
-        assert!(hint.contains("再実行せず"));
-        assert!(hint.contains("`baloma issue attach add PROJ-1 <ファイル>`"));
-        assert!(hint.ends_with("(コメントには後から添付できないため、課題への添付になります)"));
-    }
-
-    #[test]
     fn space_errors_point_to_the_space_option() {
         let err = BalomaError::new(ErrorKind::SpaceRequired, "msg", Some("neutral".to_string()))
             .with_reason(Reason::SpaceRequired);
@@ -212,15 +174,5 @@ mod tests {
             )
         );
         assert!(hint_of(failed(ErrorKind::ApiError, None)).starts_with("--space <ホスト>"));
-    }
-
-    #[test]
-    fn comment_notify_failure_keeps_permission_note() {
-        let err = BalomaError::new(ErrorKind::Forbidden, "msg", None)
-            .with_reason(Reason::CommentNotifyFailed);
-        assert_eq!(
-            hint_of(err),
-            "お知らせを追加する権限がありません。--notify だけを指定して comment edit を再実行してください"
-        );
     }
 }

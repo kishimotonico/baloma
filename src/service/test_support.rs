@@ -5,7 +5,6 @@ use serde_json::json;
 
 use super::*;
 use crate::config;
-use crate::error::{BalomaError, Reason};
 
 /// テスト用の課題キー(必ず妥当な形式なので unwrap してよい)。
 pub(super) fn ik(s: &str) -> IssueKey {
@@ -288,14 +287,4 @@ pub(super) fn create_input(fields: IssueFields) -> IssueCreateInput {
         priority: None,
         fields,
     }
-}
-
-pub(super) fn assert_attach_retry_hint(err: &BalomaError, issue_key: &str) {
-    let hint = err.hint.as_deref().unwrap();
-    assert!(hint.contains("再実行せず"));
-    assert!(hint.contains(&format!("課題 {issue_key} に添付し直してください")));
-    assert!(matches!(
-        err.reason(),
-        Some(Reason::AttachmentNotRegistered { issue_key: key, .. }) if key == issue_key
-    ));
 }

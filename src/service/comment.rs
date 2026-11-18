@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use super::attachment::validate_attachment_files;
-use super::attachment::{AttachmentOperation, not_registered};
+use super::attachment::{missing_comment_attachments, validate_attachment_files};
+use super::written::{WriteFailure, WriteProblems, text_not_applied};
 use super::{
     ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, SpaceService,
     fetch_first,
@@ -26,24 +26,6 @@ impl SpaceService {
             self.with_issue_context(err, issue_key)
         }
     }
-}
-
-/// 本文の更新後にお知らせの追加が失敗したとき、本文が更新済みであることを伝える。
-/// kind・終了コード・API の詳細は元のエラーのまま
-fn after_body_updated(err: BalomaError) -> BalomaError {
-    let message = if err.kind == ErrorKind::NetworkError {
-        "本文は更新しましたが、お知らせの追加に失敗した可能性があります"
-    } else {
-        "本文は更新しましたが、お知らせの追加に失敗しました"
-    };
-    let retry = "本文は変えずに、通知先の追加だけをやり直してください";
-    let hint = if err.kind == ErrorKind::Forbidden {
-        format!("お知らせを追加する権限がありません。{retry}")
-    } else {
-        retry.to_string()
-    };
-    err.with_message_and_hint(message, Some(hint))
-        .with_reason(Reason::CommentNotifyFailed)
 }
 
 #[derive(Debug, Clone)]
@@ -95,17 +77,19 @@ pub(crate) struct CommentEditInput {
     pub no_mention: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct CommentEditResult {
     pub comment: Comment,
     pub unresolved_mentions: Vec<Unresolved>,
+    pub problems: WriteProblems,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct CommentAddResult {
     pub comment: Comment,
     pub issue_key: IssueKey,
     pub unresolved_mentions: Vec<Unresolved>,
+    pub problems: WriteProblems,
 }
 
 impl SpaceService {
@@ -221,28 +205,13 @@ impl SpaceService {
             .await
             .map_err(|err| self.with_issue_context(err, &issue_key))?;
 
-        // changeLog にはサイズがないので、ファイル名で1対1に消し込む
-        let mut remaining = comment.attachments().map(|a| &a.name).collect::<Vec<_>>();
-        let missing: Vec<String> = uploaded
-            .iter()
-            .filter(
-                |file| match remaining.iter().position(|name| **name == file.name) {
-                    Some(index) => {
-                        remaining.remove(index);
-                        false
-                    }
-                    None => true,
-                },
-            )
-            .map(|file| file.name.clone())
-            .collect();
-        if !missing.is_empty() {
-            return Err(not_registered(
-                AttachmentOperation::CommentAdded,
-                &issue_key,
-                &missing,
-            ));
-        }
+        let problems = WriteProblems {
+            not_applied: text_not_applied("content", &write.content, comment.content.as_deref())
+                .into_iter()
+                .collect(),
+            not_registered: missing_comment_attachments(&uploaded, &comment),
+            failures: Vec::new(),
+        };
 
         tracing::debug!(
             comment_id = comment.id,
@@ -253,6 +222,7 @@ impl SpaceService {
             comment,
             issue_key,
             unresolved_mentions,
+            problems,
         })
     }
 
@@ -281,6 +251,7 @@ impl SpaceService {
         };
 
         let body_updated = input.content.is_some();
+        let mut problems = WriteProblems::default();
         let (comment, unresolved_mentions) = match input.content {
             Some(content) => {
                 let (content, unresolved) = self
@@ -291,6 +262,11 @@ impl SpaceService {
                     .update_comment_content(&issue_key, input.comment_id, &content)
                     .await
                     .map_err(|err| self.with_comment_edit_context(err, &issue_key))?;
+                problems.not_applied.extend(text_not_applied(
+                    "content",
+                    &content,
+                    comment.content.as_deref(),
+                ));
                 (comment, unresolved)
             }
             None => {
@@ -312,22 +288,25 @@ impl SpaceService {
         let comment = if new_notify_ids.is_empty() {
             comment
         } else {
-            self.client
+            match self
+                .client
                 .add_comment_notification(&issue_key, input.comment_id, &new_notify_ids)
                 .await
-                .map_err(|err| {
-                    if body_updated {
-                        after_body_updated(err)
-                    } else {
-                        self.with_comment_edit_context(err, &issue_key)
-                    }
-                })?
+            {
+                Ok(notified) => notified,
+                Err(err) if body_updated => {
+                    problems.failures.push(WriteFailure::Notify(err));
+                    comment
+                }
+                Err(err) => return Err(self.with_comment_edit_context(err, &issue_key)),
+            }
         };
 
         tracing::debug!(comment_id = input.comment_id, "comment edited");
         Ok(CommentEditResult {
             comment,
             unresolved_mentions,
+            problems,
         })
     }
 }
@@ -709,7 +688,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn add_comment_rejects_silent_attachment_failure() {
+    async fn add_comment_reports_silent_attachment_failure() {
         let server = MockServer::start();
         let service = service_for(&server);
         let dir = tempfile::tempdir().unwrap();
@@ -740,7 +719,7 @@ mod tests {
             }));
         });
 
-        let err = service
+        let result = service
             .add_comment(CommentAddInput {
                 issue_key: ik("PROJ-123"),
                 content: "添付します".to_string(),
@@ -749,21 +728,37 @@ mod tests {
                 no_mention: false,
             })
             .await
-            .unwrap_err();
+            .unwrap();
 
-        assert_eq!(err.kind, ErrorKind::InvalidRequest);
-        assert!(
-            err.message
-                .contains("課題 PROJ-123 へのコメントは投稿しましたが")
-        );
-        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
-        assert_attach_retry_hint(&err, "PROJ-123");
-        assert!(
-            err.hint
-                .as_deref()
-                .unwrap()
-                .contains("コメントには後から添付できない")
-        );
+        assert_eq!(result.comment.id, 67890);
+        assert_eq!(result.problems.not_registered, ["shot.png"]);
+        assert!(result.problems.not_applied.is_empty());
+    }
+
+    #[tokio::test]
+    async fn add_comment_reports_content_not_applied() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        server.mock(|when, then| {
+            when.method(POST).path("/api/v2/issues/PROJ-123/comments");
+            then.status(200).json_body(comment_response(1, "別の本文"));
+        });
+
+        let result = service
+            .add_comment(CommentAddInput {
+                issue_key: ik("PROJ-123"),
+                content: "送った本文".to_string(),
+                attachment_paths: vec![],
+                notify: vec![],
+                no_mention: true,
+            })
+            .await
+            .unwrap();
+
+        let item = &result.problems.not_applied[0];
+        assert_eq!(item.field, "content");
+        assert_eq!(item.requested, json!("送った本文"));
+        assert_eq!(item.actual, json!("別の本文"));
     }
 
     #[tokio::test]
@@ -1075,22 +1070,19 @@ mod tests {
             }));
         });
 
-        let err = service
+        let result = service
             .edit_comment(edit_input(Some("修正後"), &["sato"]))
             .await
-            .unwrap_err();
+            .unwrap();
 
-        assert_eq!(err.kind, ErrorKind::BacklogInternalError);
-        assert_eq!(
-            err.message,
-            "本文は更新しましたが、お知らせの追加に失敗しました"
-        );
-        assert_eq!(
-            err.hint.as_deref(),
-            Some("本文は変えずに、通知先の追加だけをやり直してください")
-        );
-        assert_eq!(err.reason(), Some(&Reason::CommentNotifyFailed));
-        assert_eq!(err.errors.as_ref().unwrap()[0].message, "boom");
+        assert_eq!(result.comment.content.as_deref(), Some("修正後"));
+        match result.problems.failures.as_slice() {
+            [WriteFailure::Notify(err)] => {
+                assert_eq!(err.kind, ErrorKind::BacklogInternalError);
+                assert_eq!(err.errors.as_ref().unwrap()[0].message, "boom");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -1112,20 +1104,41 @@ mod tests {
             }));
         });
 
-        let err = service
+        let result = service
             .edit_comment(edit_input(Some("修正後"), &["sato"]))
             .await
-            .unwrap_err();
+            .unwrap();
 
-        assert_eq!(err.kind, ErrorKind::Forbidden);
-        assert!(err.message.starts_with("本文は更新しました"));
-        assert!(
-            err.hint
-                .as_deref()
-                .unwrap()
-                .starts_with("お知らせを追加する権限がありません。")
-        );
-        assert_eq!(err.reason(), Some(&Reason::CommentNotifyFailed));
+        assert!(matches!(
+            result.problems.failures.as_slice(),
+            [WriteFailure::Notify(err)] if err.kind == ErrorKind::Forbidden
+        ));
+    }
+
+    #[tokio::test]
+    async fn edit_comment_notification_failure_without_body_is_plain_error() {
+        let server = MockServer::start();
+        notify_user_mocks(&server);
+        let service = service_for(&server);
+
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments/456");
+            then.status(200).json_body(comment_response(456, "本文"));
+        });
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments/456/notifications");
+            then.status(500).json_body(json!({
+                "errors": [{"message": "boom", "code": 1, "errorInfo": "", "moreInfo": ""}]
+            }));
+        });
+
+        let err = service
+            .edit_comment(edit_input(None, &["sato"]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::BacklogInternalError);
     }
 
     #[tokio::test]

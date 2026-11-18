@@ -1191,6 +1191,32 @@ fn write_project_mocks(server: &MockServer) {
     });
 }
 
+/// 課題の更新で Backlog が作るコメント。`created` は created_issue_response の `updated`
+fn change_comment(
+    id: u64,
+    content: Option<&str>,
+    change_log: serde_json::Value,
+) -> serde_json::Value {
+    json!({
+        "id": id,
+        "content": content,
+        "changeLog": change_log,
+        "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+        "created": "2026-07-30T08:09:49Z",
+        "updated": "2026-07-30T08:09:49Z",
+    })
+}
+
+fn mock_recent_comments(server: &MockServer, comments: serde_json::Value) -> httpmock::Mock<'_> {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-99/comments")
+            .query_param("apiKey", "test-key")
+            .query_param("order", "desc");
+        then.status(200).json_body(comments);
+    })
+}
+
 fn created_issue_response() -> serde_json::Value {
     json!({
         "id": 99,
@@ -1290,6 +1316,18 @@ fn issue_update_outputs_json_with_or_without_flag() {
             .form_urlencoded_tuple("statusId", "2");
         then.status(200).json_body(updated);
     });
+    mock_recent_comments(
+        &server,
+        json!([change_comment(
+            700,
+            None,
+            json!([
+                {"field": "summary", "originalValue": "新機能の実装", "newValue": "修正版タイトル"},
+                {"field": "status", "originalValue": "未対応", "newValue": "処理中"},
+                {"field": "assigner", "originalValue": "", "newValue": "山田太郎"},
+            ])
+        )]),
+    );
 
     let output = baloma(&home)
         .args([
@@ -1306,12 +1344,26 @@ fn issue_update_outputs_json_with_or_without_flag() {
         .output()
         .unwrap();
 
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let parsed: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).unwrap();
     assert_eq!(parsed["data"]["issueKey"], "PROJ-99");
     assert_eq!(parsed["data"]["summary"], "修正版タイトル");
     assert_eq!(parsed["data"]["status"], json!({"id": 2, "name": "処理中"}));
+    assert_eq!(
+        parsed["data"]["changes"],
+        json!([
+            {"field": "summary", "originalValue": "新機能の実装", "newValue": "修正版タイトル", "valuesOmitted": false},
+            {"field": "status", "originalValue": "未対応", "newValue": "処理中", "valuesOmitted": false},
+            {"field": "assignee", "originalValue": null, "newValue": "山田太郎", "valuesOmitted": false},
+        ])
+    );
+    assert_eq!(parsed["data"]["comment"], json!(null));
+    assert_eq!(parsed["data"]["attachments"], json!([]));
 
     // --json を付けても出力は変わらない
     let json_output = baloma(&home)
@@ -1387,7 +1439,11 @@ fn issue_create_sends_parent_and_dates() {
             .form_urlencoded_tuple("parentIssueId", "100")
             .form_urlencoded_tuple("startDate", "2026-08-01")
             .form_urlencoded_tuple("dueDate", "2026-09-30");
-        then.status(200).json_body(created_issue_response());
+        let mut created = created_issue_response();
+        created["parentIssueId"] = json!(100);
+        created["startDate"] = json!("2026-08-01T00:00:00Z");
+        created["dueDate"] = json!("2026-09-30T00:00:00Z");
+        then.status(200).json_body(created);
     });
 
     let output = baloma(&home)
@@ -1484,8 +1540,12 @@ fn issue_update_sends_resolution_parent_and_clears_due_date() {
             .form_urlencoded_tuple("resolutionId", "0")
             .form_urlencoded_tuple("parentIssueId", "100")
             .form_urlencoded_tuple("dueDate", "");
-        then.status(200).json_body(created_issue_response());
+        let mut updated = created_issue_response();
+        updated["resolution"] = json!({"id": 0, "name": "対応済み"});
+        updated["parentIssueId"] = json!(100);
+        then.status(200).json_body(updated);
     });
+    mock_recent_comments(&server, json!([change_comment(5, None, json!([]))]));
 
     let output = baloma(&home)
         .args([

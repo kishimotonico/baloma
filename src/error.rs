@@ -110,17 +110,6 @@ pub enum Reason {
     NoIssueChanges,
     /// コメントの編集で本文も通知先もない
     NoCommentEdit,
-    /// コメント本文の更新後、通知先の追加に失敗した
-    CommentNotifyFailed,
-    /// 課題の更新後、親課題のキーを取得できなかった
-    ParentKeyUnresolved {
-        issue_key: String,
-    },
-    /// 本体の操作は成功したが、添付ファイルが登録されなかった
-    AttachmentNotRegistered {
-        issue_key: String,
-        after_comment: bool,
-    },
     /// git 管理外でローカル設定を選んだ
     LocalLayerUnavailable,
     /// 権限を編集するスペースが1つもない

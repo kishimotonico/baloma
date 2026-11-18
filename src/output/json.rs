@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::SpaceStatus;
 use crate::config::ConfigSource;
+use crate::error::BalomaError;
 use crate::issue_key::IssueKey;
 use crate::models::{
     Attachment, AttachmentInfo, ChangeLogEntry, Comment, CustomField, IssueWithParent, User,
@@ -14,7 +15,10 @@ use crate::models::{
 use crate::permission::{
     LayerPermissions, Permission, PermissionBreakdown, PermissionLayers, PermissionTarget,
 };
-use crate::service::{AttachedFile, DownloadedAttachment, ExportedIssue};
+use crate::service::{
+    AttachedFile, DownloadedAttachment, ExportedIssue, IssueUpdateResult, IssueWriteResult,
+    WriteProblems,
+};
 use crate::space::SpaceHost;
 use crate::stats::StatsResult;
 
@@ -94,6 +98,157 @@ impl IssueSummaryJson {
     }
 }
 
+/// [`IssueSummaryJson`] の項目名。書き込みの応答を読めず、値がすべて分からないときに使う
+pub(crate) const ISSUE_SUMMARY_KEYS: [&str; 13] = [
+    "id",
+    "issueKey",
+    "summary",
+    "issueType",
+    "status",
+    "priority",
+    "assignee",
+    "startDate",
+    "dueDate",
+    "parentIssueKey",
+    "created",
+    "updated",
+    "url",
+];
+
+/// `create` の結果
+#[derive(Serialize)]
+pub(crate) struct IssueCreatedJson {
+    #[serde(flatten)]
+    issue: IssueSummaryJson,
+    attachments: Vec<AttachedFileJson>,
+}
+
+impl IssueCreatedJson {
+    pub(crate) fn new(result: &IssueWriteResult, space_url: &str) -> Self {
+        Self {
+            issue: IssueSummaryJson::new(&result.issue, space_url),
+            attachments: result
+                .attachments
+                .iter()
+                .map(AttachedFileJson::from)
+                .collect(),
+        }
+    }
+}
+
+/// `update` の結果。`changes` は更新で作られたコメントの変更履歴で、特定できなければ `null`
+#[derive(Serialize)]
+pub(crate) struct IssueUpdatedJson {
+    #[serde(flatten)]
+    issue: IssueSummaryJson,
+    changes: Option<Vec<ChangeLogJson>>,
+    comment: Option<CommentRefJson>,
+    attachments: Vec<AttachedFileJson>,
+}
+
+impl IssueUpdatedJson {
+    pub(crate) fn new(result: &IssueUpdateResult, space_url: &str) -> Self {
+        let issue_key = &result.issue.issue.issue_key;
+        let comment = result.change_comment.as_ref();
+        Self {
+            issue: IssueSummaryJson::new(&result.issue, space_url),
+            changes: comment.map(|c| {
+                c.change_log
+                    .iter()
+                    .flatten()
+                    .map(ChangeLogJson::from)
+                    .collect()
+            }),
+            comment: comment
+                .filter(|_| result.commented)
+                .map(|c| CommentRefJson::new(c, space_url, issue_key)),
+            attachments: result
+                .attachments
+                .iter()
+                .map(AttachedFileJson::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct CommentRefJson {
+    id: u64,
+    permalink: String,
+}
+
+impl CommentRefJson {
+    fn new(comment: &Comment, space_url: &str, issue_key: &IssueKey) -> Self {
+        Self {
+            id: comment.id,
+            permalink: issue_key.comment_url(space_url, comment.id),
+        }
+    }
+}
+
+/// `comment add` / `edit` の結果。本文は返さない
+#[derive(Serialize)]
+pub(crate) struct CommentWrittenJson {
+    #[serde(flatten)]
+    comment: CommentRefJson,
+    attachments: Vec<AttachedFileJson>,
+}
+
+impl CommentWrittenJson {
+    pub(crate) fn new(comment: &Comment, space_url: &str, issue_key: &IssueKey) -> Self {
+        Self {
+            comment: CommentRefJson::new(comment, space_url, issue_key),
+            attachments: comment.attachments().map(AttachedFileJson::from).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct NotAppliedJson<'a> {
+    field: &'a str,
+    requested: &'a serde_json::Value,
+    actual: &'a serde_json::Value,
+}
+
+/// `already_written` の `details`。成功したときの `data` に、反映されなかった項目と登録されなかった添付を足す。
+/// `data` が配列(`attach add`)なら `{attachments, notRegistered}` にする
+pub(crate) fn written_details(
+    data: &impl Serialize,
+    problems: &WriteProblems,
+) -> Result<serde_json::Value, BalomaError> {
+    let data = serde_json::to_value(data)
+        .map_err(|e| BalomaError::internal_error(format!("JSON の生成に失敗しました: {e}")))?;
+    let not_registered = serde_json::json!(problems.not_registered);
+    Ok(match data {
+        serde_json::Value::Object(mut map) => {
+            let not_applied: Vec<NotAppliedJson> = problems
+                .not_applied
+                .iter()
+                .map(|item| NotAppliedJson {
+                    field: &item.field,
+                    requested: &item.requested,
+                    actual: &item.actual,
+                })
+                .collect();
+            map.insert("notApplied".to_string(), serde_json::json!(not_applied));
+            map.insert("notRegistered".to_string(), not_registered);
+            serde_json::Value::Object(map)
+        }
+        other => serde_json::json!({"attachments": other, "notRegistered": not_registered}),
+    })
+}
+
+/// 書き込みの応答を読めなかったときの `details`。`keys` の値はすべて `null`
+pub(crate) fn unknown_written_details(keys: &[&str]) -> serde_json::Value {
+    let mut map: serde_json::Map<String, serde_json::Value> = keys
+        .iter()
+        .map(|key| ((*key).to_string(), serde_json::Value::Null))
+        .collect();
+    map.insert("notApplied".to_string(), serde_json::json!([]));
+    map.insert("notRegistered".to_string(), serde_json::json!([]));
+    serde_json::Value::Object(map)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct IssueJson {
@@ -164,20 +319,8 @@ impl From<&CustomField> for CustomFieldJson {
         Self {
             id: field.id,
             name: field.name.clone(),
-            value: trim_items(&field.value),
+            value: field.trimmed_value(),
         }
-    }
-}
-
-/// リスト系の属性は `{id, name, ...}`(複数ならその配列)で返るので、`{id, name}` だけにする
-fn trim_items(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(item) => match (item.get("id"), item.get("name")) {
-            (Some(id), Some(name)) => serde_json::json!({"id": id, "name": name}),
-            _ => value.clone(),
-        },
-        serde_json::Value::Array(items) => items.iter().map(trim_items).collect(),
-        other => other.clone(),
     }
 }
 
@@ -620,6 +763,50 @@ mod tests {
                 "updated": "2026-07-30T08:09:49Z",
                 "url": "https://example.backlog.com/view/PROJ-123",
             })
+        );
+    }
+
+    #[test]
+    fn issue_summary_keys_match_the_json() {
+        let value = serde_json::to_value(IssueSummaryJson::new(
+            &with_parent(sample_issue(), None),
+            SPACE,
+        ))
+        .unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut expected = ISSUE_SUMMARY_KEYS.to_vec();
+        keys.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn written_details_add_problems_to_data() {
+        let problems = WriteProblems {
+            not_applied: vec![crate::service::NotApplied {
+                field: "startDate".to_string(),
+                requested: json!("2026-08-01T00:00:00Z"),
+                actual: json!(null),
+            }],
+            not_registered: vec!["a.png".to_string()],
+            failures: vec![],
+        };
+        assert_eq!(
+            written_details(&json!({"id": 1}), &problems).unwrap(),
+            json!({
+                "id": 1,
+                "notApplied": [{"field": "startDate", "requested": "2026-08-01T00:00:00Z", "actual": null}],
+                "notRegistered": ["a.png"],
+            })
+        );
+        assert_eq!(
+            written_details(&json!([{"id": 2, "name": "b.png"}]), &problems).unwrap(),
+            json!({"attachments": [{"id": 2, "name": "b.png"}], "notRegistered": ["a.png"]})
         );
     }
 

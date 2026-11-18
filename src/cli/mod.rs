@@ -5,6 +5,7 @@ mod issue;
 mod permission;
 mod permission_edit;
 mod stats;
+mod written;
 
 use clap::{Args, Parser, Subcommand};
 
