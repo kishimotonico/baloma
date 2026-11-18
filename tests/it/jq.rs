@@ -227,11 +227,15 @@ fn successful_filter_after_a_write_prints_only_the_result() {
             "--body",
             "ok",
             "--jq",
-            ".data.content",
+            ".data.permalink",
         ],
     );
     assert!(output.status.success());
-    assert_eq!(stdout(&output), "ok\n");
+    assert!(
+        stdout(&output).ends_with("/view/PROJ-1#comment-10\n"),
+        "{}",
+        stdout(&output)
+    );
     assert!(output.stderr.is_empty());
 }
 

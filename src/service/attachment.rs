@@ -7,7 +7,7 @@ use tokio::io::AsyncWriteExt;
 use super::{ATTACHMENT_READ, ATTACHMENT_WRITE, IssueKey, SpaceService};
 use crate::client::{BacklogClient, HeldResponse, IssueWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
-use crate::models::{Attachment, UploadedAttachment};
+use crate::models::{Attachment, Comment, UploadedAttachment};
 use crate::resolver::format_candidates;
 
 const MAX_ATTACHMENT_SIZE: u64 = 52_428_800;
@@ -65,9 +65,11 @@ pub(crate) struct AttachedFile {
     pub name: String,
 }
 
+/// 登録できた添付と、登録されなかったファイルの名前。登録できたものが1件もなければエラーにする
 #[derive(Debug, Clone)]
 pub(crate) struct AttachAddResult {
     pub files: Vec<AttachedFile>,
+    pub not_registered: Vec<String>,
 }
 
 /// 保存ファイル名の付け方。呼び出し側の用途で切り替える。
@@ -180,16 +182,17 @@ impl SpaceService {
             .await
             .map_err(|err| self.with_issue_context(err, &issue_key))?;
 
-        let files = registered_attachments(
-            &uploaded,
-            &before_ids,
-            updated.attachments,
-            AttachmentOperation::AttachAdded,
-            &issue_key,
-        )?;
+        let (files, not_registered) =
+            registered_attachments(&uploaded, &before_ids, updated.attachments);
+        if files.is_empty() {
+            return Err(nothing_registered(&issue_key, &not_registered));
+        }
 
         tracing::debug!(files = files.len(), "attachments added");
-        Ok(AttachAddResult { files })
+        Ok(AttachAddResult {
+            files,
+            not_registered,
+        })
     }
 
     pub(super) async fn upload_files(
@@ -387,67 +390,51 @@ async fn save_response(
     Ok(size)
 }
 
-/// 更新後の添付のうち、更新前になかったものから、送ったファイルが登録されたことを確かめる
+/// 更新後の添付のうち、更新前になかったものから、送ったファイルが登録されたかを調べる。
+/// 登録された添付と、登録されなかったファイルの名前を返す
 pub(super) fn registered_attachments(
     uploaded: &[UploadedAttachment],
     before_ids: &HashSet<u64>,
     current: Vec<Attachment>,
-    done: AttachmentOperation,
-    issue_key: impl std::fmt::Display,
-) -> Result<Vec<AttachedFile>, BalomaError> {
+) -> (Vec<AttachedFile>, Vec<String>) {
     let appeared = current
         .into_iter()
         .filter(|a| !before_ids.contains(&a.id))
         .collect();
-    let (matched, missing) = match_uploaded_attachments(uploaded, appeared);
-    if missing.is_empty() {
-        Ok(matched)
-    } else {
-        Err(not_registered(done, issue_key, &missing))
-    }
+    match_uploaded_attachments(uploaded, appeared)
 }
 
-/// コメント投稿後の添付漏れのヒントに付ける注記(CLI のヒントも使う)
-pub(crate) const AFTER_COMMENT_NOTE: &str =
-    "(コメントには後から添付できないため、課題への添付になります)";
-
-/// 添付の登録確認に失敗した時点で、成功済みの操作
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AttachmentOperation {
-    IssueCreated,
-    IssueUpdated,
-    CommentAdded,
-    AttachAdded,
+/// コメントの添付から、送ったファイルが登録されたかを調べる。
+/// changeLog にはサイズがないので、ファイル名で1対1に消し込む
+pub(super) fn missing_comment_attachments(
+    uploaded: &[UploadedAttachment],
+    comment: &Comment,
+) -> Vec<String> {
+    let mut remaining = comment.attachments().map(|a| &a.name).collect::<Vec<_>>();
+    uploaded
+        .iter()
+        .filter(
+            |file| match remaining.iter().position(|name| **name == file.name) {
+                Some(index) => {
+                    remaining.remove(index);
+                    false
+                }
+                None => true,
+            },
+        )
+        .map(|file| file.name.clone())
+        .collect()
 }
 
-/// 添付の登録が確認できなかったとき、成功済みの操作と未登録のファイルを伝える
-pub(super) fn not_registered(
-    done: AttachmentOperation,
-    issue_key: impl std::fmt::Display,
-    missing: &[String],
-) -> BalomaError {
-    let count = missing.len();
-    let names = missing.join(", ");
-    let done_text = match done {
-        AttachmentOperation::IssueCreated => format!("課題 {issue_key} は作成しましたが"),
-        AttachmentOperation::IssueUpdated => format!("課題 {issue_key} は更新しましたが"),
-        AttachmentOperation::CommentAdded => {
-            format!("課題 {issue_key} へのコメントは投稿しましたが")
-        }
-        AttachmentOperation::AttachAdded => format!("課題 {issue_key} への添付では"),
-    };
-    let message = format!("{done_text}、添付ファイル {count} 件が登録されませんでした: {names}");
-    let after_comment = done == AttachmentOperation::CommentAdded;
-    let mut hint = format!(
-        "元の操作は再実行せず、未登録のファイルだけを課題 {issue_key} に添付し直してください"
-    );
-    if after_comment {
-        hint.push_str(AFTER_COMMENT_NOTE);
-    }
-    BalomaError::invalid_request(message, Some(hint)).with_reason(Reason::AttachmentNotRegistered {
-        issue_key: issue_key.to_string(),
-        after_comment,
-    })
+/// 1件も登録されなかった `attach add`。何も書き込まれていない
+fn nothing_registered(issue_key: &IssueKey, missing: &[String]) -> BalomaError {
+    BalomaError::invalid_request(
+        format!(
+            "課題 {issue_key} に添付ファイルが1件も登録されませんでした: {}",
+            missing.join(", ")
+        ),
+        Some("課題には何も書き込まれていません。もう一度添付してください".to_string()),
+    )
 }
 
 fn not_found_by_name(name: &str, candidates: &[String]) -> BalomaError {
@@ -817,8 +804,9 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
-        assert_attach_retry_hint(&err, "PROJ-123");
+        assert_eq!(err.code(), "invalid_request");
+        assert!(err.message.contains("1件も登録されませんでした: shot.png"));
+        assert!(err.hint.unwrap().contains("何も書き込まれていません"));
     }
 
     #[tokio::test]
@@ -856,16 +844,17 @@ mod tests {
             then.status(200).json_body(issue);
         });
 
-        let err = service
+        let result = service
             .add_attachments(AttachAddInput {
                 issue_key: ik("PROJ-123"),
                 file_paths: vec![a, b],
             })
             .await
-            .unwrap_err();
+            .unwrap();
 
-        assert!(err.message.contains("1 件が登録されませんでした: b.png"));
-        assert!(!err.message.contains("a.png"));
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].id, 501);
+        assert_eq!(result.not_registered, ["b.png"]);
     }
 
     #[tokio::test]
@@ -918,6 +907,7 @@ mod tests {
         assert_eq!(result.files.len(), 1);
         assert_eq!(result.files[0].id, 501);
         assert_eq!(result.files[0].name, "shot.png");
+        assert!(result.not_registered.is_empty());
     }
 
     #[tokio::test]
@@ -964,8 +954,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
-        assert_attach_retry_hint(&err, "PROJ-123");
+        assert!(err.message.contains("1件も登録されませんでした: shot.png"));
     }
 
     #[tokio::test]

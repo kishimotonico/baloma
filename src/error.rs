@@ -48,6 +48,8 @@ pub enum ErrorKind {
     Interrupted,
     /// パイプの読み手が先に閉じたとき。メッセージを出さず終了コード 0 で静かに終わる。
     BrokenPipe,
+    /// 何かを書き込んだあとで失敗したとき。同じコマンドを再実行させない。
+    AlreadyWritten,
 }
 
 impl ErrorKind {
@@ -83,6 +85,7 @@ impl ErrorKind {
             Self::Cancelled => ("cancelled", 1),
             Self::Interrupted => ("interrupted", 130),
             Self::BrokenPipe => ("broken_pipe", 0),
+            Self::AlreadyWritten => ("already_written", 8),
         }
     }
 
@@ -109,17 +112,6 @@ pub enum Reason {
     NoIssueChanges,
     /// コメントの編集で本文も通知先もない
     NoCommentEdit,
-    /// コメント本文の更新後、通知先の追加に失敗した
-    CommentNotifyFailed,
-    /// 課題の更新後、親課題のキーを取得できなかった
-    ParentKeyUnresolved {
-        issue_key: String,
-    },
-    /// 本体の操作は成功したが、添付ファイルが登録されなかった
-    AttachmentNotRegistered {
-        issue_key: String,
-        after_comment: bool,
-    },
     /// git 管理外でローカル設定を選んだ
     LocalLayerUnavailable,
     /// 権限を編集するスペースが1つもない
@@ -279,6 +271,7 @@ mod tests {
             (ErrorKind::Interrupted, "interrupted", 130),
             (ErrorKind::TerminalRequired, "terminal_required", 5),
             (ErrorKind::BrokenPipe, "broken_pipe", 0),
+            (ErrorKind::AlreadyWritten, "already_written", 8),
         ];
         for (kind, code, exit_code) in cases {
             assert_eq!(kind.code(), code, "{kind:?}");

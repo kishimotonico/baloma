@@ -136,6 +136,24 @@ pub(crate) struct CustomField {
     pub value: serde_json::Value,
 }
 
+impl CustomField {
+    /// リスト系の値は `{id, name, ...}`(複数ならその配列)で返るので、`{id, name}` だけにする
+    pub(crate) fn trimmed_value(&self) -> serde_json::Value {
+        trim_items(&self.value)
+    }
+}
+
+fn trim_items(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(item) => match (item.get("id"), item.get("name")) {
+            (Some(id), Some(name)) => serde_json::json!({"id": id, "name": name}),
+            _ => value.clone(),
+        },
+        serde_json::Value::Array(items) => items.iter().map(trim_items).collect(),
+        other => other.clone(),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Issue {

@@ -14,7 +14,7 @@ use reqwest::{Client, Method, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ErrorKind};
 use crate::issue_key::IssueKey;
 use crate::logging;
 use crate::models::{
@@ -28,6 +28,9 @@ const MAX_CONCURRENT_REQUESTS: usize = 4;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_RATE_LIMIT_WAIT_SECS: u64 = 90;
+
+/// 書き込みを送ったあとで通信が切れたときのヒント
+const WRITE_UNKNOWN_HINT: &str = "送信のあとで通信が切れたため、書き込まれたかどうか分かりません。書き込まれているかもしれないので、再実行する前に結果を確かめてください";
 
 /// API のパス指定に関するヒント文言。
 pub(crate) const API_PATH_HINT: &str = "/api/v2/ からの相対パスで指定してください。例: /users";
@@ -348,6 +351,17 @@ impl BacklogClient {
         self.post_form(&path, &comment.to_params()).await
     }
 
+    /// 新しい順に `count` 件
+    pub(crate) async fn get_recent_comments(
+        &self,
+        issue_key: &IssueKey,
+        count: u32,
+    ) -> Result<Vec<Comment>, BalomaError> {
+        let path = format!("issues/{issue_key}/comments");
+        self.get_with_query(&path, &comment::recent_params(count))
+            .await
+    }
+
     pub(crate) async fn get_comment(
         &self,
         issue_key: &IssueKey,
@@ -433,7 +447,17 @@ impl BacklogClient {
     ) -> Result<T, BalomaError> {
         let url = self.build_url(path, query)?;
         let response = self.dispatch(method, &url, &body).await?;
-        response.json::<T>().await
+        let written = body.is_write();
+        response.json::<T>().await.map_err(|err| {
+            if written {
+                BalomaError {
+                    kind: ErrorKind::AlreadyWritten,
+                    ..err
+                }
+            } else {
+                err
+            }
+        })
     }
 
     fn build_url(&self, path: &str, params: &[Param]) -> Result<Url, BalomaError> {
@@ -511,6 +535,7 @@ impl BacklogClient {
                     } else {
                         "リクエストに失敗しました"
                     };
+                    let unsent = e.is_connect();
                     let message = describe_reqwest_error(prefix, e);
                     logging::log_http_failure(
                         self.space.as_str(),
@@ -519,7 +544,11 @@ impl BacklogClient {
                         started.elapsed(),
                         &message,
                     );
-                    BalomaError::network_error(message)
+                    let mut err = BalomaError::network_error(message);
+                    if body.is_write() && !unsent {
+                        err.hint = Some(WRITE_UNKNOWN_HINT.to_string());
+                    }
+                    err
                 })?;
             logging::log_http_response(
                 self.space.as_str(),
@@ -560,6 +589,11 @@ enum Body<'a> {
 }
 
 impl Body<'_> {
+    /// 課題やコメントへの書き込み。添付のアップロードは一時的な登録なので含めない
+    fn is_write(&self) -> bool {
+        matches!(self, Body::Form(_))
+    }
+
     fn apply(
         &self,
         builder: reqwest::RequestBuilder,
@@ -911,6 +945,67 @@ mod tests {
         let err = client.get_myself().await.unwrap_err();
         assert!(!err.message.contains(secret));
         mock.assert();
+    }
+
+    #[tokio::test]
+    async fn unparsable_write_response_is_already_written() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-1");
+            then.status(200)
+                .header("content-type", "text/html")
+                .body("<html>not json</html>");
+        });
+
+        let client = client_for(&server);
+        let err = client
+            .update_issue(&"PROJ-1".parse().unwrap(), &IssueWrite::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "already_written");
+        assert_eq!(err.exit_code(), 8);
+    }
+
+    /// 要求を読んだあと応答せずに接続を閉じるサーバー
+    async fn closing_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                drop(socket);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn connection_lost_after_sending_a_write_says_it_may_be_written() {
+        let client = client_for_base(&closing_server().await);
+        let err = client
+            .update_issue(&"PROJ-1".parse().unwrap(), &IssueWrite::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "network_error");
+        assert_eq!(err.exit_code(), 7);
+        assert_eq!(err.hint.as_deref(), Some(WRITE_UNKNOWN_HINT));
+
+        let err = client.get_myself().await.unwrap_err();
+        assert_eq!(err.code(), "network_error");
+        assert_ne!(err.hint.as_deref(), Some(WRITE_UNKNOWN_HINT));
+    }
+
+    #[tokio::test]
+    async fn unreachable_server_does_not_say_a_write_may_be_written() {
+        let client = client_for_base("http://127.0.0.1:1");
+        let err = client
+            .update_issue(&"PROJ-1".parse().unwrap(), &IssueWrite::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "network_error");
+        assert_ne!(err.hint.as_deref(), Some(WRITE_UNKNOWN_HINT));
     }
 
     #[tokio::test]
