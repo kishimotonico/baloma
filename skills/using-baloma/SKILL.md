@@ -13,7 +13,7 @@ Backlog を扱う CLI は他にもあり(`bee` など)、同じ環境に同居�
 
 ## 使うときの勘所
 
-**`--json` を付ける。** 既定のテキスト出力は人間向けです。課題キーやコメント ID を後続の操作で使うなら JSON の方が確実で、`data` と `meta` のエンベロープで返ります(`meta.hasMore` で続きの有無が分かる)。
+**絞るときは `--jq` を使う。** 出力は `data` と `meta` のエンベロープの JSON で、項目名と形は Backlog API と同じです(`meta.hasMore` で続きの有無が分かる)。外の `jq` にパイプすると終了コードが jq のものになり、書き込みの成否が分からなくなります。
 
 **ID ではなく名前で指定する。** 状態・種別・優先度・担当者・カスタム属性はすべて日本語の名前で渡せます(`--type タスク`、`--status 処理中`、`--assignee @me`)。内部で ID に解決されるので、事前に一覧を取る必要はありません。名前を外しても、エラーがそのプロジェクトの有効な候補を列挙してくれます。だから**選択肢を調べてから使うのではなく、それらしい名前をまず投げてください**。外したときに1回やり直す方が、毎回下調べするより速くて確実です。
 
@@ -23,37 +23,38 @@ Backlog を扱う CLI は他にもあり(`bee` など)、同じ環境に同居�
 
 ```bash
 # 一覧・検索(既定では完了扱いの課題を除く)
-baloma issue list --project PROJ --json
-baloma issue list --project PROJ --keyword "ログイン" --assignee @me --json
-baloma issue list --project PROJ --include-done --json   # 完了も含める
-baloma issue list --project PROJ --status 処理中 --json   # 状態を明示(既定フィルタは外れる)
-baloma issue list --project PROJ --all --json            # ページングして全件(--count と排他)
+baloma issue list --project PROJ
+baloma issue list --project PROJ --keyword "ログイン" --assignee @me
+baloma issue list --project PROJ --include-done   # 完了も含める
+baloma issue list --project PROJ --status 処理中   # 状態を明示(既定フィルタは外れる)
+baloma issue list --project PROJ --all            # ページングして全件(--count と排他)
+baloma issue list --project PROJ --jq '.data[] | "\(.issueKey) \(.status.name) \(.summary)"'
 
 # 詳細・コメント
-baloma issue view PROJ-123 --json
-baloma issue comment list PROJ-123 --json
+baloma issue view PROJ-123
+baloma issue comment list PROJ-123
 
 # 作成・更新
-baloma issue create --project PROJ --type タスク --summary "新機能の実装" --json
+baloma issue create --project PROJ --type タスク --summary "新機能の実装" --jq '.data.issueKey'
 baloma issue create --project PROJ --type バグ --summary "ログインできない" \
-  --body-file ./draft.md --priority 高 --assignee @me --field "環境=本番" --json
-baloma issue update PROJ-123 --status 処理中 --json
+  --body-file ./draft.md --priority 高 --assignee @me --field "環境=本番"
+baloma issue update PROJ-123 --status 処理中 --jq '.data.changes'
 # 本文の @名前 はメンションになる
-baloma issue comment add PROJ-123 --body "@佐藤 太郎 再現手順を教えてください" --json
-baloma issue comment edit PROJ-123 45678 --body-file ./fixed.md --json
+baloma issue comment add PROJ-123 --body "@佐藤 太郎 再現手順を教えてください"
+baloma issue comment edit PROJ-123 45678 --body-file ./fixed.md
 # 状態や担当者の変更とコメントは1回の update で
-baloma issue update PROJ-123 --status 処理済み --comment "修正しました。ご確認ください" --json
+baloma issue update PROJ-123 --status 処理済み --comment "修正しました。ご確認ください"
 baloma issue update PROJ-123 --assignee "佐藤 太郎" --due-date 2026-10-31 \
-  --comment-file ./reply.md --notify "鈴木 一郎" --json
+  --comment-file ./reply.md --notify "鈴木 一郎"
 
 # 添付ファイル
-baloma issue attach list PROJ-123 --json
+baloma issue attach list PROJ-123
 baloma issue attach download PROJ-123 --all -o ./files/
-baloma issue attach add PROJ-123 ./screenshot.png --json
-baloma issue comment add PROJ-123 --body "スクショです" --attach ./shot.png --json
+baloma issue attach add PROJ-123 ./screenshot.png
+baloma issue comment add PROJ-123 --body "スクショです" --attach ./shot.png
 
 # エクスポート(本文・コメント・添付を1ディレクトリに書き出す)
-baloma issue export PROJ-123 -o ./work/ --json
+baloma issue export PROJ-123 -o ./work/
 ```
 
 `--project` は設定に既定プロジェクトがあれば省略できます。
@@ -61,7 +62,7 @@ baloma issue export PROJ-123 -o ./work/ --json
 スペースが複数登録されていても、対象はプロジェクトキーから自動で決まります。決まらないときは `--space` を付けて再実行します。
 
 ```bash
-baloma issue view PROJ-123 --space acme.backlog.jp --json
+baloma issue view PROJ-123 --space acme.backlog.jp
 baloma api --space acme.backlog.jp /projects
 ```
 
@@ -78,4 +79,4 @@ baloma api /projects/PROJ/categories
 baloma api -X POST /projects/PROJ/versions -f name="v1.1.0"
 ```
 
-失敗したときは終了コードで原因が分かります。2 は入力や設定の誤り、3 は認証、4 は対象が見つからない、5 は権限、6 はレートリミット、7 は API・ネットワークの障害です。メッセージには何が足りないかと直し方が入っているので、まずそれを読んでください。`space_not_found` のときは `baloma auth status` で使えるスペースを確かめ、なければユーザーに `baloma auth login` を頼んでください。
+失敗したときは終了コードで原因が分かります。2 は入力や設定の誤り、3 は認証、4 は対象が見つからない、5 は権限、6 はレートリミット、7 は API・ネットワークの障害、8 は書き込んだあとの失敗です。8 のときは書き込みが済んでいるので、同じコマンドを再実行しないでください。メッセージには何が足りないかと直し方が入っているので、まずそれを読んでください。`space_not_found` のときは `baloma auth status` で使えるスペースを確かめ、なければユーザーに `baloma auth login` を頼んでください。
