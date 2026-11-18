@@ -175,11 +175,15 @@ impl Output {
         }
     }
 
+    /// 書き込みのコマンドとして扱う。
+    pub fn with_writes(self, writes: bool) -> Self {
+        Self { writes, ..self }
+    }
+
     /// `--jq` の式を設定する。式の構文の誤りは `usage_error`。
-    pub fn with_jq(self, code: &str, writes: bool) -> Result<Self, BalomaError> {
+    pub fn with_jq(self, code: &str) -> Result<Self, BalomaError> {
         Ok(Self {
             jq: Some(JqFilter::parse(code)?),
-            writes,
             ..self
         })
     }
@@ -382,6 +386,12 @@ impl Output {
         }
 
         if std::io::stdout().is_terminal() {
+            if self.writes {
+                self.note(
+                    "警告: JSON ではないレスポンスは端末に出力しません。書き込みは成功しています",
+                );
+                return Ok(());
+            }
             return Err(BalomaError::invalid_request(
                 "JSON ではないレスポンスを端末に出力しようとしました",
                 Some(

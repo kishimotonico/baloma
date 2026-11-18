@@ -84,9 +84,9 @@ impl Cli {
 
     /// 出力先を組み立てる。`--jq` の式の誤りは、API を呼ぶ前にここで `usage_error` にする。
     pub fn output(&self) -> Result<Output, BalomaError> {
-        let output = Output::new(self.output_format());
+        let output = Output::new(self.output_format()).with_writes(self.writes());
         match &self.jq {
-            Some(code) => output.with_jq(code, self.writes()),
+            Some(code) => output.with_jq(code),
             None => Ok(output),
         }
     }

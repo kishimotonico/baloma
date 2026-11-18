@@ -501,19 +501,6 @@ impl SpaceService {
         self.check_project(&project_key, &required)?;
         validate_attachment_files(attachment_paths).await?;
 
-        // 書き込みのあとに失敗すると再試行で二重に書き込まれるので、親の ID とキーは先に決める
-        // `--parent` 指定時は issue_write が解決した ID と入力のキーを組にする
-        let mut known_parent: Option<(u64, IssueKey)> = match &input.fields.parent {
-            Some(_) => None,
-            None => {
-                let current = self.fetch_issue(&issue_key).await?;
-                match current.parent_issue_id {
-                    Some(id) => Some((id, self.fetch_parent_key(id).await?)),
-                    None => None,
-                }
-            }
-        };
-
         let issue_type_id = match &input.issue_type {
             Some(name) => Some(
                 self.resolver
@@ -540,9 +527,7 @@ impl SpaceService {
 
         let (write, unresolved_mentions, mut expected) =
             self.issue_write(&project_key, &input.fields).await?;
-        if let Some(sent) = sent_parent(&write, &input.fields) {
-            known_parent = Some(sent);
-        }
+        let known_parent = sent_parent(&write, &input.fields);
         if let Some(summary) = &input.summary {
             expected.push(Expected::text(IssueField::Summary, summary));
         }
@@ -973,6 +958,7 @@ mod tests {
 
     use super::*;
     use crate::error::ErrorKind;
+    use crate::service::NotAppliedKind;
     use crate::service::test_support::*;
 
     fn project_mocks(server: &MockServer) {
@@ -2292,14 +2278,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_issue_resolves_current_parent_before_writing() {
+    async fn update_issue_fetches_parent_key_from_the_response() {
         let server = MockServer::start();
         let service = service_for(&server);
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/PROJ-99");
-            then.status(200)
-                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
-        });
         server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/100");
             then.status(200).json_body(issue_json("PROJ-100", 100));
@@ -2319,66 +2300,19 @@ mod tests {
         patch.assert();
     }
 
-    fn mock_update_parents(
-        server: &MockServer,
-        before: Option<u64>,
-        after: Option<u64>,
-    ) -> httpmock::Mock<'_> {
-        server.mock(|when, then| {
+    #[tokio::test]
+    async fn update_issue_without_parent_only_writes() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let get = server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/PROJ-99");
-            then.status(200)
-                .json_body(with_parent_id("PROJ-99", 99, before));
+            then.status(200).json_body(issue_json("PROJ-99", 99));
         });
-        server.mock(|when, then| {
+        let patch = server.mock(|when, then| {
             when.method(PATCH).path("/api/v2/issues/PROJ-99");
             then.status(200)
-                .json_body(with_parent_id("PROJ-99", 99, after));
+                .json_body(with_parent_id("PROJ-99", 99, None));
         });
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/100");
-            then.status(200).json_body(issue_json("PROJ-100", 100));
-        })
-    }
-
-    #[tokio::test]
-    async fn update_issue_fetches_parent_set_by_concurrent_edit() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        let parent = mock_update_parents(&server, None, Some(100));
-
-        let result = service
-            .update_issue(update_input_with_summary("新件名"))
-            .await
-            .unwrap();
-
-        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
-        parent.assert();
-    }
-
-    #[tokio::test]
-    async fn update_issue_fetches_parent_replaced_by_concurrent_edit() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        let old = mock_update_parents(&server, Some(100), Some(200));
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/200");
-            then.status(200).json_body(issue_json("PROJ-200", 200));
-        });
-
-        let result = service
-            .update_issue(update_input_with_summary("新件名"))
-            .await
-            .unwrap();
-
-        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-200");
-        old.assert_calls(1);
-    }
-
-    #[tokio::test]
-    async fn update_issue_returns_no_parent_when_cleared_by_concurrent_edit() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        mock_update_parents(&server, Some(100), None);
 
         let result = service
             .update_issue(update_input_with_summary("新件名"))
@@ -2386,31 +2320,14 @@ mod tests {
             .unwrap();
 
         assert!(result.issue.parent.is_none());
-    }
-
-    #[tokio::test]
-    async fn update_issue_reuses_known_parent_when_unchanged() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        let parent = mock_update_parents(&server, Some(100), Some(100));
-
-        let result = service
-            .update_issue(update_input_with_summary("新件名"))
-            .await
-            .unwrap();
-
-        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
-        parent.assert_calls(1);
+        patch.assert_calls(1);
+        get.assert_calls(0);
     }
 
     #[tokio::test]
     async fn update_issue_reports_completed_write_when_new_parent_cannot_be_fetched() {
         let server = MockServer::start();
         let service = service_for(&server);
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/PROJ-99");
-            then.status(200).json_body(issue_json("PROJ-99", 99));
-        });
         let patch = server.mock(|when, then| {
             when.method(PATCH).path("/api/v2/issues/PROJ-99");
             then.status(200)
@@ -2565,11 +2482,13 @@ mod tests {
             result.problems.not_applied,
             [
                 NotApplied {
+                    kind: NotAppliedKind::Issue,
                     field: "assignee".to_string(),
                     requested: json!({"id": 2, "userId": "yamada", "uniqueId": null, "name": "山田太郎"}),
                     actual: json!(null),
                 },
                 NotApplied {
+                    kind: NotAppliedKind::Issue,
                     field: "startDate".to_string(),
                     requested: json!("2026-08-01T00:00:00Z"),
                     actual: json!(null),
@@ -2599,34 +2518,6 @@ mod tests {
         assert!(err.message.contains("何も書き込まれていません"));
         assert!(err.message.contains("今と同じ"));
         assert!(err.message.contains("プランで使えない項目"));
-    }
-
-    #[tokio::test]
-    async fn update_issue_does_not_write_when_current_parent_cannot_be_resolved() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/PROJ-99");
-            then.status(200)
-                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
-        });
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/100");
-            then.status(404)
-                .json_body(json!({"errors": [{"message": "No issue.", "code": 6}]}));
-        });
-        let patch = server.mock(|when, then| {
-            when.method(PATCH).path("/api/v2/issues/PROJ-99");
-            then.status(200).json_body(created_issue_json());
-        });
-
-        let err = service
-            .update_issue(update_input_with_summary("新件名"))
-            .await
-            .unwrap_err();
-
-        assert!(err.message.contains("親課題を取得できません"));
-        patch.assert_calls(0);
     }
 
     #[tokio::test]

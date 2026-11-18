@@ -789,6 +789,7 @@ mod tests {
     fn written_details_add_problems_to_data() {
         let problems = WriteProblems {
             not_applied: vec![crate::service::NotApplied {
+                kind: crate::service::NotAppliedKind::Issue,
                 field: "startDate".to_string(),
                 requested: json!("2026-08-01T00:00:00Z"),
                 actual: json!(null),
