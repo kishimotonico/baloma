@@ -49,8 +49,8 @@ pub(crate) enum WriteFailure {
     ParentKey(BalomaError),
     /// 更新で作られたコメントを取得できなかった
     ChangeComment(BalomaError),
-    /// 更新の時刻と一致するコメントがちょうど1件でなかった。値は一致した件数
-    ChangeCommentCount(usize),
+    /// 更新の時刻と一致するコメントがなかった
+    ChangeCommentNotFound,
     /// コメントへのお知らせの追加に失敗した
     Notify(BalomaError),
 }

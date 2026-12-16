@@ -664,7 +664,7 @@ impl SpaceService {
         items
     }
 
-    /// 更新で Backlog が作ったコメント。`created` が更新の応答の `updated` と一致するもの
+    /// 更新で Backlog が作ったコメント。`created` が更新の応答の `updated` と一致するもののうち ID が最大のもの
     async fn find_change_comment(
         &self,
         issue_key: &IssueKey,
@@ -675,15 +675,11 @@ impl SpaceService {
             .get_recent_comments(issue_key, RECENT_COMMENTS)
             .await
             .map_err(WriteFailure::ChangeComment)?;
-        let mut matched: Vec<Comment> = comments
+        comments
             .into_iter()
             .filter(|comment| comment.created == updated)
-            .collect();
-        if matched.len() == 1 {
-            Ok(matched.remove(0))
-        } else {
-            Err(WriteFailure::ChangeCommentCount(matched.len()))
-        }
+            .max_by_key(|comment| comment.id)
+            .ok_or(WriteFailure::ChangeCommentNotFound)
     }
 
     fn update_error(&self, err: BalomaError, issue_key: &IssueKey) -> BalomaError {
@@ -2413,39 +2409,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_issue_cannot_identify_change_comment_unless_exactly_one_matches() {
-        for (comments, count) in [
-            (json!([change_comment(10, "2026-07-30T08:00:00Z", None)]), 0),
-            (
-                json!([
-                    change_comment(11, UPDATED, None),
-                    change_comment(10, UPDATED, None),
-                ]),
-                2,
-            ),
-        ] {
-            let server = MockServer::start();
-            mock_current_issue(&server);
-            let service = service_for(&server);
-            let mut issue = created_issue_json();
-            issue["summary"] = json!("新件名");
-            server.mock(|when, then| {
-                when.method(PATCH).path("/api/v2/issues/PROJ-99");
-                then.status(200).json_body(issue);
-            });
-            mock_recent_comments(&server, comments);
+    async fn update_issue_picks_the_newest_of_change_comments_in_the_same_second() {
+        let server = MockServer::start();
+        mock_current_issue(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["summary"] = json!("新件名");
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue);
+        });
+        mock_recent_comments(
+            &server,
+            json!([
+                change_comment(10, UPDATED, None),
+                change_comment(12, UPDATED, None),
+                change_comment(11, UPDATED, None),
+            ]),
+        );
 
-            let result = service
-                .update_issue(update_input_with_summary("新件名"))
-                .await
-                .unwrap();
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
 
-            assert!(result.change_comment.is_none());
-            assert!(matches!(
-                result.problems.failures.as_slice(),
-                [WriteFailure::ChangeCommentCount(n)] if *n == count
-            ));
-        }
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+        assert_eq!(result.change_comment.unwrap().id, 12);
+    }
+
+    #[tokio::test]
+    async fn update_issue_reports_when_no_change_comment_matches() {
+        let server = MockServer::start();
+        mock_current_issue(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["summary"] = json!("新件名");
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue);
+        });
+        mock_recent_comments(
+            &server,
+            json!([change_comment(10, "2026-07-30T08:00:00Z", None)]),
+        );
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert!(result.change_comment.is_none());
+        assert!(matches!(
+            result.problems.failures.as_slice(),
+            [WriteFailure::ChangeCommentNotFound]
+        ));
     }
 
     #[tokio::test]

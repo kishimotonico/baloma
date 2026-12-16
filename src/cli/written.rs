@@ -186,10 +186,11 @@ fn already_written(written: Written<'_>, problems: &WriteProblems) -> BalomaErro
                 ));
                 hints.push(change_log_hint(&key));
             }
-            WriteFailure::ChangeCommentCount(count) => {
-                phrases.push(format!(
-                    "この更新の変更履歴を持つコメントを特定できませんでした(更新時刻が一致するコメントが {count} 件)"
-                ));
+            WriteFailure::ChangeCommentNotFound => {
+                phrases.push(
+                    "この更新の変更履歴を持つコメントを特定できませんでした(更新時刻が一致するコメントがありません)"
+                        .to_string(),
+                );
                 hints.push(change_log_hint(&key));
             }
             WriteFailure::Notify(err) => {
@@ -262,13 +263,13 @@ mod tests {
                 actual: json!(null),
             }],
             not_registered: vec!["a.png".to_string()],
-            failures: vec![WriteFailure::ChangeCommentCount(0)],
+            failures: vec![WriteFailure::ChangeCommentNotFound],
         };
         let err = already_written(Written::IssueUpdated(&key), &problems);
         assert_eq!(err.code(), "already_written");
         assert_eq!(
             err.message,
-            "PROJ-1 を更新しましたが、指定した項目が反映されていません: startDate。添付ファイル 1 件が登録されませんでした: a.png。この更新の変更履歴を持つコメントを特定できませんでした(更新時刻が一致するコメントが 0 件)"
+            "PROJ-1 を更新しましたが、指定した項目が反映されていません: startDate。添付ファイル 1 件が登録されませんでした: a.png。この更新の変更履歴を持つコメントを特定できませんでした(更新時刻が一致するコメントがありません)"
         );
         let hint = err.hint.unwrap();
         assert!(hint.starts_with("同じコマンドは再実行しないでください。"));
