@@ -470,7 +470,7 @@ baloma issue update PROJ-123 --status 処理中 --jq '.data.changes'
 
 - 式の構文の誤りは、API を呼ぶ前に `usage_error`(終了コード 2)にする。書き込みは行わない
 - 式は最後まで評価してから出す。途中で失敗したら何も出さない
-- 読み取りで式の実行に失敗したら、`filter_error`(終了コード 2)にする。書き込み(`issue` の create・update・comment add / edit・attach add と、`api` の GET 以外)のあとで失敗したら、絞らない結果を出し、stderr に警告して成功として終える。JSON でないレスポンスに当てたときも、式の実行の失敗として扱う。失敗のメッセージに入る値は、型と短い抜粋で示す(`cannot index array (37 件) with "data"` など)
+- 読み取りで式の実行に失敗したら、`filter_error`(終了コード 2)にする。書き込み(`issue` の create・update・comment add / edit・attach add と、`api` の GET 以外)のあとで失敗したら、絞らない結果を出し、stderr に警告して成功として終える。JSON でないレスポンスに当てたときも、式の実行の失敗として扱う。失敗のメッセージには評価した値が丸ごと入るので、長いときは先頭と末尾だけ残して真ん中を省く(`cannot index [{"id":1,…(87912 文字省略)…] with "data"` など)
 - エラーの出力には当てない。`already_written` は式を当てずにそのまま出す
 - 続きがある(`meta.hasMore` が `true`)ときは、絞った結果では見えなくなるので stderr に注記する。省いたコメント(`meta.omittedCount`)は既定の動きなので注記しない
 - テキストを出すコマンドに付けると、JSON を出して絞る
