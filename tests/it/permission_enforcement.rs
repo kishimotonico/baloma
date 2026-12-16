@@ -445,6 +445,12 @@ fn issue_create_with_parent_in_other_project_succeeds_with_write_only() {
     });
     server.mock(|when, then| {
         when.method(GET)
+            .path("/api/v2/projects/TARGET/customFields")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
             .path("/api/v2/priorities")
             .query_param("apiKey", "test-key");
         then.status(200)

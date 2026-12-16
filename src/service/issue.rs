@@ -12,11 +12,13 @@ use super::{
     ATTACHMENT_WRITE, COMMENT_WRITE, Clearable, Date, Hours, ISSUE_READ, ISSUE_WRITE, IssueKey,
     Limit, MAX_COUNT, ProjectKey, SpaceService, fetch_first,
 };
-use crate::client::{CustomFieldValues, IssueQuery, IssueWrite};
+use crate::client::{CommentOrder, CommentQuery, CustomFieldValues, IssueQuery, IssueWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
 use crate::models::{Comment, Issue, IssueWithParent};
-use crate::resolver::{CustomFieldDef, CustomFieldType, ResolverKind, custom_field_item_id};
+use crate::resolver::{
+    CustomFieldDef, CustomFieldType, ResolverKind, custom_field_item_id, format_candidates,
+};
 
 const DEFAULT_PRIORITY: &str = "中";
 
@@ -432,6 +434,8 @@ impl SpaceService {
             .resolver
             .resolve_issue_type_id(&project_key, &input.issue_type)
             .await?;
+        self.check_required_custom_fields(&project_key, issue_type_id, &input.fields)
+            .await?;
 
         let priority_name = input.priority.as_deref().unwrap_or(DEFAULT_PRIORITY);
         let priority_id = self.resolver.resolve_priority_id(priority_name).await?;
@@ -671,7 +675,14 @@ impl SpaceService {
     ) -> Result<Comment, WriteFailure> {
         let comments = self
             .client
-            .get_recent_comments(issue_key, RECENT_COMMENTS)
+            .get_issue_comments(
+                issue_key,
+                CommentQuery {
+                    order: CommentOrder::Desc,
+                    count: RECENT_COMMENTS,
+                    cursor: None,
+                },
+            )
             .await
             .map_err(WriteFailure::ChangeComment)?;
         comments
@@ -833,6 +844,58 @@ impl SpaceService {
         Ok(Some(Clearable::Set(items)))
     }
 
+    /// 種別に当てはまる必須のカスタム属性が `--field` にないとき、API を呼ばずに止める
+    async fn check_required_custom_fields(
+        &self,
+        project_key: &ProjectKey,
+        issue_type_id: u64,
+        fields: &IssueFields,
+    ) -> Result<(), BalomaError> {
+        let missing_in = |definitions: &[CustomFieldDef]| -> Vec<CustomFieldDef> {
+            definitions
+                .iter()
+                .filter(|def| def.is_required_for(issue_type_id))
+                .filter(|def| fields.custom_fields.iter().all(|f| f.name != def.name))
+                .cloned()
+                .collect()
+        };
+        let (definitions, cached) = self
+            .resolver
+            .project_custom_fields(project_key, false)
+            .await?;
+        let mut missing = missing_in(&definitions);
+        if !missing.is_empty() && cached {
+            let (definitions, _) = self
+                .resolver
+                .project_custom_fields(project_key, true)
+                .await?;
+            missing = missing_in(&definitions);
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let names: Vec<&str> = missing.iter().map(|def| def.name.as_str()).collect();
+        let hints: Vec<String> = missing
+            .iter()
+            .map(|def| {
+                let mut hint = format!("--field \"{}=値\"", def.name);
+                if !def.items.is_empty() {
+                    let items: Vec<String> = def.items.iter().map(|i| i.name.clone()).collect();
+                    hint.push_str(&format!("(選べる値: {})", format_candidates(&items)));
+                }
+                hint
+            })
+            .collect();
+        Err(BalomaError::invalid_request(
+            format!(
+                "必須のカスタム属性が指定されていません: {}",
+                names.join(", ")
+            ),
+            Some(format!("{} の形で指定してください", hints.join(" "))),
+        ))
+    }
+
     async fn resolve_custom_fields(
         &self,
         project_key: &ProjectKey,
@@ -858,7 +921,7 @@ impl SpaceService {
                 .iter()
                 .map(|value| custom_field_value(&definition, value))
                 .collect::<Result<Vec<_>, _>>()?;
-            expected.push(Expected::custom(&definition, &assignment.values));
+            expected.push(Expected::custom(&definition, &values));
             fields.push(CustomFieldValues {
                 id: definition.id,
                 values,
@@ -1102,6 +1165,9 @@ mod tests {
             id: 1,
             type_id: 99,
             name: "新しい型".to_string(),
+            required: false,
+            use_issue_type: false,
+            applicable_issue_types: vec![],
             items: vec![],
         };
         let err = custom_field_value(&field, "値").unwrap_err();
@@ -1468,6 +1534,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_issue_checks_item_resolved_ignoring_whitespace_by_id() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["customFields"] = json!([
+            {"id": 10, "fieldTypeId": 5, "name": "環境", "value": {"id": 1, "name": "本番"}},
+        ]);
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .form_urlencoded_tuple("customField_10", "1");
+            then.status(200).json_body(issue);
+        });
+
+        let result = service
+            .create_issue(create_input(IssueFields {
+                custom_fields: vec![CustomFieldAssignment {
+                    name: "環境".to_string(),
+                    values: vec!["本 番".to_string()],
+                }],
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+    }
+
+    #[tokio::test]
     async fn create_issue_rejects_multiple_values_for_single_field() {
         let server = MockServer::start();
         write_project_mocks(&server);
@@ -1488,6 +1584,109 @@ mod tests {
             err.message
                 .contains("カスタム属性「環境」は複数の値を持てません")
         );
+    }
+
+    fn mock_required_field_project(server: &MockServer) -> httpmock::Mock<'_> {
+        let mut definitions = None;
+        for (path, body) in [
+            (
+                "/api/v2/projects/PROJ",
+                json!({"id": 1, "projectKey": "PROJ", "name": "Test", "textFormattingRule": "markdown"}),
+            ),
+            (
+                "/api/v2/projects/PROJ/issueTypes",
+                json!([{"id": 1, "name": "タスク"}, {"id": 2, "name": "バグ"}]),
+            ),
+            (
+                "/api/v2/projects/PROJ/customFields",
+                json!([
+                    {"id": 10, "typeId": 5, "name": "環境", "required": true,
+                     "useIssueType": false, "applicableIssueTypes": [],
+                     "items": [{"id": 1, "name": "本番"}, {"id": 2, "name": "ステージング"}]},
+                    {"id": 11, "typeId": 1, "name": "原因", "required": true,
+                     "useIssueType": true, "applicableIssueTypes": [2], "items": []},
+                    {"id": 12, "typeId": 1, "name": "メモ", "required": false,
+                     "useIssueType": false, "applicableIssueTypes": [], "items": []},
+                ]),
+            ),
+        ] {
+            let mock = server.mock(|when, then| {
+                when.method(GET)
+                    .path(path)
+                    .query_param("apiKey", "test-key");
+                then.status(200).json_body(body);
+            });
+            if path.ends_with("customFields") {
+                definitions = Some(mock);
+            }
+        }
+        definitions.unwrap()
+    }
+
+    #[tokio::test]
+    async fn create_issue_rejects_missing_required_custom_fields_without_posting() {
+        let server = MockServer::start();
+        let _definitions = mock_required_field_project(&server);
+        let post = server.mock(|when, then| {
+            when.method(POST).path("/api/v2/issues");
+            then.status(200).json_body(created_issue_json());
+        });
+        let service = service_for(&server);
+
+        let mut input = create_input(IssueFields::default());
+        input.issue_type = "バグ".to_string();
+        let err = service.create_issue(input).await.unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.message,
+            "必須のカスタム属性が指定されていません: 環境, 原因"
+        );
+        assert_eq!(
+            err.hint.as_deref(),
+            Some(
+                "--field \"環境=値\"(選べる値: 本番, ステージング) --field \"原因=値\" の形で指定してください"
+            )
+        );
+        post.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn create_issue_refreshes_stale_definitions_before_rejecting() {
+        let server = MockServer::start();
+        let mut definitions = mock_required_field_project(&server);
+        let service = service_for(&server);
+        let key = ProjectKey::parse_strict("PROJ").unwrap();
+        service
+            .resolver
+            .project_custom_fields(&key, false)
+            .await
+            .unwrap();
+
+        definitions.delete();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/projects/PROJ/customFields");
+            then.status(200).json_body(json!([]));
+        });
+
+        let mut input = create_input(IssueFields::default());
+        input.issue_type = "タスク".to_string();
+        let err = service.create_issue(input).await.unwrap_err();
+
+        assert_ne!(err.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn create_issue_ignores_required_field_for_other_issue_type() {
+        let server = MockServer::start();
+        let _definitions = mock_required_field_project(&server);
+        let service = service_for(&server);
+
+        let mut input = create_input(IssueFields::default());
+        input.issue_type = "タスク".to_string();
+        let err = service.create_issue(input).await.unwrap_err();
+
+        assert_eq!(err.message, "必須のカスタム属性が指定されていません: 環境");
     }
 
     #[tokio::test]

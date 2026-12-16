@@ -456,7 +456,7 @@ fn issue_view_shows_parent_issue_key() {
         serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).unwrap();
     assert_eq!(parsed["data"]["parentIssueKey"], "PROJ-100");
     assert!(parsed["data"].get("parent").is_none());
-    assert!(parsed["data"].get("parentIssueId").is_none());
+    assert_eq!(parsed["data"]["parentIssueId"], 100);
 }
 
 #[test]
@@ -584,6 +584,7 @@ fn comment_list_has_more_and_all_pagination() {
     }
 
     let batch21: Vec<_> = (1..=21_u64)
+        .rev()
         .map(|i| comment(67880 + i, format!("本文{i}")))
         .collect();
 
@@ -591,7 +592,7 @@ fn comment_list_has_more_and_all_pagination() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
-            .query_param("order", "asc")
+            .query_param("order", "desc")
             .query_param("count", "21");
         then.status(200).json_body(json!(batch21));
     });
@@ -608,6 +609,8 @@ fn comment_list_has_more_and_all_pagination() {
     let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(parsed["meta"]["count"], 20);
     assert_eq!(parsed["meta"]["hasMore"], true);
+    assert_eq!(parsed["data"][0]["id"], 67882);
+    assert_eq!(parsed["data"][19]["id"], 67901);
     has_more_mock.assert();
 
     let page1: Vec<_> = (1..=100_u64)
@@ -667,7 +670,6 @@ fn comment_list_omits_history_by_default_and_full_adds_change_log() {
     let server = common::start_mock_server();
 
     let comments = json!([
-        comment_json(1, "対応します。\n詳細は後ほど。"),
         {
             "id": 2,
             "content": null,
@@ -683,9 +685,12 @@ fn comment_list_omits_history_by_default_and_full_adds_change_log() {
             "created": "2026-07-29T10:15:06Z",
             "updated": "2026-07-29T10:15:06Z",
         },
+        comment_json(1, "対応します。\n詳細は後ほど。"),
     ]);
     server.mock(|when, then| {
-        when.method(GET).path("/api/v2/issues/PROJ-123/comments");
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/comments")
+            .query_param("order", "desc");
         then.status(200).json_body(comments);
     });
 
@@ -730,13 +735,14 @@ fn comment_list_count_100_probes_boundary_and_reports_more() {
     let server = common::start_mock_server();
 
     let comments: Vec<_> = (1..=100_u64)
+        .rev()
         .map(|i| comment_json(i, &format!("本文{i}")))
         .collect();
     let mock = server.mock(|when, then| {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
-            .query_param("order", "asc")
+            .query_param("order", "desc")
             .query_param("count", "100");
         then.status(200).json_body(json!(comments));
     });
@@ -744,11 +750,11 @@ fn comment_list_count_100_probes_boundary_and_reports_more() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
-            .query_param("order", "asc")
+            .query_param("order", "desc")
             .query_param("count", "1")
-            .query_param("minId", "100");
+            .query_param("maxId", "1");
         then.status(200)
-            .json_body(json!([comment_json(101, "本文101")]));
+            .json_body(json!([comment_json(0, "本文0")]));
     });
 
     let output = baloma(&home)
@@ -776,13 +782,14 @@ fn comment_list_count_100_reports_no_more_at_exact_boundary() {
     let server = common::start_mock_server();
 
     let comments: Vec<_> = (1..=100_u64)
+        .rev()
         .map(|i| comment_json(i, &format!("本文{i}")))
         .collect();
     let mock = server.mock(|when, then| {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
-            .query_param("order", "asc")
+            .query_param("order", "desc")
             .query_param("count", "100");
         then.status(200).json_body(json!(comments));
     });
@@ -790,9 +797,9 @@ fn comment_list_count_100_reports_no_more_at_exact_boundary() {
         when.method(GET)
             .path("/api/v2/issues/PROJ-123/comments")
             .query_param("apiKey", "test-key")
-            .query_param("order", "asc")
+            .query_param("order", "desc")
             .query_param("count", "1")
-            .query_param("minId", "100");
+            .query_param("maxId", "1");
         then.status(200).json_body(json!([]));
     });
 

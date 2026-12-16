@@ -153,7 +153,7 @@ baloma issue comment list PROJ-123 --full  # 操作履歴だけのコメント�
 
 `--parent` は親の課題キーを受け、その直接の子課題に絞ります(孫課題は含めません)。対象プロジェクトは親の課題キーから決まり、既定プロジェクトは使いません。`--project` も指定して親のプロジェクトと違えばエラーです。
 
-`comment list` は既定で本文のないコメント(状態変更や添付だけの操作履歴)を省きます。`--full` を付けると省いたコメントも含め、すべてのコメントに変更内容を付けます。ただし説明の変更は値を省き、変更があったことだけを示します(全文は `export --full` で取得します)。ページングは API から取得したコメントを単位とし、省いた件数を `meta.omittedCount` で伝えます。取得した範囲がすべて操作履歴なら、`data` が空で `meta.hasMore` が `true` になりえます。`--all` は全件を取得してから省きます。
+`comment list` は最新のコメントから `--count` 件を取り、古い順に並べて出します。直近のやりとりを既定で見られるようにするためで、`meta.hasMore` はそれより古いコメントがあることを示します。既定で本文のないコメント(状態変更や添付だけの操作履歴)を省きます。`--full` を付けると省いたコメントも含め、すべてのコメントに変更内容を付けます。ただし説明の変更は値を省き、変更があったことだけを示します(全文は `export --full` で取得します)。ページングは API から取得したコメントを単位とし、省いた件数を `meta.omittedCount` で伝えます。取得した範囲がすべて操作履歴なら、`data` が空で `meta.hasMore` が `true` になりえます。`--all` は全件を取得してから省きます。
 
 一覧の既定は20件で、`--count` で1〜100件(API の上限)を指定できます。`--all` は内部でページングを繰り返して全件を取得します(`--count` と排他)。続きがある場合は `meta.hasMore` で伝え、エージェントが「全件見た」と誤解しないようにします。
 
@@ -203,7 +203,8 @@ baloma issue comment edit PROJ-123 45678 --body-file ./fixed.md
 - `--category` / `--milestone` / `--version`(発生バージョン)は名前で指定し、繰り返して複数指定します。更新では指定した値で置き換えます。`--milestone` と `--version` はどちらもプロジェクトのバージョン一覧から解決します
 - `--estimated-hours` / `--actual-hours` は時間数で、小数も指定できます
 - `--attach` は添付ファイルを登録します(繰り返し指定可)。更新では既存の添付に追加し、`--comment` と併用すると Backlog の画面と同じくコメントに添付が付きます
-- カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。値は型を問わず人間が読む表記で書き、リスト選択の項目名は内部で ID に解決します(日付は `2026-09-30`、数値は `42`、リスト選択は項目名)
+- カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。値は型を問わず人間が読む表記で書き、リスト選択の項目名は内部で ID に解決します(日付は `2026-09-30`、数値は `42`、リスト選択は項目名)。項目名の照合では空白(半角・全角・タブ)の違いを無視します
+- 作成では、種別に当てはまる必須のカスタム属性が `--field` にないとき、API を呼ばずに入力の誤り(`invalid_request`)にします。足りない属性の名前と `--field "名前=値"` の書き方を伝え、リスト選択の属性には選べる項目を名前の解決失敗と同じ形で添えます
 - 複数の値を取る属性(複数リスト、チェックボックス)は同じ属性名を繰り返して指定します(`--field "影響範囲=全体" --field "影響範囲=一部"`)。単一の値しか取れない属性を複数回指定した場合はエラーにします。リスト属性の「その他直接入力」には対応せず、項目一覧にない値はエラーにします
 - 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""`、`--assignee ""`、`--category ""` など)その属性をクリアします
 - 指定した値がどれも今と同じか、スペースのプランで使えない項目(フリープランの開始日・時間など)だけのとき、Backlog は更新を受け付けません。この場合は何も書き込まれていないことと、その2つの理由を伝える入力の誤り(`invalid_request`)にします
@@ -287,14 +288,14 @@ baloma issue comment add PROJ-123 --body "スクショ添付します" --attach 
 ```bash
 baloma issue export PROJ-123
 baloma issue export PROJ-101 PROJ-105          # 複数課題の一括エクスポート
-baloma issue export PROJ-123 -o ./work/        # 出力先の指定
+baloma issue export PROJ-123 -o ./work/        # ./work/PROJ-123/ に出力
 baloma issue export PROJ-123 --no-attachments  # 添付をダウンロードしない
 baloma issue export PROJ-123 --full            # 既定で省略される情報も含める(後述)
 ```
 
 ### 出力形式
 
-課題ごとに1ディレクトリを作り、issue.md と添付ファイルを置きます。stdout には、課題ごとの `issueKey`・`space`・出力先 `dir`・生成ファイルの一覧 `files`(マニフェスト)を返します。issue.md の front matter は JSON ではないので、`key`・`due` のような短い名前のままにします。
+課題ごとに1ディレクトリ(既定の出力先や `-o` の下の `<課題キー>/`)を作り、issue.md と添付ファイルを置きます。stdout には、課題ごとの `issueKey`・`space`・出力先 `dir`・生成ファイルの一覧 `files`(マニフェスト)を返します。issue.md の front matter は JSON ではないので、`key`・`due` のような短い名前のままにします。
 
 ```
 ~/.cache/baloma/export/example.backlog.com/PROJ-123/   # 既定の出力先(-o で変更可)
@@ -453,7 +454,7 @@ API と同じ形の例は次のとおりです。
 API から変えるところ、足すところは次のとおりです。
 
 - ユーザー(担当者・作成者など)は `{"id", "userId", "uniqueId", "name"}`。`uniqueId` は API の `nulabAccount` の入れ子から取り出す。`userId` と `uniqueId` は持たないアカウントでは `null`
-- 課題に `url` と、親の課題キー `parentIssueKey`(親がなければ `null`)を足す。親を取得できなければ `null` にせず、コマンド全体をエラーにする
+- 課題に `url` と、親の課題キー `parentIssueKey`(親がなければ `null`)を足す。API の `parentIssueId` もそのまま残す。親を取得できなければ `null` にせず、コマンド全体をエラーにする
 - コメントに `permalink` と、そのコメントで添付したファイルの `attachments`(`{"id", "name"}`)を足す。`changeLog` は `comment list --full` のときだけ返し、それ以外は `null`
 - 変更(コメントの `changeLog` と、書き込みの結果の `changes`)は、API と同じ `{"field", "originalValue", "newValue"}`(値は名前の文字列)に `valuesOmitted` を足したもの。`field` は課題の項目名にそろえる(`assigner` は `assignee`、`limitDate` は `dueDate` など。対応のない項目は API の名前のまま)。値がない側は、API では項目によって `null` と空文字が混ざるので `null` にそろえる。説明の変更は値を省いて `null` にし、`valuesOmitted` を `true` にする
 - 書き込みのコマンドが返す形は、課題を書くの「書き込みの結果」を参照
@@ -469,9 +470,9 @@ baloma issue update PROJ-123 --status 処理中 --jq '.data.changes'
 
 - 式の構文の誤りは、API を呼ぶ前に `usage_error`(終了コード 2)にする。書き込みは行わない
 - 式は最後まで評価してから出す。途中で失敗したら何も出さない
-- 読み取りで式の実行に失敗したら、`filter_error`(終了コード 2)にする。書き込み(`issue` の create・update・comment add / edit・attach add と、`api` の GET 以外)のあとで失敗したら、絞らない結果を出し、stderr に警告して成功として終える。JSON でないレスポンスに当てたときも、式の実行の失敗として扱う
+- 読み取りで式の実行に失敗したら、`filter_error`(終了コード 2)にする。書き込み(`issue` の create・update・comment add / edit・attach add と、`api` の GET 以外)のあとで失敗したら、絞らない結果を出し、stderr に警告して成功として終える。JSON でないレスポンスに当てたときも、式の実行の失敗として扱う。失敗のメッセージには評価した値が丸ごと入るので、長いときは先頭と末尾だけ残して真ん中を省く(`cannot index [{"id":1,…(87912 文字省略)…] with "data"` など)
 - エラーの出力には当てない。`already_written` は式を当てずにそのまま出す
-- 続きや省いたものがある(`meta.hasMore` が `true`、`meta.omittedCount` が1以上)ときは、絞った結果では見えなくなるので stderr に注記する
+- 続きがある(`meta.hasMore` が `true`)ときは、絞った結果では見えなくなるので stderr に注記する。省いたコメント(`meta.omittedCount`)は既定の動きなので注記しない
 - テキストを出すコマンドに付けると、JSON を出して絞る
 
 ## エラー出力

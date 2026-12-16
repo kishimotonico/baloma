@@ -119,6 +119,12 @@ pub(crate) struct CustomFieldDefinition {
     pub type_id: u64,
     pub name: String,
     #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub use_issue_type: bool,
+    #[serde(default)]
+    pub applicable_issue_types: Vec<u64>,
+    #[serde(default)]
     pub items: Vec<CustomFieldItem>,
 }
 

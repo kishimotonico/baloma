@@ -71,6 +71,7 @@ pub(crate) struct IssueSummaryJson {
     assignee: Option<UserJson>,
     start_date: Option<String>,
     due_date: Option<String>,
+    parent_issue_id: Option<u64>,
     parent_issue_key: Option<String>,
     created: String,
     updated: String,
@@ -90,6 +91,7 @@ impl IssueSummaryJson {
             assignee: issue.assignee.as_ref().map(UserJson::from),
             start_date: issue.start_date.clone(),
             due_date: issue.due_date.clone(),
+            parent_issue_id: issue.parent_issue_id,
             parent_issue_key: parent.as_ref().map(ToString::to_string),
             created: issue.created.clone(),
             updated: issue.updated.clone(),
@@ -99,7 +101,7 @@ impl IssueSummaryJson {
 }
 
 /// [`IssueSummaryJson`] の項目名。書き込みの応答を読めず、値がすべて分からないときに使う
-pub(crate) const ISSUE_SUMMARY_KEYS: [&str; 13] = [
+pub(crate) const ISSUE_SUMMARY_KEYS: [&str; 14] = [
     "id",
     "issueKey",
     "summary",
@@ -109,6 +111,7 @@ pub(crate) const ISSUE_SUMMARY_KEYS: [&str; 13] = [
     "assignee",
     "startDate",
     "dueDate",
+    "parentIssueId",
     "parentIssueKey",
     "created",
     "updated",
@@ -653,7 +656,8 @@ mod tests {
         Version,
     };
 
-    fn with_parent(issue: Issue, parent: Option<&str>) -> IssueWithParent {
+    fn with_parent(mut issue: Issue, parent: Option<&str>) -> IssueWithParent {
+        issue.parent_issue_id = parent.map(|_| 10);
         IssueWithParent {
             issue,
             parent: parent.map(|key| key.parse().unwrap()),
@@ -758,6 +762,7 @@ mod tests {
                 "assignee": {"id": 2, "userId": "yamada", "uniqueId": null, "name": "山田太郎"},
                 "startDate": "2026-08-01",
                 "dueDate": "2026-09-30",
+                "parentIssueId": 10,
                 "parentIssueKey": "PROJ-10",
                 "created": "2026-07-23T06:10:15Z",
                 "updated": "2026-07-30T08:09:49Z",
@@ -826,7 +831,7 @@ mod tests {
         assert_eq!(value["versions"], json!([{"id": 1, "name": "v1.0"}]));
         assert_eq!(value["resolution"], json!({"id": 1, "name": "対応済み"}));
         assert_eq!(value["parentIssueKey"], "PROJ-10");
-        assert!(value.get("parentIssueId").is_none());
+        assert_eq!(value["parentIssueId"], 10);
         assert_eq!(value["createdUser"]["userId"], "admin");
         assert_eq!(
             value["attachments"],
@@ -840,6 +845,7 @@ mod tests {
         issue.attachments.clear();
         let value = serde_json::to_value(IssueJson::new(&with_parent(issue, None), SPACE)).unwrap();
         assert_eq!(value["assignee"], json!(null));
+        assert_eq!(value["parentIssueId"], json!(null));
         assert_eq!(value["parentIssueKey"], json!(null));
         assert_eq!(value["category"], json!([]));
         assert_eq!(value["resolution"], json!(null));

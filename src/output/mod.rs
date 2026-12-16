@@ -230,17 +230,10 @@ impl Output {
         }
     }
 
-    /// 続きや省いた分は絞った結果から見えなくなるので、stderr で知らせる。
+    /// 続きは絞った結果から見えなくなるので、stderr で知らせる。
     fn note_truncation(&self, meta: &Meta) {
         if meta.has_more == Some(true) {
             self.note("注記: 続きがあります(meta.hasMore が true)。--jq の結果には含まれません");
-        }
-        if let Some(omitted) = meta.omitted_count
-            && omitted >= 1
-        {
-            self.note(format!(
-                "注記: 省いた項目が {omitted} 件あります(meta.omittedCount)。--jq の結果には含まれません"
-            ));
         }
     }
 
