@@ -427,6 +427,12 @@ mod tests {
                 .query_param("apiKey", "test-key");
             then.status(200).json_body(json!([{"id": 3, "name": "中"}]));
         });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/projects/PROJ/customFields")
+                .query_param("apiKey", "test-key");
+            then.status(200).json_body(json!([]));
+        });
         let create = server.mock(|when, then| {
             when.method(POST)
                 .path("/api/v2/issues")

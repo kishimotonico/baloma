@@ -19,7 +19,7 @@ use crate::space::SpaceHost;
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 /// キャッシュのフォーマットバージョン。構造を変えたらインクリメントする。
 /// 不一致(フィールド欠落含む)のキャッシュは全体を破棄して再取得する
-const CACHE_FORMAT_VERSION: u32 = 8;
+const CACHE_FORMAT_VERSION: u32 = 9;
 
 /// 名前で指定する値(状態・種別・優先度など)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,10 +101,19 @@ pub(crate) struct CustomFieldDef {
     pub id: u64,
     pub type_id: u64,
     pub name: String,
+    pub required: bool,
+    pub use_issue_type: bool,
+    pub applicable_issue_types: Vec<u64>,
     pub items: Vec<Named>,
 }
 
 impl CustomFieldDef {
+    /// 作成時に値が要る属性か。`useIssueType` が偽なら全種別に当てはまる
+    pub(crate) fn is_required_for(&self, issue_type_id: u64) -> bool {
+        self.required
+            && (!self.use_issue_type || self.applicable_issue_types.contains(&issue_type_id))
+    }
+
     pub(crate) fn field_type(&self) -> CustomFieldType {
         CustomFieldType::from(self.type_id)
     }
@@ -153,6 +162,9 @@ impl From<models::CustomFieldDefinition> for CustomFieldDef {
             id: field.id,
             type_id: field.type_id,
             name: field.name,
+            required: field.required,
+            use_issue_type: field.use_issue_type,
+            applicable_issue_types: field.applicable_issue_types,
             items: field.items.into_iter().map(Named::from).collect(),
         }
     }
@@ -625,6 +637,21 @@ impl Resolver {
         Ok(found[0].id)
     }
 
+    /// プロジェクトのカスタム属性の定義の一覧。`refresh` なら API から取り直す。
+    /// 2つ目の値はキャッシュから返したか
+    pub(crate) async fn project_custom_fields(
+        &self,
+        project: &ProjectKey,
+        refresh: bool,
+    ) -> Result<(Vec<CustomFieldDef>, bool), BalomaError> {
+        self.load(
+            refresh,
+            |data| &mut data.project(project).custom_fields,
+            || convert(self.client.get_project_custom_fields(project.as_str())),
+        )
+        .await
+    }
+
     pub(crate) async fn resolve_custom_field(
         &self,
         project: &ProjectKey,
@@ -735,14 +762,35 @@ where
     Ok(fetch.await?.into_iter().map(Into::into).collect())
 }
 
-/// リスト属性の項目名を項目 ID に解決する。項目は属性の定義に含まれているので、
-/// `resolve_custom_field` で引いた定義があれば API もキャッシュも触らずに決まる。
+/// 空白を除いた文字列。名前の照合で空白の有無と種類の違いを無視するために使う
+pub(crate) fn without_whitespace(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// リスト属性の項目名を項目 ID に解決する。完全一致を優先し、なければ空白の違いを無視して探す。
+/// 項目は属性の定義に含まれているので、`resolve_custom_field` で引いた定義があれば
+/// API もキャッシュも触らずに決まる。
 pub(crate) fn custom_field_item_id(
     field: &CustomFieldDef,
     item_name: &str,
 ) -> Result<u64, BalomaError> {
     if let Some(item) = field.items.iter().find(|i| i.name == item_name) {
         return Ok(item.id);
+    }
+
+    let key = without_whitespace(item_name);
+    let loose: Vec<&Named> = field
+        .items
+        .iter()
+        .filter(|i| without_whitespace(&i.name) == key)
+        .collect();
+    match loose.as_slice() {
+        [item] => return Ok(item.id),
+        [] => {}
+        _ => {
+            let names: Vec<String> = loose.iter().map(|i| i.name.clone()).collect();
+            return Err(ambiguous(ResolverKind::CustomFieldItem, item_name, &names));
+        }
     }
 
     let candidates = ordered_candidates(&field.items, item_name);
@@ -1255,6 +1303,37 @@ mod tests {
         let err = resolver.resolve_resolution_id("不明").await.unwrap_err();
         assert_eq!(err.message, "完了理由が見つかりません: 不明");
         assert_eq!(err.hint.as_deref(), Some("完了理由: 対応済み, 対応しない"));
+    }
+
+    #[test]
+    fn custom_field_item_ignores_whitespace_differences() {
+        let item = |id, name: &str| Named {
+            id,
+            name: name.to_string(),
+        };
+        let field = CustomFieldDef {
+            id: 10,
+            type_id: 5,
+            name: "作業".to_string(),
+            required: false,
+            use_issue_type: false,
+            applicable_issue_types: vec![],
+            items: vec![
+                item(1, "22060\t作業名"),
+                item(2, "A B"),
+                item(3, "AB"),
+                item(4, "C　D"),
+                item(5, "C D"),
+            ],
+        };
+
+        assert_eq!(custom_field_item_id(&field, "22060 作業名").unwrap(), 1);
+        assert_eq!(custom_field_item_id(&field, "22060作業名").unwrap(), 1);
+        assert_eq!(custom_field_item_id(&field, "AB").unwrap(), 3);
+        assert_eq!(custom_field_item_id(&field, "A B").unwrap(), 2);
+        let err = custom_field_item_id(&field, "CD").unwrap_err();
+        assert_eq!(err.message, "カスタム属性の項目が複数一致しました: CD");
+        assert_eq!(err.hint.as_deref(), Some("候補: C　D, C D"));
     }
 
     #[tokio::test]
