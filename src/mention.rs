@@ -3,6 +3,7 @@ use std::ops::Range;
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::models::TextFormattingRule;
+use crate::resolver::without_whitespace;
 
 const FRAGMENT_MAX_CHARS: usize = 20;
 
@@ -158,7 +159,7 @@ fn build_keys(targets: &[MentionTarget]) -> Vec<Key> {
     let mut keys = Vec::new();
     for (target, entry) in targets.iter().enumerate() {
         for name in &entry.names {
-            let chars: Vec<char> = name.chars().filter(|c| !c.is_whitespace()).collect();
+            let chars: Vec<char> = without_whitespace(name).chars().collect();
             if !chars.is_empty() {
                 keys.push(Key { chars, target });
             }

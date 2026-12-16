@@ -473,6 +473,9 @@ mod tests {
             },
             type_id,
             name: "属性".to_string(),
+            required: false,
+            use_issue_type: false,
+            applicable_issue_types: vec![],
             items: vec![named(3, "本番"), named(4, "検証")],
         }
     }
