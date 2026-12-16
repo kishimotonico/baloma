@@ -597,10 +597,7 @@ impl SpaceService {
             .with_parent_after_write(issue, known_parent, &mut problems)
             .await;
         problems.not_applied = self.not_applied(&project_key, &expected, &issue).await;
-        let change_comment = match self
-            .find_change_comment(&issue_key, &issue.issue.updated)
-            .await
-        {
+        let change_comment = match self.find_change_comment(&issue_key, &issue.issue).await {
             Ok(comment) => Some(comment),
             Err(failure) => {
                 problems.failures.push(failure);
@@ -665,11 +662,12 @@ impl SpaceService {
         items
     }
 
-    /// 更新で Backlog が作ったコメント。`created` が更新の応答の `updated` と一致するもののうち ID が最大のもの
+    /// 更新で Backlog が作ったコメント。`created` が更新の応答の `updated` と、`createdUser` が `updatedUser` と
+    /// 一致するもののうち ID が最大のもの
     async fn find_change_comment(
         &self,
         issue_key: &IssueKey,
-        updated: &str,
+        issue: &Issue,
     ) -> Result<Comment, WriteFailure> {
         let comments = self
             .client
@@ -678,7 +676,9 @@ impl SpaceService {
             .map_err(WriteFailure::ChangeComment)?;
         comments
             .into_iter()
-            .filter(|comment| comment.created == updated)
+            .filter(|comment| {
+                comment.created == issue.updated && comment.created_user.id == issue.updated_user.id
+            })
             .max_by_key(|comment| comment.id)
             .ok_or(WriteFailure::ChangeCommentNotFound)
     }
@@ -2364,6 +2364,15 @@ mod tests {
     }
 
     fn change_comment(id: u64, created: &str, content: Option<&str>) -> serde_json::Value {
+        change_comment_by(id, 1, created, content)
+    }
+
+    fn change_comment_by(
+        id: u64,
+        user_id: u64,
+        created: &str,
+        content: Option<&str>,
+    ) -> serde_json::Value {
         json!({
             "id": id,
             "content": content,
@@ -2371,7 +2380,7 @@ mod tests {
                 {"field": "status", "originalValue": "未対応", "newValue": "完了"},
                 {"field": "limitDate", "originalValue": "", "newValue": "2026-09-30"},
             ],
-            "createdUser": {"id": 1, "userId": "admin", "name": "admin"},
+            "createdUser": {"id": user_id, "userId": "admin", "name": "admin"},
             "created": created,
             "updated": created,
         })
@@ -2437,6 +2446,34 @@ mod tests {
 
         assert!(result.problems.is_empty(), "{:?}", result.problems);
         assert_eq!(result.change_comment.unwrap().id, 12);
+    }
+
+    #[tokio::test]
+    async fn update_issue_ignores_same_second_comments_by_other_users() {
+        let server = MockServer::start();
+        mock_current_issue(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["summary"] = json!("新件名");
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue);
+        });
+        mock_recent_comments(
+            &server,
+            json!([
+                change_comment_by(12, 2, UPDATED, None),
+                change_comment_by(11, 1, UPDATED, None),
+            ]),
+        );
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+        assert_eq!(result.change_comment.unwrap().id, 11);
     }
 
     #[tokio::test]
