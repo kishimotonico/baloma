@@ -174,7 +174,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 
 - CLI の表示層。各コマンドの結果を JSON(`issue`・`api`)か、テキストと JSON の選択(`auth`・`permission`・`stats`)で出力する。`--jq` の絞り込みもここで行う
 - JSON の `data` の型は output/json.rs に集める。models を直接出さず、項目名と形を API に合わせた出力型を組み立てる
-- 書き込みの結果の `changes` と `comment` は、更新で Backlog が作ったコメント(`created` が更新の応答の `updated` と一致するもの)の `changeLog` と ID から取る。更新前後の課題を比べて求めることはしない。時刻は秒までなので、同じ秒に入った別の更新とは区別できない。一致するコメントがちょうど1件でなければ `already_written` にする
+- 書き込みの結果の `changes` と `comment` は、更新で Backlog が作ったコメント(`created` が更新の応答の `updated` と一致するもの)の `changeLog` と ID から取る。更新前後の課題を比べて求めることはしない。時刻は秒までなので、一致するコメントが複数あれば ID が最も大きいものを選ぶ(続けて送った更新はコメントの ID が送った順に増える)。同じ秒に別の人が同じ課題を更新すると取り違えうる。一致するコメントがなければ `already_written` にする
 
 ### stats
 
@@ -221,6 +221,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - 完了理由の ID は 0 始まり(対応済み = 0)。他の名前→ID 解決と違い、0 を「未設定」と扱うと取り違える
 - `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)。`categoryId[]` / `milestoneId[]` / `versionId[]` も空値1つでクリアされる
 - フリープランのスペースでは、予定時間・実績時間(`estimatedHours` / `actualHours`)と開始日(`startDate`)を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでの書き込みとクリアは未確認
+- フリープランのスペースでは親子課題を使えない(`GET /space/licence` の `parentChildIssue` が `false`)。`parentIssueId` を送ると HTTP 400(`err.editIssue.parentChildIssue.8`)になる。親子課題の変更履歴(`changeLog` の `parentIssue`)の値の形は未確認
 - 件名の前後の空白は削られずにそのまま入る。説明を CRLF の改行で送ると、課題の応答でも CRLF のまま返る
 - `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
 - 課題一覧の `dueDateUntil` は指定日を含み、期限日のない課題を返さない。`dueDateSince` と同じ日を指定すると、その日が期限の課題だけを返す
@@ -245,7 +246,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 
 メンションとお知らせ
 
-- 本文に `<@U{id}>` を書くと、画面ではメンションとして表示される。読み出しでは `@表示名` に置き換わって返り、ただの文字列の `@表示名` と区別できない
+- 本文に `<@U{id}>` を書くと、画面ではメンションとして表示される。書き込みの応答と読み出しでは `@表示名` に置き換わって返り、ただの文字列の `@表示名` と区別できない
 - コメントの編集で本文にメンションを足すと、そのユーザーがコメントのお知らせ先(`notifications`)に加わる
 - コメントへのお知らせ追加(`POST .../comments/:id/notifications`)は、お知らせ先に入っているユーザーや自分を含めると HTTP 400(`Illegal notifiedUserId.`)になる。コメント追加の `notifiedUserId[]` はどちらも黙って無視する。そのため `comment edit --notify` では両方を除いてから送る
 - 自分以外のコメントの編集とお知らせ追加は HTTP 403(`It's not my own comment.`)になる。存在しないコメント ID も 404 ではなく HTTP 403(`Unauthorized resource access.`)
