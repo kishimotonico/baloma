@@ -205,8 +205,11 @@ impl SpaceService {
             .await
             .map_err(|err| self.with_issue_context(err, &issue_key))?;
 
+        let sent = self
+            .revert_mentions(issue_key.project_key(), &write.content)
+            .await;
         let problems = WriteProblems {
-            not_applied: text_not_applied("content", &write.content, comment.content.as_deref())
+            not_applied: text_not_applied("content", &sent, comment.content.as_deref())
                 .into_iter()
                 .collect(),
             not_registered: missing_comment_attachments(&uploaded, &comment),
@@ -262,9 +265,12 @@ impl SpaceService {
                     .update_comment_content(&issue_key, input.comment_id, &content)
                     .await
                     .map_err(|err| self.with_comment_edit_context(err, &issue_key))?;
+                let sent = self
+                    .revert_mentions(issue_key.project_key(), &content)
+                    .await;
                 problems.not_applied.extend(text_not_applied(
                     "content",
-                    &content,
+                    &sent,
                     comment.content.as_deref(),
                 ));
                 (comment, unresolved)

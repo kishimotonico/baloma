@@ -608,9 +608,10 @@ impl SpaceService {
             }
         };
         if let (Some(sent), Some(comment)) = (&write.comment, &change_comment) {
+            let sent = self.revert_mentions(&project_key, sent).await;
             problems.not_applied.extend(text_not_applied(
                 "comment",
-                sent,
+                &sent,
                 comment.content.as_deref(),
             ));
         }
@@ -714,7 +715,8 @@ impl SpaceService {
                 let (description, unresolved) = self
                     .convert_mentions(project_key, description.clone(), fields.no_mention)
                     .await?;
-                expected.push(Expected::text(IssueField::Description, &description));
+                let sent = self.revert_mentions(project_key, &description).await;
+                expected.push(Expected::text(IssueField::Description, &sent));
                 (Some(description), unresolved)
             }
             None => (None, Vec::new()),

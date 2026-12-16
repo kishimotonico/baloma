@@ -1754,7 +1754,7 @@ fn issue_comment_mention_warnings_go_to_stderr_only() {
             .query_param("apiKey", "test-key")
             .form_urlencoded_tuple("content", "<@U5> さん、@佐藤太郎 と @田中 へ");
         then.status(200)
-            .json_body(comment_json(1, "<@U5> さん、@佐藤太郎 と @田中 へ"));
+            .json_body(comment_json(1, "@鈴木 一郎 さん、@佐藤太郎 と @田中 へ"));
     });
 
     for json_flag in [false, true] {

@@ -45,6 +45,45 @@ pub(crate) fn has_mention_candidates(text: &str, format: TextFormattingRule) -> 
     !mention_positions(text, format).is_empty()
 }
 
+/// 本文の `<@U{id}>` / `<@T{id}>` を `@表示名` に戻す。`name` が `None` の ID は記法のまま残す
+pub(crate) fn revert<'a>(text: &str, name: impl Fn(MentionKind, u64) -> Option<&'a str>) -> String {
+    let mut reverted = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<@") {
+        reverted.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let parsed = parse_notation(tail).and_then(|(kind, id, len)| Some((name(kind, id)?, len)));
+        match parsed {
+            Some((name, len)) => {
+                reverted.push('@');
+                reverted.push_str(name);
+                rest = &tail[len..];
+            }
+            None => {
+                reverted.push_str("<@");
+                rest = &tail[2..];
+            }
+        }
+    }
+    reverted.push_str(rest);
+    reverted
+}
+
+/// 先頭の `<@U123>` / `<@T123>` を読み、種類・ID・バイト長を返す
+fn parse_notation(text: &str) -> Option<(MentionKind, u64, usize)> {
+    let body = text.strip_prefix("<@")?;
+    let kind = match body.chars().next()? {
+        'U' => MentionKind::User,
+        'T' => MentionKind::Team,
+        _ => return None,
+    };
+    let (digits, _) = body[1..].split_once('>')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((kind, digits.parse().ok()?, 4 + digits.len()))
+}
+
 pub(crate) fn convert(
     text: &str,
     format: TextFormattingRule,
@@ -375,6 +414,23 @@ fn code_open_len(after: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn revert_restores_known_notations_only() {
+        let name = |kind, id| match (kind, id) {
+            (MentionKind::User, 5) => Some("だみー ゆーざー🐇"),
+            (MentionKind::Team, 7) => Some("開発チーム"),
+            _ => None,
+        };
+        assert_eq!(
+            revert(
+                "<@U5> と <@T7> と <@U9> と <@T5> と <@U> と <@Ux> と <@U5",
+                name
+            ),
+            "@だみー ゆーざー🐇 と @開発チーム と <@U9> と <@T5> と <@U> と <@Ux> と <@U5"
+        );
+        assert_eq!(revert("<@<@U5>>", name), "<@@だみー ゆーざー🐇>");
+    }
+
     use super::*;
 
     use TextFormattingRule::{Backlog, Markdown};
