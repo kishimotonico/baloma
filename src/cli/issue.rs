@@ -465,7 +465,7 @@ pub(crate) struct ExportArgs {
     #[arg(required = true)]
     pub issue_keys: Vec<IssueKey>,
 
-    /// 出力先ディレクトリ(既定は ~/.cache/baloma/export/<ホスト>/)
+    /// 出力先ディレクトリ。課題ごとに `<出力先>/<課題キー>/` を作る(既定は ~/.cache/baloma/export/<ホスト>/)
     #[arg(short = 'o')]
     pub output: Option<std::path::PathBuf>,
 
