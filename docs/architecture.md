@@ -174,7 +174,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 
 - CLI の表示層。各コマンドの結果を JSON(`issue`・`api`)か、テキストと JSON の選択(`auth`・`permission`・`stats`)で出力する。`--jq` の絞り込みもここで行う
 - JSON の `data` の型は output/json.rs に集める。models を直接出さず、項目名と形を API に合わせた出力型を組み立てる
-- 書き込みの結果の `changes` と `comment` は、更新で Backlog が作ったコメント(`created` が更新の応答の `updated` と一致するもの)の `changeLog` と ID から取る。更新前後の課題を比べて求めることはしない。時刻は秒までなので、一致するコメントが複数あれば ID が最も大きいものを選ぶ(続けて送った更新はコメントの ID が送った順に増える)。同じ秒に別の人が同じ課題を更新すると取り違えうる。一致するコメントがなければ `already_written` にする
+- 書き込みの結果の `changes` と `comment` は、更新で Backlog が作ったコメント(`created` が更新の応答の `updated` と、`createdUser` が `updatedUser` と一致するもの)の `changeLog` と ID から取る。更新前後の課題を比べて求めることはしない。時刻は秒までなので、一致するコメントが複数あれば ID が最も大きいものを選ぶ(続けて送った更新はコメントの ID が送った順に増える)。別のユーザーとは区別できるが、同じアカウントから同じ課題を同じ秒に更新したときは区別できない。一致するコメントがなければ `already_written` にする
 
 ### stats
 
