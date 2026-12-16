@@ -8,7 +8,7 @@ use jiff::civil::Date;
 use jiff::{ToSpan, Zoned};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
-use crate::error::BalomaError;
+use crate::error::{BalomaError, ErrorKind};
 use crate::secrets::mask_secrets;
 
 pub const ENV_LOG: &str = "BALOMA_LOG";
@@ -122,10 +122,16 @@ pub fn log_startup() {
 }
 
 pub fn log_error(err: &BalomaError) {
+    // --jq の評価エラーには評価した値(課題の本文など)が含まれる
+    let message = if err.kind == ErrorKind::FilterError {
+        String::new()
+    } else {
+        mask_secrets(&err.message)
+    };
     tracing::error!(
         code = err.code(),
         exit_code = err.exit_code(),
-        message = %mask_secrets(&err.message),
+        message = %message,
         hint = %mask_secrets(err.hint.as_deref().unwrap_or("")),
         "command failed"
     );
@@ -342,5 +348,21 @@ mod tests {
         assert_eq!(failure["message"], HTTP_REQUEST_FAILED_MESSAGE);
         assert_eq!(failure[SPACE_FIELD], "acme.backlog.jp");
         assert_eq!(failure["error"], "timeout");
+    }
+
+    #[test]
+    fn filter_error_details_are_not_logged() {
+        let temp = tempfile::tempdir().unwrap();
+        let log_path = temp.path().join("baloma-2026-08-14.log");
+        write_test_log(&log_path, || {
+            log_error(&BalomaError::filter_error(
+                "--jq の式を実行できませんでした: 本文のひみつ",
+                None,
+            ));
+        });
+
+        let contents = fs::read_to_string(&log_path).unwrap();
+        assert!(contents.contains("filter_error"), "{contents}");
+        assert!(!contents.contains("本文のひみつ"), "{contents}");
     }
 }
