@@ -220,8 +220,8 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - `resolutionId` は状態と独立している。「処理中」のまま完了理由だけを設定してもエラーにならず、値がそのまま入る。完了系の状態を要求しないので、CLI 側でも組み合わせを制限しない
 - 完了理由の ID は 0 始まり(対応済み = 0)。他の名前→ID 解決と違い、0 を「未設定」と扱うと取り違える
 - `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)。`categoryId[]` / `milestoneId[]` / `versionId[]` も空値1つでクリアされる
-- フリープランのスペースでは、予定時間・実績時間(`estimatedHours` / `actualHours`)と開始日(`startDate`)を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでの書き込みとクリアは未確認
-- フリープランのスペースでは親子課題を使えない(`GET /space/licence` の `parentChildIssue` が `false`)。`parentIssueId` を送ると HTTP 400(`err.editIssue.parentChildIssue.8`)になる。親子課題の変更履歴(`changeLog` の `parentIssue`)の値の形は未確認
+- フリープランのスペースでは、予定時間・実績時間(`estimatedHours` / `actualHours`)と開始日(`startDate`)を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでは書き込みもクリアも反映される
+- フリープランのスペースでは親子課題を使えない(`GET /space/licence` の `parentChildIssue` が `false`)。`parentIssueId` を送ると HTTP 400(`err.editIssue.parentChildIssue.8`)になる。有料プランでは、親子課題の変更履歴(`changeLog` の `parentIssue`)の値は親の課題キーで、親がない側は `null`
 - 件名の前後の空白は削られずにそのまま入る。説明を CRLF の改行で送ると、課題の応答でも CRLF のまま返る
 - `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
 - 課題一覧の `dueDateUntil` は指定日を含み、期限日のない課題を返さない。`dueDateSince` と同じ日を指定すると、その日が期限の課題だけを返す
