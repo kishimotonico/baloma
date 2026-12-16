@@ -7,6 +7,7 @@ mod issue;
 mod mention;
 #[cfg(test)]
 mod test_support;
+mod written;
 
 use std::future::Future;
 use std::path::Path;
@@ -25,15 +26,18 @@ use crate::space::SpaceHost;
 
 pub(crate) use api::{ApiRequestInput, ApiResponse};
 pub(crate) use attachment::{
-    AFTER_COMMENT_NOTE, AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
+    AttachAddInput, AttachedFile, AttachmentDownloadInput, AttachmentListInput,
     AttachmentSelection, DownloadedAttachment,
 };
 pub(crate) use comment::{CommentAddInput, CommentEditInput, CommentListInput};
 pub(crate) use export::{ExportDestination, ExportInput, ExportedIssue};
 pub(crate) use issue::{
     CustomFieldAssignment, DueFilter, IssueCreateInput, IssueFields, IssueListInput,
-    IssueUpdateInput, StatusFilter,
+    IssueUpdateInput, IssueUpdateResult, IssueWriteResult, StatusFilter,
 };
+#[cfg(test)]
+pub(crate) use written::NotApplied;
+pub(crate) use written::{NotAppliedKind, WriteFailure, WriteProblems};
 
 /// 先頭 `count` 件を取得し、続きがあるかも調べる。`count + 1` 件を取得して判定し、
 /// 上限まで取得したときは `probe` で続きを別に確かめる。

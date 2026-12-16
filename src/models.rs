@@ -1,4 +1,4 @@
-//! Backlog API のレスポンス型。`--json` の出力の形は output::json で決める。
+//! Backlog API のレスポンス型。JSON の出力の形は output::json で決める。
 
 use serde::{Deserialize, Serialize};
 
@@ -131,8 +131,27 @@ pub(crate) struct CustomFieldItem {
 /// 課題のカスタム属性の値。形は属性の種類で変わる(リスト系は `{id, name}` かその配列)
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CustomField {
+    pub id: u64,
     pub name: String,
     pub value: serde_json::Value,
+}
+
+impl CustomField {
+    /// リスト系の値は `{id, name, ...}`(複数ならその配列)で返るので、`{id, name}` だけにする
+    pub(crate) fn trimmed_value(&self) -> serde_json::Value {
+        trim_items(&self.value)
+    }
+}
+
+fn trim_items(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(item) => match (item.get("id"), item.get("name")) {
+            (Some(id), Some(name)) => serde_json::json!({"id": id, "name": name}),
+            _ => value.clone(),
+        },
+        serde_json::Value::Array(items) => items.iter().map(trim_items).collect(),
+        other => other.clone(),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -229,7 +248,6 @@ impl ChangeLogEntry {
             "limitDate" => "dueDate",
             "component" => "category",
             "version" => "versions",
-            "parentIssue" => "parent",
             other => other,
         }
     }
@@ -309,7 +327,7 @@ mod tests {
             ("version", "versions"),
             ("milestone", "milestone"),
             ("issueType", "issueType"),
-            ("parentIssue", "parent"),
+            ("parentIssue", "parentIssue"),
             ("status", "status"),
             ("estimatedHours", "estimatedHours"),
             ("カスタム項目", "カスタム項目"),

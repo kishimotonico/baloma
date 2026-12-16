@@ -3,8 +3,11 @@ use std::path::PathBuf;
 
 use jiff::Span;
 
-use super::attachment::AttachmentOperation;
-use super::attachment::{registered_attachments, validate_attachment_files};
+use super::attachment::{AttachedFile, registered_attachments, validate_attachment_files};
+use super::written::{
+    self, Expected, IssueField, NotApplied, WriteFailure, WriteProblems, fill_requested_users,
+    has_requested_user, text_not_applied,
+};
 use super::{
     ATTACHMENT_WRITE, COMMENT_WRITE, Clearable, Date, Hours, ISSUE_READ, ISSUE_WRITE, IssueKey,
     Limit, MAX_COUNT, ProjectKey, SpaceService, fetch_first,
@@ -12,7 +15,7 @@ use super::{
 use crate::client::{CustomFieldValues, IssueQuery, IssueWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
-use crate::models::{Issue, IssueWithParent};
+use crate::models::{Comment, Issue, IssueWithParent};
 use crate::resolver::{CustomFieldDef, CustomFieldType, ResolverKind, custom_field_item_id};
 
 const DEFAULT_PRIORITY: &str = "中";
@@ -171,19 +174,30 @@ pub(crate) struct CustomFieldAssignment {
 }
 
 /// 課題の作成の結果。`unresolved_mentions` は変換できずに送った `@`
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct IssueWriteResult {
     pub issue: IssueWithParent,
+    pub attachments: Vec<AttachedFile>,
+    pub problems: WriteProblems,
     pub unresolved_mentions: Vec<Unresolved>,
 }
 
 /// 課題の更新の結果。直し方が違うため、変換できなかった `@` を説明とコメントで分ける
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct IssueUpdateResult {
     pub issue: IssueWithParent,
+    /// この更新で Backlog が作ったコメント。特定できなければ `None`
+    pub change_comment: Option<Comment>,
+    /// コメントを指定したか
+    pub commented: bool,
+    pub attachments: Vec<AttachedFile>,
+    pub problems: WriteProblems,
     pub unresolved_mentions: Vec<Unresolved>,
     pub comment_unresolved_mentions: Vec<Unresolved>,
 }
+
+/// 更新で作られたコメントを探す範囲(新しい順の件数)
+const RECENT_COMMENTS: u32 = 10;
 
 /// 名前の一覧で指定する属性
 #[derive(Debug, Clone, Copy)]
@@ -422,12 +436,22 @@ impl SpaceService {
         let priority_name = input.priority.as_deref().unwrap_or(DEFAULT_PRIORITY);
         let priority_id = self.resolver.resolve_priority_id(priority_name).await?;
 
-        let (write, unresolved_mentions) = self.issue_write(&project_key, &input.fields).await?;
+        let (write, unresolved_mentions, mut expected) =
+            self.issue_write(&project_key, &input.fields).await?;
+        expected.extend([
+            Expected::text(IssueField::Summary, &input.summary),
+            Expected::named(
+                IssueField::IssueType,
+                Some((issue_type_id, &input.issue_type)),
+            ),
+            Expected::named(IssueField::Priority, Some((priority_id, priority_name))),
+        ]);
+        let known_parent = sent_parent(&write, &input.fields);
 
         let uploaded = self.upload_files(attachment_paths).await?;
         let write = IssueWrite {
             project_id: Some(project_id),
-            summary: Some(input.summary),
+            summary: Some(input.summary.clone()),
             issue_type_id: Some(issue_type_id),
             priority_id: Some(priority_id),
             attachment_ids: uploaded.iter().map(|a| a.id).collect(),
@@ -437,25 +461,21 @@ impl SpaceService {
         // 作成時の not_found はプロジェクトや種別に対するものなので、
         // 課題キー向けのメッセージ(with_issue_context)には差し替えない
         let created = self.client.create_issue(&write).await?;
-        if !uploaded.is_empty() {
-            registered_attachments(
-                &uploaded,
-                &HashSet::new(),
-                created.attachments.clone(),
-                AttachmentOperation::IssueCreated,
-                &created.issue_key,
-            )?;
-        }
         tracing::debug!(issue = %created.issue_key, "issue created");
-        let parent = match &input.fields.parent {
-            Some(Clearable::Set(key)) => Some(key.clone()),
-            _ => None,
+        let (attachments, not_registered) =
+            registered_attachments(&uploaded, &HashSet::new(), created.attachments.clone());
+        let mut problems = WriteProblems {
+            not_registered,
+            ..WriteProblems::default()
         };
+        let issue = self
+            .with_parent_after_write(created, known_parent, &mut problems)
+            .await;
+        problems.not_applied = self.not_applied(&project_key, &expected, &issue).await;
         Ok(IssueWriteResult {
-            issue: IssueWithParent {
-                issue: created,
-                parent,
-            },
+            issue,
+            attachments,
+            problems,
             unresolved_mentions,
         })
     }
@@ -481,19 +501,6 @@ impl SpaceService {
         self.check_project(&project_key, &required)?;
         validate_attachment_files(attachment_paths).await?;
 
-        // 書き込みのあとに失敗すると再試行で二重に書き込まれるので、親の ID とキーは先に決める
-        // `--parent` 指定時は issue_write が解決した ID と入力のキーを組にする
-        let mut known_parent: Option<(u64, IssueKey)> = match &input.fields.parent {
-            Some(_) => None,
-            None => {
-                let current = self.fetch_issue(&issue_key).await?;
-                match current.parent_issue_id {
-                    Some(id) => Some((id, self.fetch_parent_key(id).await?)),
-                    None => None,
-                }
-            }
-        };
-
         let issue_type_id = match &input.issue_type {
             Some(name) => Some(
                 self.resolver
@@ -518,11 +525,29 @@ impl SpaceService {
             )),
         };
 
-        let (write, unresolved_mentions) = self.issue_write(&project_key, &input.fields).await?;
-        if let (Some(Clearable::Set(id)), Some(Clearable::Set(key))) =
-            (&write.parent_issue_id, &input.fields.parent)
-        {
-            known_parent = Some((*id, key.clone()));
+        let (write, unresolved_mentions, mut expected) =
+            self.issue_write(&project_key, &input.fields).await?;
+        let known_parent = sent_parent(&write, &input.fields);
+        if let Some(summary) = &input.summary {
+            expected.push(Expected::text(IssueField::Summary, summary));
+        }
+        for (field, id, name) in [
+            (IssueField::IssueType, issue_type_id, &input.issue_type),
+            (IssueField::Status, status_id, &input.status),
+            (IssueField::Priority, priority_id, &input.priority),
+        ] {
+            if let (Some(id), Some(name)) = (id, name) {
+                expected.push(Expected::named(field, Some((id, name))));
+            }
+        }
+        match (&resolution_id, &input.resolution) {
+            (Some(Clearable::Set(id)), Some(Clearable::Set(name))) => {
+                expected.push(Expected::named(IssueField::Resolution, Some((*id, name))));
+            }
+            (Some(Clearable::Clear), _) => {
+                expected.push(Expected::named(IssueField::Resolution, None));
+            }
+            _ => {}
         }
 
         let (comment, comment_unresolved_mentions) = match input.comment {
@@ -561,47 +586,137 @@ impl SpaceService {
             .client
             .update_issue(&issue_key, &write)
             .await
-            .map_err(|err| self.with_issue_context(err, &issue_key))?;
-        if !uploaded.is_empty() {
-            registered_attachments(
-                &uploaded,
-                &attachments_before,
-                issue.attachments.clone(),
-                AttachmentOperation::IssueUpdated,
-                &issue_key,
-            )?;
-        }
-        // 同時編集で親が変わっていたら、PATCH の結果の親を取り直す
-        let parent = match issue.parent_issue_id {
-            None => None,
-            Some(id) => match known_parent {
-                Some((known_id, key)) if known_id == id => Some(key),
-                _ => Some(
-                    self.fetch_parent_key(id)
-                        .await
-                        .map_err(|err| after_issue_updated(err, &issue_key))?,
-                ),
-            },
+            .map_err(|err| self.update_error(err, &issue_key))?;
+        let (attachments, not_registered) =
+            registered_attachments(&uploaded, &attachments_before, issue.attachments.clone());
+        let mut problems = WriteProblems {
+            not_registered,
+            ..WriteProblems::default()
         };
+        let issue = self
+            .with_parent_after_write(issue, known_parent, &mut problems)
+            .await;
+        problems.not_applied = self.not_applied(&project_key, &expected, &issue).await;
+        let change_comment = match self.find_change_comment(&issue_key, &issue.issue).await {
+            Ok(comment) => Some(comment),
+            Err(failure) => {
+                problems.failures.push(failure);
+                None
+            }
+        };
+        if let (Some(sent), Some(comment)) = (&write.comment, &change_comment) {
+            let sent = self.revert_mentions(&project_key, sent).await;
+            problems.not_applied.extend(text_not_applied(
+                "comment",
+                &sent,
+                comment.content.as_deref(),
+            ));
+        }
         Ok(IssueUpdateResult {
-            issue: IssueWithParent { issue, parent },
+            issue,
+            change_comment,
+            commented: write.comment.is_some(),
+            attachments,
+            problems,
             unresolved_mentions,
             comment_unresolved_mentions,
         })
     }
 
-    /// 作成と更新で共通の属性の名前を ID に解決し、送る内容にする。
+    /// 書き込みの応答の課題に親の課題キーを付ける。送った親と同じならそのキーを使い、
+    /// 同時編集などで違えば取り直す。取り直せなければ `null` にして問題に加える
+    async fn with_parent_after_write(
+        &self,
+        issue: Issue,
+        known: Option<(u64, IssueKey)>,
+        problems: &mut WriteProblems,
+    ) -> IssueWithParent {
+        let parent = match issue.parent_issue_id {
+            None => None,
+            Some(id) => match known {
+                Some((known_id, key)) if known_id == id => Some(key),
+                _ => match self.fetch_parent_key(id).await {
+                    Ok(key) => Some(key),
+                    Err(err) => {
+                        problems.failures.push(WriteFailure::ParentKey(err));
+                        None
+                    }
+                },
+            },
+        };
+        IssueWithParent { issue, parent }
+    }
+
+    async fn not_applied(
+        &self,
+        project_key: &ProjectKey,
+        expected: &[Expected],
+        issue: &IssueWithParent,
+    ) -> Vec<NotApplied> {
+        let mut items = written::not_applied(expected, issue);
+        if has_requested_user(&items)
+            && let Ok(members) = self.resolver.project_members(project_key, false).await
+        {
+            fill_requested_users(&mut items, &members.users);
+        }
+        items
+    }
+
+    /// 更新で Backlog が作ったコメント。`created` が更新の応答の `updated` と、`createdUser` が `updatedUser` と
+    /// 一致するもののうち ID が最大のもの
+    async fn find_change_comment(
+        &self,
+        issue_key: &IssueKey,
+        issue: &Issue,
+    ) -> Result<Comment, WriteFailure> {
+        let comments = self
+            .client
+            .get_recent_comments(issue_key, RECENT_COMMENTS)
+            .await
+            .map_err(WriteFailure::ChangeComment)?;
+        comments
+            .into_iter()
+            .filter(|comment| {
+                comment.created == issue.updated && comment.created_user.id == issue.updated_user.id
+            })
+            .max_by_key(|comment| comment.id)
+            .ok_or(WriteFailure::ChangeCommentNotFound)
+    }
+
+    fn update_error(&self, err: BalomaError, issue_key: &IssueKey) -> BalomaError {
+        let unchanged = err.kind == ErrorKind::InvalidRequest
+            && err
+                .errors
+                .iter()
+                .flatten()
+                .any(|e| e.message == NO_CHANGE_MESSAGE);
+        if unchanged {
+            err.with_message_and_hint(
+                format!(
+                    "課題 {issue_key} は更新されず、何も書き込まれていません。指定した値がどれも今と同じか、スペースのプランで使えない項目(フリープランの開始日・予定時間・実績時間など)だけです"
+                ),
+                Some("今の値と、プランで使える項目かを確かめてください".to_string()),
+            )
+        } else {
+            self.with_issue_context(err, issue_key)
+        }
+    }
+
+    /// 作成と更新で共通の属性の名前を ID に解決し、送る内容と、反映を確かめる値にする。
     /// 添付はアップロードの前後で扱いが違うので呼び出し側で足す
     async fn issue_write(
         &self,
         project_key: &ProjectKey,
         fields: &IssueFields,
-    ) -> Result<(IssueWrite, Vec<Unresolved>), BalomaError> {
+    ) -> Result<(IssueWrite, Vec<Unresolved>, Vec<Expected>), BalomaError> {
+        let mut expected = Vec::new();
         let (description, unresolved_mentions) = match &fields.description {
             Some(description) => {
                 let (description, unresolved) = self
                     .convert_mentions(project_key, description.clone(), fields.no_mention)
                     .await?;
+                let sent = self.revert_mentions(project_key, &description).await;
+                expected.push(Expected::text(IssueField::Description, &sent));
                 (Some(description), unresolved)
             }
             None => (None, Vec::new()),
@@ -616,6 +731,9 @@ impl SpaceService {
                     .await?,
             )),
         };
+        if let Some(id) = &assignee_id {
+            expected.push(Expected::assignee(id.as_set().copied()));
+        }
 
         // 循環や自己指定の事前検証はせず、API のエラーに任せる
         let parent_issue_id = match &fields.parent {
@@ -623,6 +741,44 @@ impl SpaceService {
             Some(Clearable::Clear) => Some(Clearable::Clear),
             Some(Clearable::Set(key)) => Some(Clearable::Set(self.fetch_issue(key).await?.id)),
         };
+        if let Some(parent) = &fields.parent {
+            expected.push(Expected::parent(parent.as_set()));
+        }
+
+        for (field, date) in [
+            (IssueField::StartDate, &fields.start_date),
+            (IssueField::DueDate, &fields.due_date),
+        ] {
+            expected.extend(date.as_ref().map(|date| Expected::date(field, date)));
+        }
+        for (field, hours) in [
+            (IssueField::EstimatedHours, &fields.estimated_hours),
+            (IssueField::ActualHours, &fields.actual_hours),
+        ] {
+            expected.extend(hours.as_ref().map(|hours| Expected::hours(field, hours)));
+        }
+
+        let (custom_fields, custom_expected) = self
+            .resolve_custom_fields(project_key, &fields.custom_fields)
+            .await?;
+        expected.extend(custom_expected);
+
+        let categories = self
+            .resolve_list(project_key, ListAttr::Category, fields.categories.as_ref())
+            .await?;
+        let milestones = self
+            .resolve_list(project_key, ListAttr::Milestone, fields.milestones.as_ref())
+            .await?;
+        let versions = self
+            .resolve_list(project_key, ListAttr::Version, fields.versions.as_ref())
+            .await?;
+        for (field, items) in [
+            (IssueField::Category, &categories),
+            (IssueField::Milestone, &milestones),
+            (IssueField::Versions, &versions),
+        ] {
+            expected.extend(items.as_ref().map(|items| Expected::list(field, items)));
+        }
 
         let write = IssueWrite {
             description,
@@ -630,40 +786,32 @@ impl SpaceService {
             parent_issue_id,
             start_date: fields.start_date.clone(),
             due_date: fields.due_date.clone(),
-            custom_fields: self
-                .resolve_custom_fields(project_key, &fields.custom_fields)
-                .await?,
-            category_ids: self
-                .resolve_list(project_key, ListAttr::Category, fields.categories.as_ref())
-                .await?,
-            milestone_ids: self
-                .resolve_list(project_key, ListAttr::Milestone, fields.milestones.as_ref())
-                .await?,
-            version_ids: self
-                .resolve_list(project_key, ListAttr::Version, fields.versions.as_ref())
-                .await?,
+            custom_fields,
+            category_ids: list_ids(categories),
+            milestone_ids: list_ids(milestones),
+            version_ids: list_ids(versions),
             estimated_hours: fields.estimated_hours.clone(),
             actual_hours: fields.actual_hours.clone(),
             notified_user_ids: self.resolve_notify_ids(project_key, &fields.notify).await?,
             ..Default::default()
         };
-        Ok((write, unresolved_mentions))
+        Ok((write, unresolved_mentions, expected))
     }
 
-    /// 名前を ID に解決する。同じ ID は1つにまとめる。クリア指定なら解決しにいかない
+    /// 名前を ID に解決し、ID と名前の組にする。同じ ID は1つにまとめる。クリア指定なら解決しにいかない
     async fn resolve_list(
         &self,
         project_key: &ProjectKey,
         attr: ListAttr,
         names: Option<&Clearable<Vec<String>>>,
-    ) -> Result<Option<Clearable<Vec<u64>>>, BalomaError> {
+    ) -> Result<Option<Clearable<Vec<(u64, String)>>>, BalomaError> {
         let names = match names {
             None => return Ok(None),
             Some(Clearable::Clear) => return Ok(Some(Clearable::Clear)),
             Some(Clearable::Set(names)) => names,
         };
 
-        let mut ids: Vec<u64> = Vec::new();
+        let mut items: Vec<(u64, String)> = Vec::new();
         for name in names {
             let id = match attr {
                 ListAttr::Category => self.resolver.resolve_category_id(project_key, name).await?,
@@ -678,19 +826,20 @@ impl SpaceService {
                         .await?
                 }
             };
-            if !ids.contains(&id) {
-                ids.push(id);
+            if !items.iter().any(|(known, _)| *known == id) {
+                items.push((id, name.clone()));
             }
         }
-        Ok(Some(Clearable::Set(ids)))
+        Ok(Some(Clearable::Set(items)))
     }
 
     async fn resolve_custom_fields(
         &self,
         project_key: &ProjectKey,
         assignments: &[CustomFieldAssignment],
-    ) -> Result<Vec<CustomFieldValues>, BalomaError> {
+    ) -> Result<(Vec<CustomFieldValues>, Vec<Expected>), BalomaError> {
         let mut fields = Vec::new();
+        let mut expected = Vec::new();
 
         for assignment in assignments {
             let definition = self
@@ -709,14 +858,33 @@ impl SpaceService {
                 .iter()
                 .map(|value| custom_field_value(&definition, value))
                 .collect::<Result<Vec<_>, _>>()?;
+            expected.push(Expected::custom(&definition, &assignment.values));
             fields.push(CustomFieldValues {
                 id: definition.id,
                 values,
             });
         }
 
-        Ok(fields)
+        Ok((fields, expected))
     }
+}
+
+/// 変更内容が何もない更新に Backlog が返すエラーの本文(HTTP 400・コード 7)
+const NO_CHANGE_MESSAGE: &str = "No comment content.";
+
+/// `--parent` で送った親の ID と課題キー
+fn sent_parent(write: &IssueWrite, fields: &IssueFields) -> Option<(u64, IssueKey)> {
+    match (&write.parent_issue_id, &fields.parent) {
+        (Some(Clearable::Set(id)), Some(Clearable::Set(key))) => Some((*id, key.clone())),
+        _ => None,
+    }
+}
+
+fn list_ids(items: Option<Clearable<Vec<(u64, String)>>>) -> Option<Clearable<Vec<u64>>> {
+    items.map(|items| match items {
+        Clearable::Clear => Clearable::Clear,
+        Clearable::Set(items) => Clearable::Set(items.into_iter().map(|(id, _)| id).collect()),
+    })
 }
 
 /// カスタム属性の値を API の表記にする。空文字はクリア指定なのでそのまま送る
@@ -772,17 +940,6 @@ fn parent_not_found(parent_id: u64) -> BalomaError {
     )
 }
 
-/// 課題の更新後に親課題のキーを取得できなかったとき、更新が完了していることを伝える。
-/// kind・終了コード・API の詳細は元のエラーのまま
-fn after_issue_updated(err: BalomaError, issue_key: &IssueKey) -> BalomaError {
-    let message = "課題の更新は完了しましたが、親課題のキーを取得できませんでした";
-    let hint = format!("更新は再実行せず、baloma issue view {issue_key} で結果を確認してください");
-    err.with_message_and_hint(message, Some(hint))
-        .with_reason(Reason::ParentKeyUnresolved {
-            issue_key: issue_key.to_string(),
-        })
-}
-
 /// 課題の更新で、変更する属性が1つもないときのエラー
 fn no_changes_error() -> BalomaError {
     BalomaError::invalid_request(
@@ -799,6 +956,7 @@ mod tests {
 
     use super::*;
     use crate::error::ErrorKind;
+    use crate::service::NotAppliedKind;
     use crate::service::test_support::*;
 
     fn project_mocks(server: &MockServer) {
@@ -1650,7 +1808,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_issue_rejects_unregistered_attachment() {
+    async fn create_issue_reports_unregistered_attachment() {
         let server = MockServer::start();
         write_project_mocks(&server);
         let service = service_for(&server);
@@ -1661,15 +1819,14 @@ mod tests {
             then.status(200).json_body(created_issue_json());
         });
 
-        let err = service
+        let result = service
             .create_issue(create_input_with_attach(vec![shot_file(&dir)]))
             .await
-            .unwrap_err();
+            .unwrap();
 
-        assert_eq!(err.kind, ErrorKind::InvalidRequest);
-        assert!(err.message.contains("課題 PROJ-99 は作成しましたが"));
-        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
-        assert_attach_retry_hint(&err, "PROJ-99");
+        assert_eq!(result.issue.issue.issue_key.to_string(), "PROJ-99");
+        assert_eq!(result.problems.not_registered, ["shot.png"]);
+        assert!(result.attachments.is_empty());
     }
 
     #[tokio::test]
@@ -1756,7 +1913,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_issue_rejects_unregistered_attachment() {
+    async fn update_issue_reports_unregistered_attachment() {
         // 既存の添付だけが残り、送った添付が黙って無視された場合
         let server = MockServer::start();
         mock_current_issue(&server);
@@ -1778,12 +1935,9 @@ mod tests {
 
         let mut input = update_input_with_summary("新件名");
         input.fields.attachment_paths = vec![shot_file(&dir)];
-        let err = service.update_issue(input).await.unwrap_err();
+        let result = service.update_issue(input).await.unwrap();
 
-        assert_eq!(err.kind, ErrorKind::InvalidRequest);
-        assert!(err.message.contains("課題 PROJ-99 は更新しましたが"));
-        assert!(err.message.contains("1 件が登録されませんでした: shot.png"));
-        assert_attach_retry_hint(&err, "PROJ-99");
+        assert_eq!(result.problems.not_registered, ["shot.png"]);
     }
 
     fn date(year: i16, month: i8, day: i8) -> jiff::civil::Date {
@@ -2122,14 +2276,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_issue_resolves_current_parent_before_writing() {
+    async fn update_issue_fetches_parent_key_from_the_response() {
         let server = MockServer::start();
         let service = service_for(&server);
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/PROJ-99");
-            then.status(200)
-                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
-        });
         server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/100");
             then.status(200).json_body(issue_json("PROJ-100", 100));
@@ -2149,66 +2298,19 @@ mod tests {
         patch.assert();
     }
 
-    fn mock_update_parents(
-        server: &MockServer,
-        before: Option<u64>,
-        after: Option<u64>,
-    ) -> httpmock::Mock<'_> {
-        server.mock(|when, then| {
+    #[tokio::test]
+    async fn update_issue_without_parent_only_writes() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let get = server.mock(|when, then| {
             when.method(GET).path("/api/v2/issues/PROJ-99");
-            then.status(200)
-                .json_body(with_parent_id("PROJ-99", 99, before));
+            then.status(200).json_body(issue_json("PROJ-99", 99));
         });
-        server.mock(|when, then| {
+        let patch = server.mock(|when, then| {
             when.method(PATCH).path("/api/v2/issues/PROJ-99");
             then.status(200)
-                .json_body(with_parent_id("PROJ-99", 99, after));
+                .json_body(with_parent_id("PROJ-99", 99, None));
         });
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/100");
-            then.status(200).json_body(issue_json("PROJ-100", 100));
-        })
-    }
-
-    #[tokio::test]
-    async fn update_issue_fetches_parent_set_by_concurrent_edit() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        let parent = mock_update_parents(&server, None, Some(100));
-
-        let result = service
-            .update_issue(update_input_with_summary("新件名"))
-            .await
-            .unwrap();
-
-        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
-        parent.assert();
-    }
-
-    #[tokio::test]
-    async fn update_issue_fetches_parent_replaced_by_concurrent_edit() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        let old = mock_update_parents(&server, Some(100), Some(200));
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/200");
-            then.status(200).json_body(issue_json("PROJ-200", 200));
-        });
-
-        let result = service
-            .update_issue(update_input_with_summary("新件名"))
-            .await
-            .unwrap();
-
-        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-200");
-        old.assert_calls(1);
-    }
-
-    #[tokio::test]
-    async fn update_issue_returns_no_parent_when_cleared_by_concurrent_edit() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        mock_update_parents(&server, Some(100), None);
 
         let result = service
             .update_issue(update_input_with_summary("新件名"))
@@ -2216,31 +2318,14 @@ mod tests {
             .unwrap();
 
         assert!(result.issue.parent.is_none());
-    }
-
-    #[tokio::test]
-    async fn update_issue_reuses_known_parent_when_unchanged() {
-        let server = MockServer::start();
-        let service = service_for(&server);
-        let parent = mock_update_parents(&server, Some(100), Some(100));
-
-        let result = service
-            .update_issue(update_input_with_summary("新件名"))
-            .await
-            .unwrap();
-
-        assert_eq!(result.issue.parent.unwrap().to_string(), "PROJ-100");
-        parent.assert_calls(1);
+        patch.assert_calls(1);
+        get.assert_calls(0);
     }
 
     #[tokio::test]
     async fn update_issue_reports_completed_write_when_new_parent_cannot_be_fetched() {
         let server = MockServer::start();
         let service = service_for(&server);
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/PROJ-99");
-            then.status(200).json_body(issue_json("PROJ-99", 99));
-        });
         let patch = server.mock(|when, then| {
             when.method(PATCH).path("/api/v2/issues/PROJ-99");
             then.status(200)
@@ -2252,43 +2337,243 @@ mod tests {
                 .json_body(json!({"errors": [{"message": "No issue.", "code": 6}]}));
         });
 
-        let err = service
+        let result = service
             .update_issue(update_input_with_summary("新件名"))
             .await
-            .unwrap_err();
+            .unwrap();
 
         patch.assert();
-        assert!(err.message.contains("更新は完了"));
-        assert!(err.message.contains("親課題のキーを取得できません"));
-        assert!(err.hint.unwrap().contains("baloma issue view PROJ-99"));
+        assert!(result.issue.parent.is_none());
+        assert!(matches!(
+            result.problems.failures.first(),
+            Some(WriteFailure::ParentKey(err)) if err.message.contains("親課題を取得できません")
+        ));
+    }
+
+    fn mock_recent_comments(
+        server: &MockServer,
+        comments: serde_json::Value,
+    ) -> httpmock::Mock<'_> {
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-99/comments")
+                .query_param("order", "desc")
+                .query_param("count", "10");
+            then.status(200).json_body(comments);
+        })
+    }
+
+    fn change_comment(id: u64, created: &str, content: Option<&str>) -> serde_json::Value {
+        change_comment_by(id, 1, created, content)
+    }
+
+    fn change_comment_by(
+        id: u64,
+        user_id: u64,
+        created: &str,
+        content: Option<&str>,
+    ) -> serde_json::Value {
+        json!({
+            "id": id,
+            "content": content,
+            "changeLog": [
+                {"field": "status", "originalValue": "未対応", "newValue": "完了"},
+                {"field": "limitDate", "originalValue": "", "newValue": "2026-09-30"},
+            ],
+            "createdUser": {"id": user_id, "userId": "admin", "name": "admin"},
+            "created": created,
+            "updated": created,
+        })
+    }
+
+    /// created_issue_json の updated
+    const UPDATED: &str = "2026-07-30T08:09:49Z";
+
+    #[tokio::test]
+    async fn update_issue_takes_changes_from_the_comment_created_at_the_update() {
+        let server = MockServer::start();
+        mock_current_issue(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["summary"] = json!("新件名");
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue);
+        });
+        let recent = mock_recent_comments(
+            &server,
+            json!([
+                change_comment(12, "2026-07-30T09:00:00Z", Some("あとのコメント")),
+                change_comment(11, UPDATED, Some("修正しました")),
+                change_comment(10, "2026-07-30T08:00:00Z", None),
+            ]),
+        );
+
+        let mut input = update_input_with_summary("新件名");
+        input.comment = Some("修正しました".to_string());
+        let result = service.update_issue(input).await.unwrap();
+
+        recent.assert();
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+        assert_eq!(result.change_comment.unwrap().id, 11);
+        assert!(result.commented);
     }
 
     #[tokio::test]
-    async fn update_issue_does_not_write_when_current_parent_cannot_be_resolved() {
+    async fn update_issue_picks_the_newest_of_change_comments_in_the_same_second() {
         let server = MockServer::start();
+        mock_current_issue(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["summary"] = json!("新件名");
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue);
+        });
+        mock_recent_comments(
+            &server,
+            json!([
+                change_comment(10, UPDATED, None),
+                change_comment(12, UPDATED, None),
+                change_comment(11, UPDATED, None),
+            ]),
+        );
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+        assert_eq!(result.change_comment.unwrap().id, 12);
+    }
+
+    #[tokio::test]
+    async fn update_issue_ignores_same_second_comments_by_other_users() {
+        let server = MockServer::start();
+        mock_current_issue(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["summary"] = json!("新件名");
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue);
+        });
+        mock_recent_comments(
+            &server,
+            json!([
+                change_comment_by(12, 2, UPDATED, None),
+                change_comment_by(11, 1, UPDATED, None),
+            ]),
+        );
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+        assert_eq!(result.change_comment.unwrap().id, 11);
+    }
+
+    #[tokio::test]
+    async fn update_issue_reports_when_no_change_comment_matches() {
+        let server = MockServer::start();
+        mock_current_issue(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["summary"] = json!("新件名");
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-99");
+            then.status(200).json_body(issue);
+        });
+        mock_recent_comments(
+            &server,
+            json!([change_comment(10, "2026-07-30T08:00:00Z", None)]),
+        );
+
+        let result = service
+            .update_issue(update_input_with_summary("新件名"))
+            .await
+            .unwrap();
+
+        assert!(result.change_comment.is_none());
+        assert!(matches!(
+            result.problems.failures.as_slice(),
+            [WriteFailure::ChangeCommentNotFound]
+        ));
+    }
+
+    #[tokio::test]
+    async fn update_issue_reports_values_not_in_the_response() {
+        let server = MockServer::start();
+        mock_current_issue(&server);
+        project_mocks(&server);
         let service = service_for(&server);
         server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/PROJ-99");
-            then.status(200)
-                .json_body(with_parent_id("PROJ-99", 99, Some(100)));
+            when.method(GET).path("/api/v2/projects/PROJ/teams");
+            then.status(200).json_body(json!([]));
         });
+        let mut issue = created_issue_json();
+        issue["assignee"] = json!(null);
         server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/100");
-            then.status(404)
-                .json_body(json!({"errors": [{"message": "No issue.", "code": 6}]}));
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("startDate", "2026-08-01")
+                .form_urlencoded_tuple("assigneeId", "2");
+            then.status(200).json_body(issue);
         });
-        let patch = server.mock(|when, then| {
+        mock_recent_comments(&server, json!([change_comment(11, UPDATED, None)]));
+
+        let result = service
+            .update_issue(update_input(IssueFields {
+                start_date: Some(Clearable::Set("2026-08-01".parse().unwrap())),
+                assignee: Some(Clearable::Set("yamada".to_string())),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            result.problems.not_applied,
+            [
+                NotApplied {
+                    kind: NotAppliedKind::Issue,
+                    field: "assignee".to_string(),
+                    requested: json!({"id": 2, "userId": "yamada", "uniqueId": null, "name": "山田太郎"}),
+                    actual: json!(null),
+                },
+                NotApplied {
+                    kind: NotAppliedKind::Issue,
+                    field: "startDate".to_string(),
+                    requested: json!("2026-08-01T00:00:00Z"),
+                    actual: json!(null),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn update_issue_without_changes_says_nothing_was_written() {
+        let server = MockServer::start();
+        mock_current_issue(&server);
+        let service = service_for(&server);
+        server.mock(|when, then| {
             when.method(PATCH).path("/api/v2/issues/PROJ-99");
-            then.status(200).json_body(created_issue_json());
+            then.status(400).json_body(json!({
+                "errors": [{"message": "No comment content.", "code": 7, "moreInfo": ""}]
+            }));
         });
 
         let err = service
-            .update_issue(update_input_with_summary("新件名"))
+            .update_issue(update_input_with_summary("件名99"))
             .await
             .unwrap_err();
 
-        assert!(err.message.contains("親課題を取得できません"));
-        patch.assert_calls(0);
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(err.message.contains("何も書き込まれていません"));
+        assert!(err.message.contains("今と同じ"));
+        assert!(err.message.contains("プランで使えない項目"));
     }
 
     #[tokio::test]

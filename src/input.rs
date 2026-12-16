@@ -68,6 +68,16 @@ pub(crate) enum Clearable<T> {
     Set(T),
 }
 
+impl<T> Clearable<T> {
+    /// 設定する値。クリアなら `None`
+    pub(crate) fn as_set(&self) -> Option<&T> {
+        match self {
+            Self::Clear => None,
+            Self::Set(value) => Some(value),
+        }
+    }
+}
+
 impl<T: FromStr> FromStr for Clearable<T> {
     type Err = T::Err;
 

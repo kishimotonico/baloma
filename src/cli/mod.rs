@@ -5,6 +5,7 @@ mod issue;
 mod permission;
 mod permission_edit;
 mod stats;
+mod written;
 
 use clap::{Args, Parser, Subcommand};
 
@@ -34,9 +35,13 @@ const HELP_TEMPLATE: &str = "\
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// 機械可読な JSON 形式で出力する(エージェントからの利用では常に指定を推奨)
+    /// JSON 形式で出力する(issue と api は常に JSON なので指定は不要)
     #[arg(long, global = true)]
     pub(crate) json: bool,
+
+    /// JSON を jq の式で絞って出力する(auth・permission・stats でも JSON を絞る)
+    #[arg(long, global = true, value_name = "式")]
+    pub(crate) jq: Option<String>,
 
     /// 詳細な診断ログを stderr に出力する
     #[arg(long, global = true)]
@@ -69,8 +74,42 @@ pub(crate) enum Command {
 }
 
 impl Cli {
+    /// `issue` と `api` は JSON だけを出す。ほかは `--json` で JSON にする
     pub fn output_format(&self) -> OutputFormat {
-        OutputFormat::from_json_flag(self.json)
+        match self.command {
+            Command::Issue(_) | Command::Api(_) => OutputFormat::Json,
+            _ => OutputFormat::from_json_flag(self.json || self.jq.is_some()),
+        }
+    }
+
+    /// 出力先を組み立てる。`--jq` の式の誤りは、API を呼ぶ前にここで `usage_error` にする。
+    pub fn output(&self) -> Result<Output, BalomaError> {
+        let output = Output::new(self.output_format()).with_writes(self.writes());
+        match &self.jq {
+            Some(code) => output.with_jq(code),
+            None => Ok(output),
+        }
+    }
+
+    /// Backlog に書き込むコマンドか
+    fn writes(&self) -> bool {
+        use issue::{AttachCommand, CommentCommand, IssueCommand};
+
+        match &self.command {
+            Command::Issue(args) => match &args.command {
+                IssueCommand::Create(_) | IssueCommand::Update(_) => true,
+                IssueCommand::Comment(comment) => {
+                    matches!(
+                        comment.command,
+                        CommentCommand::Add(_) | CommentCommand::Edit(_)
+                    )
+                }
+                IssueCommand::Attach(attach) => matches!(attach.command, AttachCommand::Add(_)),
+                _ => false,
+            },
+            Command::Api(args) => !matches!(args.method, api::HttpMethod::Get),
+            _ => false,
+        }
     }
 }
 
@@ -228,17 +267,32 @@ fn subcommand_path<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     path
 }
 
-/// argv に `--json` が含まれるかを判定する。`--` 以降(位置引数扱い)は見ない。
-pub fn json_flag_requested<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
+/// 引数のパースに失敗したとき、エラーを JSON で出すかを argv から判定する。
+/// `issue` と `api` は常に JSON、`auth`・`permission`・`stats` は `--json` があるとき。
+/// サブコマンドが決まらないときは false。`--` 以降(位置引数扱い)は見ない。
+pub fn json_error_requested<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut json_flag = false;
+    let mut command = None;
+    let mut skip_value = false;
     for arg in args {
         if arg == "--" {
-            return false;
+            break;
         }
-        if arg == "--json" {
-            return true;
+        if std::mem::take(&mut skip_value) {
+            continue;
+        }
+        if arg == "--json" || arg == "--jq" || arg.starts_with("--jq=") {
+            json_flag = true;
+            skip_value = arg == "--jq";
+        } else if command.is_none() && !arg.starts_with('-') {
+            command = Some(arg);
         }
     }
-    false
+    match command {
+        Some("issue" | "api") => true,
+        Some("auth" | "permission" | "stats") => json_flag,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -341,9 +395,38 @@ mod tests {
     }
 
     #[test]
-    fn json_flag_requested_ignores_tokens_after_double_dash() {
-        assert!(json_flag_requested(["issue", "list", "--json"]));
-        assert!(!json_flag_requested(["issue", "view", "--", "--json"]));
-        assert!(!json_flag_requested(["issue", "list"]));
+    fn json_error_requested_follows_the_command_kind() {
+        // issue と api は常に JSON
+        assert!(json_error_requested(["issue", "list"]));
+        assert!(json_error_requested(["issue", "view", "--", "--json"]));
+        assert!(json_error_requested(["--verbose", "api", "--bogus"]));
+        // テキストのコマンドは --json があるときだけ
+        assert!(json_error_requested(["stats", "--json", "--bogus"]));
+        assert!(json_error_requested([
+            "--json", "auth", "status", "--bogus"
+        ]));
+        assert!(!json_error_requested(["stats", "--bogus"]));
+        assert!(!json_error_requested(["stats", "--", "--json"]));
+        // サブコマンドが決まらないときは clap 標準
+        assert!(!json_error_requested(["isue", "list", "--json"]));
+        assert!(!json_error_requested(["--json"]));
+        assert!(!json_error_requested(["--json", "--bogus"]));
+    }
+
+    #[test]
+    fn issue_and_api_always_output_json() {
+        let format = |args: &[&str]| parse_from(args).unwrap().0.output_format();
+        assert_eq!(
+            format(&["baloma", "issue", "view", "PROJ-1"]),
+            OutputFormat::Json
+        );
+        assert_eq!(format(&["baloma", "api", "/users"]), OutputFormat::Json);
+        assert_eq!(format(&["baloma", "stats"]), OutputFormat::Text);
+        assert_eq!(format(&["baloma", "stats", "--json"]), OutputFormat::Json);
+        assert_eq!(
+            format(&["baloma", "stats", "--jq", ".data"]),
+            OutputFormat::Json
+        );
+        assert!(json_error_requested(["--jq", ".x", "stats", "--bogus"]));
     }
 }

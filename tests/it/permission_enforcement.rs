@@ -463,7 +463,10 @@ fn issue_create_with_parent_in_other_project_succeeds_with_write_only() {
             .query_param("apiKey", "test-key")
             .form_urlencoded_tuple("projectId", "1")
             .form_urlencoded_tuple("parentIssueId", "100");
-        then.status(200).json_body(issue_json("TARGET-1", 99, 1));
+        let mut created = issue_json("TARGET-1", 99, 1);
+        created["summary"] = json!("新機能");
+        created["parentIssueId"] = json!(100);
+        then.status(200).json_body(created);
     });
 
     let output = baloma(&home)
@@ -517,7 +520,22 @@ fn issue_update_with_parent_in_other_project_succeeds_with_write_only() {
             .query_param("apiKey", "test-key")
             .form_urlencoded_tuple("summary", "新しい件名")
             .form_urlencoded_tuple("parentIssueId", "100");
-        then.status(200).json_body(issue_json("TARGET-1", 1, 1));
+        let mut updated = issue_json("TARGET-1", 1, 1);
+        updated["summary"] = json!("新しい件名");
+        updated["parentIssueId"] = json!(100);
+        then.status(200).json_body(updated);
+    });
+    // 変わった項目を取るコメントの取得も、書き込みに伴う内部の読み取りとして検査しない
+    server.mock(|when, then| {
+        when.method(GET).path("/api/v2/issues/TARGET-1/comments");
+        then.status(200).json_body(json!([{
+            "id": 7,
+            "content": null,
+            "changeLog": [],
+            "createdUser": { "id": 1, "userId": "admin", "name": "admin" },
+            "created": "2026-07-30T08:09:49Z",
+            "updated": "2026-07-30T08:09:49Z",
+        }]));
     });
 
     let output = baloma(&home)

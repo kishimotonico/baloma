@@ -350,9 +350,9 @@ fn export_across_spaces_splits_default_output_dirs_by_host() {
     assert!(md_b.contains("summary: ログイン画面のエラー"));
     assert!(md_b.contains(&format!("url: https://{}/view/BBB-2", common::host(&b))));
 
-    assert_eq!(value["data"][0]["key"], "AAA-1");
+    assert_eq!(value["data"][0]["issueKey"], "AAA-1");
     assert_eq!(value["data"][0]["space"], common::host(&a));
-    assert_eq!(value["data"][1]["key"], "BBB-2");
+    assert_eq!(value["data"][1]["issueKey"], "BBB-2");
     assert_eq!(value["data"][1]["space"], common::host(&b));
     assert_eq!(value["meta"]["count"], 2);
     assert!(value["meta"].get("space").is_none());

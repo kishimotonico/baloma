@@ -25,6 +25,7 @@ baloma/
     │   ├── permission.rs #   permission show / edit
     │   ├── permission_edit.rs #   permission edit の対話(inquire の呼び出し)
     │   ├── stats.rs    #   stats コマンド
+    │   ├── written.rs  #   書き込みの結果の出力と、書き込んだあとの失敗(already_written)のメッセージ・ヒント・details
     │   └── hint.rs     #   エラーに CLI のオプション名やコマンド行を使った案内を付け直す
     ├── service/        # アプリケーションサービス層(各操作の本体。Service がスペースごとの SpaceService を持ち、impl を操作の種類ごとに分ける)
     │   ├── mod.rs      #   構築、権限定数、共通のエラー文脈
@@ -33,6 +34,7 @@ baloma/
     │   ├── comment.rs  #   コメントの一覧・追加・編集
     │   ├── attachment.rs #   添付の一覧・ダウンロード・アップロードと登録の確認
     │   ├── mention.rs  #   メンション変換と通知先の解決
+    │   ├── written.rs  #   書き込んだあとの問題と、送った値が応答に反映されたかの確認
     │   ├── export.rs   #   エクスポートの段取り(権限検査・並行取得・出力先の置換)
     │   └── api.rs      #   汎用 api コマンド
     ├── resolver.rs     # 名前→ID 解決とキャッシュ
@@ -52,7 +54,7 @@ baloma/
     ├── logging.rs      # ファイルログの初期化と古いログの削除
     ├── stats.rs        # リクエストログの集計
     ├── models.rs       # Backlog API のレスポンス型
-    ├── output/         # テキストと --json の出し分け(text.rs: テキストの行、json.rs: --json の data の型)
+    ├── output/         # 出力の形式(text.rs: auth・permission・stats のテキストの行、json.rs: JSON の data の型、filter.rs: `--jq` の評価)
     └── export.rs       # エクスポートの出力(issue.md の整形、一時ディレクトリへの書き出しと出力先の置換)。service から呼ばれる
 ```
 
@@ -79,7 +81,8 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 | 非同期ランタイム | tokio | `#[tokio::main]` |
 | 非同期ユーティリティ | futures | 添付の並行ダウンロードなど、複数の Future の待ち合わせ |
 | HTTP | reqwest | 書き込み系は form(`application/x-www-form-urlencoded`)、添付アップロードは multipart。JSON はレスポンスの読み取りのみ |
-| シリアライズ | serde + serde_json | API レスポンスと `--json` 出力 |
+| シリアライズ | serde + serde_json | API レスポンスと JSON 出力 |
+| jq の式 | jaq-core / jaq-std / jaq-json | `--jq` の評価。jq の標準関数も使える。式は起動時に構文を確かめ、評価のたびにコンパイルする |
 | TOML | toml / toml_edit | 設定ファイルの読込 / 書き込み(コメントや対象外の記述を残す) |
 | エラー | thiserror | 単一の `BalomaError`(コード・メッセージ・ヒント・終了コードを持つ)に `Error` を導出する。終了コードをエラーの型から決めるため anyhow は使わず、型付きのまま伝播させる |
 | URL | url | スペース URL の検証と正規化、クエリ文字列の組み立て |
@@ -107,7 +110,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 ### error
 
 - `BalomaError`(kind・メッセージ・ヒント・API の詳細・details)と、コード文字列と終了コードを1か所で決める `ErrorKind`、汎用のコンストラクタだけを置く。発生元に固有のエラー(名前解決、Backlog のエラーレスポンス、権限拒否、添付、エクスポート)はそれぞれのモジュールで組み立てる
-- service から下の層のメッセージとヒントは、何が足りないか・どうすればよいかを操作の名前で書き、CLI のオプション名やコマンド行を含めない。CLI の語彙で案内したいエラーには機械可読な理由(`Reason`、`--json` には出さない)を持たせ、cli がエラーを受け取ったところでヒントを付け直す(`cli/hint.rs`)
+- service から下の層のメッセージとヒントは、何が足りないか・どうすればよいかを操作の名前で書き、CLI のオプション名やコマンド行を含めない。CLI の語彙で案内したいエラーには機械可読な理由(`Reason`、JSON の出力には出さない)を持たせ、cli がエラーを受け取ったところでヒントを付け直す(`cli/hint.rs`)
 
 ### resolver
 
@@ -160,17 +163,19 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - ディレクトリは 0700、ファイルは作成時から 0600 で開く(後から chmod しない)
 - 全ログ行にルートスパン(`invocation`)として実行相関 ID とコマンド名を付与する。ID は UUID v4(uuid クレート)
 - service / resolver の主要関数は `#[tracing::instrument(skip_all)]` で計装し、HTTP ログの行がどの操作から発生したかをスパン文脈で示す。引数の自動記録は使わず、明示したフィールドのみ載せる(シークレットや長文本文の混入を防ぐ)。名前→ID 解決はキャッシュヒットか API 問い合わせかを DEBUG で記録する
+- `--jq` の評価エラー(`filter_error`)は、評価した値が含まれるためログに message を残さない
 - reqwest のエラーや URL を生のまま tracing フィールドへ渡さない。URL はパス抽出(クエリ除去)、エラーメッセージは `mask_secrets` を通した文字列に変換してから記録する
 - ログファイルを使えない(保存先の作成・オープンの失敗)ときは、stderr に警告を1行出してログなしで続行し、CLI の本来動作を妨げない。`--verbose` の stderr 出力はファイルの可否に関係なく有効。古いログの削除の失敗は無視する
 
 ### models
 
-- serde でデシリアライズする Backlog API のレスポンス型。使うフィールドだけを定義し、API 全体のミラーは作らない。`--json` の出力には使わない
+- serde でデシリアライズする Backlog API のレスポンス型。使うフィールドだけを定義し、API 全体のミラーは作らない。JSON の出力には使わない
 
 ### output
 
-- CLI の表示層。各コマンドの結果をテキストまたは JSON で出力する。CLI ハンドラは結果・meta・テキストの組み立てを1つの関数に渡し、どちらで出すかは output が決める
-- `--json` の `data` の型は output/json.rs に集め、API の形(ユーザーの `nulabAccount` の入れ子、カスタム属性の `{id, name}` など)を出力の契約にしない
+- CLI の表示層。各コマンドの結果を JSON(`issue`・`api`)か、テキストと JSON の選択(`auth`・`permission`・`stats`)で出力する。`--jq` の絞り込みもここで行う
+- JSON の `data` の型は output/json.rs に集める。models を直接出さず、項目名と形を API に合わせた出力型を組み立てる
+- 書き込みの結果の `changes` と `comment` は、更新で Backlog が作ったコメント(`created` が更新の応答の `updated` と、`createdUser` が `updatedUser` と一致するもの)の `changeLog` と ID から取る。更新前後の課題を比べて求めることはしない。時刻は秒までなので、一致するコメントが複数あれば ID が最も大きいものを選ぶ(続けて送った更新はコメントの ID が送った順に増える)。別のユーザーとは区別できるが、同じアカウントから同じ課題を同じ秒に更新したときは区別できない。一致するコメントがなければ `already_written` にする
 
 ### stats
 
@@ -216,7 +221,9 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - `resolutionId` は状態と独立している。「処理中」のまま完了理由だけを設定してもエラーにならず、値がそのまま入る。完了系の状態を要求しないので、CLI 側でも組み合わせを制限しない
 - 完了理由の ID は 0 始まり(対応済み = 0)。他の名前→ID 解決と違い、0 を「未設定」と扱うと取り違える
 - `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)。`categoryId[]` / `milestoneId[]` / `versionId[]` も空値1つでクリアされる
-- フリープランのスペースには予定時間・実績時間の欄がなく、`estimatedHours` / `actualHours` を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでの書き込みとクリアは未確認
+- フリープランのスペースでは、予定時間・実績時間(`estimatedHours` / `actualHours`)と開始日(`startDate`)を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでは書き込みもクリアも反映される
+- フリープランのスペースでは親子課題を使えない(`GET /space/licence` の `parentChildIssue` が `false`)。`parentIssueId` を送ると HTTP 400(`err.editIssue.parentChildIssue.8`)になる。有料プランでは、親子課題の変更履歴(`changeLog` の `parentIssue`)の値は親の課題キーで、親がない側は `null`
+- 件名の前後の空白は削られずにそのまま入る。説明を CRLF の改行で送ると、課題の応答でも CRLF のまま返る
 - `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
 - 課題一覧の `dueDateUntil` は指定日を含み、期限日のない課題を返さない。`dueDateSince` と同じ日を指定すると、その日が期限の課題だけを返す
 
@@ -224,7 +231,10 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 
 - `changeLog` の要素は `field`・`originalValue`・`newValue`(と `attachmentInfo` などの付随情報)。変更のないコメントでは `[]`
 - `field` は API 独自の名前で、担当者は `assigner`、期限日は `limitDate`。状態・担当者などの値は ID ではなく名前の文字列で入る
-- 説明の変更は、変更前後の全文が `originalValue` / `newValue` に入る。値がなくなる変更(期限日のクリアなど)は `null`
+- 説明の変更は、変更前後の全文が `originalValue` / `newValue` に入る。改行は LF にそろえられる(CRLF で送っても LF で入る)
+- 値がない側の表し方は項目で違う。期限日・担当者は `null`、カテゴリー(`component`)・発生バージョン(`version`)・マイルストーン(`milestone`)は空文字。期限日の値は `yyyy-MM-dd`
+- 実際に値が変わる課題更新は、そのたびにコメントを1件作り、変わった項目すべてを1件の `changeLog` に入れる。コメントを指定しなければ `content` は `null`。コメントの `created` は更新の応答の `updated` と秒まで一致する。値が変わらない更新にコメントを付けると、`changeLog` が `[]` のコメントだけができる
+- 同じ課題への更新を続けて送ると、コメントの ID は送った順に増える。同時に送った更新では、ID の順も最終的な値も送った順と一致しない
 
 ユーザー
 
@@ -237,7 +247,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 
 メンションとお知らせ
 
-- 本文に `<@U{id}>` を書くと、画面ではメンションとして表示される。読み出しでは `@表示名` に置き換わって返り、ただの文字列の `@表示名` と区別できない
+- 本文に `<@U{id}>` を書くと、画面ではメンションとして表示される。書き込みの応答と読み出しでは `@表示名` に置き換わって返り、ただの文字列の `@表示名` と区別できない
 - コメントの編集で本文にメンションを足すと、そのユーザーがコメントのお知らせ先(`notifications`)に加わる
 - コメントへのお知らせ追加(`POST .../comments/:id/notifications`)は、お知らせ先に入っているユーザーや自分を含めると HTTP 400(`Illegal notifiedUserId.`)になる。コメント追加の `notifiedUserId[]` はどちらも黙って無視する。そのため `comment edit --notify` では両方を除いてから送る
 - 自分以外のコメントの編集とお知らせ追加は HTTP 403(`It's not my own comment.`)になる。存在しないコメント ID も 404 ではなく HTTP 403(`Unauthorized resource access.`)
@@ -250,7 +260,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 エラーと上限
 
 - エラーコードと HTTP ステータスは 1 対 1 に対応する。6 → 404、7 → 400、11 → 401
-- 変更内容が何もない課題更新は HTTP 400・コード 7(`No comment content.`)になる
+- 変更内容が何もない課題更新は HTTP 400・コード 7(`No comment content.`)になる。今と同じ値だけを送った場合と、フリープランで無視される項目だけを送った場合も同じ
 - 件名は 255 文字、コメント本文は 50,000 文字が上限。超過時のメッセージは日本語で理由が明示されるため、CLI 側での事前チェックはしない(課題の詳細は 100,000 文字でも通り、上限は確認できていない)
 
 ## テスト

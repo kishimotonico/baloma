@@ -39,6 +39,13 @@ impl CommentQuery {
     }
 }
 
+pub(super) fn recent_params(count: u32) -> Vec<Param> {
+    vec![
+        Param::new("order", "desc"),
+        Param::new("count", count.to_string()),
+    ]
+}
+
 pub(super) fn content_params(content: &str) -> Vec<Param> {
     vec![Param::new("content", content)]
 }

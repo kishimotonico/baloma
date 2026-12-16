@@ -24,11 +24,12 @@ baloma
 
 ## 共通仕様
 
-第一の利用者は AI エージェントです。人間が直接使うのは `auth` と `permission` のみを想定します。
+第一の利用者は AI エージェントです。人間が直接使うのは `auth`・`permission`・`stats` のみを想定します。
 
 - 出力・`--help`・エラーメッセージは日本語(JSON のキーやエラーコードは英語)
-- `--json` で機械可読な JSON を出力する。既定はプレーンで grep しやすいテキスト(色付けや表の罫線などの装飾はしない。人間向けの `permission` は例外)。エージェントには `--help` やスキルで「常に `--json` を付ける」よう案内する
-- stdout には結果だけを出力し、診断情報(進捗・警告・エラー)は stderr に出す。`--json` 指定時も stdout に JSON 以外を混ぜない
+- 出力の形式はコマンドごとに1つに決める。エージェントが使う `issue` と `api` は JSON だけを出す。人間が使う `auth`・`permission`・`stats` はテキストを出し、`--json` で JSON にする(`permission` の表のほかは装飾しない)。`--json` はどのコマンドでも受け付け、JSON だけのコマンドでは何もしない
+- JSON は整形せず1行で出す。人間が読むときは `jq .` を通す。`--jq` で出力を絞れる(後述の JSON 出力の構造を参照)
+- stdout には結果(JSON か、`--jq` で絞ったもの)だけを出力し、診断情報(進捗・警告・エラー)は stderr に出す
 - 課題は `PROJ-123` 形式の課題キーで指定する
 - プロジェクトは `--project PROJ` で指定する。設定の既定プロジェクトがあれば省略できる
 - スペースは通常プロジェクトキーから自動で決まる。決まらないときだけ `--space <ホスト>` で指定する(後述のスペースの決め方を参照)
@@ -131,7 +132,7 @@ baloma permission edit CLIENT --space acme.backlog.jp --local   # 層と対象�
 baloma issue list --project PROJ
 baloma issue list --project PROJ --include-done  # 完了扱いの課題も含める
 baloma issue list --project PROJ --status 未対応 --assignee @me
-baloma issue list --project PROJ --keyword "ログイン" --json
+baloma issue list --project PROJ --keyword "ログイン"
 baloma issue list --project PROJ --all  # 自動ページングで全件取得
 baloma issue list --project PROJ --overdue        # 期限切れ
 baloma issue list --project PROJ --due-within 7   # 期限が7日後まで(期限切れを含む)
@@ -139,7 +140,7 @@ baloma issue list --parent PROJ-100               # 子課題
 
 # 詳細表示
 baloma issue view PROJ-123
-baloma issue view PROJ-123 --json
+baloma issue view PROJ-123 --jq '.data | {issueKey, status: .status.name}'
 
 # コメント(既定では本文のあるコメントだけ)
 baloma issue comment list PROJ-123
@@ -152,9 +153,9 @@ baloma issue comment list PROJ-123 --full  # 操作履歴だけのコメント�
 
 `--parent` は親の課題キーを受け、その直接の子課題に絞ります(孫課題は含めません)。対象プロジェクトは親の課題キーから決まり、既定プロジェクトは使いません。`--project` も指定して親のプロジェクトと違えばエラーです。
 
-`comment list` は既定で本文のないコメント(状態変更や添付だけの操作履歴)を省きます。`--full` を付けると省いたコメントも含め、すべてのコメントに変更内容を付けます。ただし説明の変更は値を省き、変更があったことだけを示します(全文は `export --full` で取得します)。ページングは API から取得したコメントを単位とし、省いた件数を JSON では `meta.omittedCount`、テキストでは stderr の注記で伝えます。取得した範囲がすべて操作履歴なら、`data` が空で `meta.hasMore` が `true` になりえます。`--all` は全件を取得してから省きます。
+`comment list` は既定で本文のないコメント(状態変更や添付だけの操作履歴)を省きます。`--full` を付けると省いたコメントも含め、すべてのコメントに変更内容を付けます。ただし説明の変更は値を省き、変更があったことだけを示します(全文は `export --full` で取得します)。ページングは API から取得したコメントを単位とし、省いた件数を `meta.omittedCount` で伝えます。取得した範囲がすべて操作履歴なら、`data` が空で `meta.hasMore` が `true` になりえます。`--all` は全件を取得してから省きます。
 
-一覧の既定は20件で、`--count` で1〜100件(API の上限)を指定できます。`--all` は内部でページングを繰り返して全件を取得します(`--count` と排他)。続きがある場合は JSON では `meta.hasMore`、テキストでは stderr の注記で伝え、エージェントが「全件見た」と誤解しないようにします。
+一覧の既定は20件で、`--count` で1〜100件(API の上限)を指定できます。`--all` は内部でページングを繰り返して全件を取得します(`--count` と排他)。続きがある場合は `meta.hasMore` で伝え、エージェントが「全件見た」と誤解しないようにします。
 
 ## 課題を書く
 
@@ -205,6 +206,40 @@ baloma issue comment edit PROJ-123 45678 --body-file ./fixed.md
 - カスタム属性はプロジェクトの運用で必須になっている場合があるため、`--field "名前=値"` で渡せるようにします。値は型を問わず人間が読む表記で書き、リスト選択の項目名は内部で ID に解決します(日付は `2026-09-30`、数値は `42`、リスト選択は項目名)
 - 複数の値を取る属性(複数リスト、チェックボックス)は同じ属性名を繰り返して指定します(`--field "影響範囲=全体" --field "影響範囲=一部"`)。単一の値しか取れない属性を複数回指定した場合はエラーにします。リスト属性の「その他直接入力」には対応せず、項目一覧にない値はエラーにします
 - 値を空にすると(`--field "環境="`、`--parent ""`、`--due-date ""`、`--assignee ""`、`--category ""` など)その属性をクリアします
+- 指定した値がどれも今と同じか、スペースのプランで使えない項目(フリープランの開始日・時間など)だけのとき、Backlog は更新を受け付けません。この場合は何も書き込まれていないことと、その2つの理由を伝える入力の誤り(`invalid_request`)にします
+
+### 書き込みの結果
+
+```json
+{
+  "data": {
+    "id": 1001, "issueKey": "PROJ-123", "summary": "ログインできない",
+    "status": { "id": 2, "name": "処理中" }, "assignee": { "id": 11, "userId": "sato", "uniqueId": null, "name": "佐藤 太郎" },
+    "url": "https://example.backlog.com/view/PROJ-123",
+    "changes": [
+      { "field": "status", "originalValue": "未対応", "newValue": "処理中", "valuesOmitted": false },
+      { "field": "assignee", "originalValue": null, "newValue": "佐藤 太郎", "valuesOmitted": false }
+    ],
+    "comment": { "id": 45678, "permalink": "https://example.backlog.com/view/PROJ-123#comment-45678" },
+    "attachments": []
+  },
+  "meta": { "space": "example.backlog.com" }
+}
+```
+
+- `create` と `update` は、`issue list` の1件と同じ形の課題に、この操作の結果を足して返す(上の例は一部の項目を省いている)。足すのは、`create` では登録した添付(`attachments`)、`update` ではそれに加えて、この更新で変わった項目(`changes`。コメントの `changeLog` と同じ形)と追加したコメント(`comment`)。`comment` は `--comment` を付けなかったとき `null`
+- `attachments` はこの操作で登録した添付。`--comment` と併用してコメントに付いた添付も入る
+- `comment add` / `edit` はコメントの `id`・`permalink`・`attachments` を返す。本文は返さない
+- `attach add` は登録した添付の `{"id", "name"}` の配列を返す
+
+### 書き込んだあとのエラー
+
+何かを書き込んだあとで失敗したときは、`already_written`(終了コード 8)のエラーにします。書き込みは済んでいるので、同じコマンドをそのまま再実行してはいけません。再実行すると課題やコメントが重複するため、ほかのエラーと終了コードを分けます。残りの対処は hint で伝えます(通知だけ付け直す、など)。
+
+- 対象は、書き込みの応答を解析できない、指定した項目が応答に反映されていない、添付が登録されていない、結果を組み立てる取得(親課題のキー、変更履歴など)に失敗した、コメントへの通知の追加に失敗した、のいずれか。`create` も対象で、作成した課題キーが分かればメッセージをそれから始める
+- 何も書き込めていない失敗(1件も登録できなかった `attach add` など)は対象にしない。送信のあとで通信が切れ、書き込めたか分からないときは障害(終了コード 7)とし、書き込まれているかもしれないので再実行の前に確かめるよう hint で伝える
+- `details` は、成功したときの `data` と同じ形(取れなかった項目は `null`)に、反映されなかった項目 `notApplied`(`{"field", "requested", "actual"}` の配列。値は出力の JSON と同じ形)と、登録されなかった添付 `notRegistered`(ファイル名の配列)を足したもの。`attach add` は `data` が配列なので、`{"attachments": [登録できた添付], "notRegistered": [...]}` にする
+- 反映は、送った値と応答の値を比べて確かめる。本文のメンション記法は、応答と同じ `@表示名` に戻して比べる。戻すときの表示名はキャッシュしたメンバー一覧から引くため、キャッシュの有効期間内に表示名が変わると一致せず、反映されなかった扱いになりうる。クリアの指定も比べる。通知先は応答に含まれないので比べない
 
 ### メンションと通知
 
@@ -245,8 +280,6 @@ baloma issue attach add PROJ-123 ./screenshot.png
 baloma issue comment add PROJ-123 --body "スクショ添付します" --attach ./screenshot.png
 ```
 
-`attach add` と `comment add` の `--json` は、登録した添付の ID とファイル名を返します。
-
 ## 課題エクスポート
 
 課題の本文・コメント・添付ファイルを一括でローカルに取得します。テキストだけの小さな課題は `issue view` と `comment list` で足りるため、エクスポートが担うのは「添付を含む完全なローカルスナップショット」と「大きな課題をファイルとして部分読み・grep できること」です。書き戻しはしません(書き込みは個別コマンドで行います)。
@@ -261,7 +294,7 @@ baloma issue export PROJ-123 --full            # 既定で省略される情報�
 
 ### 出力形式
 
-課題ごとに1ディレクトリを作り、issue.md と添付ファイルを置きます。完了時に stdout へ出力先を表示し、`--json` では生成ファイル一覧のマニフェストを返します。
+課題ごとに1ディレクトリを作り、issue.md と添付ファイルを置きます。stdout には、課題ごとの `issueKey`・`space`・出力先 `dir`・生成ファイルの一覧 `files`(マニフェスト)を返します。issue.md の front matter は JSON ではないので、`key`・`due` のような短い名前のままにします。
 
 ```
 ~/.cache/baloma/export/example.backlog.com/PROJ-123/   # 既定の出力先(-o で変更可)
@@ -370,7 +403,7 @@ baloma api /issues -f "projectId[]=123" -f "statusId[]=1" -f "statusId[]=2"
 
 出力は API のレスポンスをそのまま返します。
 
-- 成功時は `--json` の有無にかかわらずレスポンスを stdout に出す(JSON なら整形する)。`--json` はエラー出力の形式にのみ影響する
+- 成功時はレスポンスを stdout に出す。エンベロープには包まず、JSON はほかのコマンドと同じく1行で出す
 - JSON でないレスポンス(画像など)は生バイトのまま出す。端末へ直接出そうとした場合はエラーにし、リダイレクトを促す
 
 権限制御では GET が `api:read`、それ以外が `api:write` の対象です([config.md](config.md) の権限制御を参照)。
@@ -400,33 +433,50 @@ baloma stats --json
 
 ## JSON 出力の構造
 
-`--json` の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。`issue` 系のコマンドは `meta.space` に対象スペースのホストを入れます(`auth`・`permission`・`stats` には付きません)。`export` は各課題の項目にも `space` を持たせ、スペースが混ざるときは `meta.space` を付けません。
+JSON の成功時は `data` と `meta` のエンベロープで返します(生レスポンスをそのまま返す汎用 `api` コマンドを除く)。複数件を返すコマンド(`issue list`・`comment list`・`attach list` / `download` / `add`・`export`)は `data` が配列で、`meta.count` に件数が入ります。ページングする `issue list` と `comment list` は `meta.hasMore` で続きの有無も返します。`issue` 系のコマンドは `meta.space` に対象スペースのホストを入れます(`auth`・`permission`・`stats` には付きません)。`export` は各課題の項目にも `space` を持たせ、スペースが混ざるときは `meta.space` を付けません。
 
 ```json
 {
-  "data": [ { "key": "PROJ-123", "summary": "..." } ],
+  "data": [ { "issueKey": "PROJ-123", "summary": "...", "status": { "id": 2, "name": "処理中" } } ],
   "meta": { "space": "example.backlog.com", "count": 20, "hasMore": true }
 }
 ```
 
-`data` の形は Backlog API のレスポンスをそのまま写さず、コマンドをまたいで揃えます。
+`data` に出す項目は、Backlog API のレスポンスと同じ名前・同じ形にします。エージェントは API の知識で項目を推測して参照するので、推測どおりに取れるようにするためです。使わない項目は省きます(名前を持つ項目の色や表示順など)。値のない項目もキーは省かず、`null` か空の配列を入れます。
 
-- 値のない項目もキーは省かず、`null` か空の配列を入れる
-- ユーザー(担当者・作成者など)はどこでも `{"id", "userId", "uniqueId", "name"}`。`userId` と `uniqueId` は持たないアカウントでは `null`
-- 課題の種別・状態・優先度・カテゴリー・マイルストーン・発生バージョン・完了理由は名前で返す。カスタム属性は `{"name", "value"}` の配列で、値は `--field` と同じ表記(リスト系は項目名、複数なら配列)
-- 親課題は課題キーの `parent` で返す。親を取得できなければ `null` にせず、コマンド全体をエラーにする
-- コメントは `comment list` / `add` / `edit` で同じ形(`id`・`content`・`createdUser`・`created`・`updated`・`permalink`・`attachments`・`changeLog`)。`attachments` はそのコメントで添付したファイルの `{"id", "name"}`。`changeLog` は `comment list --full` のときだけ変更の配列(変更がなければ `[]`)で、それ以外は `null`。各変更は `{"field", "originalValue", "newValue", "valuesOmitted"}` で、`field` は課題の JSON と同じ名前(`assignee`・`dueDate` など。対応のない項目は API の名前のまま)。説明のように値を省いた変更は値が `null`、`valuesOmitted` が `true`
+API と同じ形の例は次のとおりです。
+
+- 課題キーは `issueKey`、日付は `2026-10-31T00:00:00Z` の形
+- 名前を持つ項目(種別・状態・優先度・完了理由・カテゴリー・マイルストーン・発生バージョン、カスタム属性のリストの値)は `{"id", "name"}`。複数を取るものはその配列
+- カスタム属性は `{"id", "name", "value"}` の配列
+
+API から変えるところ、足すところは次のとおりです。
+
+- ユーザー(担当者・作成者など)は `{"id", "userId", "uniqueId", "name"}`。`uniqueId` は API の `nulabAccount` の入れ子から取り出す。`userId` と `uniqueId` は持たないアカウントでは `null`
+- 課題に `url` と、親の課題キー `parentIssueKey`(親がなければ `null`)を足す。親を取得できなければ `null` にせず、コマンド全体をエラーにする
+- コメントに `permalink` と、そのコメントで添付したファイルの `attachments`(`{"id", "name"}`)を足す。`changeLog` は `comment list --full` のときだけ返し、それ以外は `null`
+- 変更(コメントの `changeLog` と、書き込みの結果の `changes`)は、API と同じ `{"field", "originalValue", "newValue"}`(値は名前の文字列)に `valuesOmitted` を足したもの。`field` は課題の項目名にそろえる(`assigner` は `assignee`、`limitDate` は `dueDate` など。対応のない項目は API の名前のまま)。値がない側は、API では項目によって `null` と空文字が混ざるので `null` にそろえる。説明の変更は値を省いて `null` にし、`valuesOmitted` を `true` にする
+- 書き込みのコマンドが返す形は、課題を書くの「書き込みの結果」を参照
+
+### 出力を絞る(--jq)
+
+`--jq <式>` は、JSON を jq の式で絞ってから出します。`gh` の `--jq` と同じく、式は stdout に出す JSON 全体(エンベロープなら `data` と `meta` を含む全体、`api` ならレスポンスそのもの)に当て、結果が文字列なら引用符を付けずに出します。パイプで外の jq に渡すと、終了コードが jq のものになって書き込みの成否が分からなくなるので、baloma の中で絞ります。
+
+```bash
+baloma issue list --project PROJ --jq '.data[] | "\(.issueKey) \(.status.name)"'
+baloma issue update PROJ-123 --status 処理中 --jq '.data.changes'
+```
+
+- 式の構文の誤りは、API を呼ぶ前に `usage_error`(終了コード 2)にする。書き込みは行わない
+- 式は最後まで評価してから出す。途中で失敗したら何も出さない
+- 読み取りで式の実行に失敗したら、`filter_error`(終了コード 2)にする。書き込み(`issue` の create・update・comment add / edit・attach add と、`api` の GET 以外)のあとで失敗したら、絞らない結果を出し、stderr に警告して成功として終える。JSON でないレスポンスに当てたときも、式の実行の失敗として扱う
+- エラーの出力には当てない。`already_written` は式を当てずにそのまま出す
+- 続きや省いたものがある(`meta.hasMore` が `true`、`meta.omittedCount` が1以上)ときは、絞った結果では見えなくなるので stderr に注記する
+- テキストを出すコマンドに付けると、JSON を出して絞る
 
 ## エラー出力
 
-エラーは何が起きて、どうすれば直るかを1行で伝えます。診断情報なので stderr に出します。
-
-```
-$ baloma issue view PROJ-999
-エラー: 課題が見つかりません: example.backlog.com の PROJ-999(課題キーを確認するか、baloma issue list で一覧を確認してください)
-```
-
-`--json` 指定時はエラーも構造化して返し、エージェントがエラーコードで分岐できるようにします。
+エラーは何が起きて、どうすれば直るかを伝えます。診断情報なので stderr に出します。JSON を出すコマンドでは、エラーも構造化して返し、エージェントがエラーコードで分岐できるようにします。
 
 ```json
 {
@@ -438,19 +488,27 @@ $ baloma issue view PROJ-999
 }
 ```
 
-未知のフラグや必須引数の不足など、引数のパースに失敗した場合も `--json` 指定時はこの形式(code は `usage_error`)で返します。`--json` がなければ clap 標準の出力です。
+テキストを出すコマンドでは、同じ内容を1行で出します。
+
+```
+$ baloma stats --since week
+エラー: 期間の書式が不正です: week(7d、24h、90m などの正の期間で指定してください)
+```
+
+未知のフラグや必須引数の不足など、引数のパースに失敗した場合も、JSON を出すコマンド(テキストのコマンドに `--json` を付けたときを含む)ではこの形式(code は `usage_error`)で返します。それ以外と、サブコマンドが決まらない誤り(`baloma isue list` など)は clap 標準の出力です。
 
 Backlog API の数値エラーコード(1〜13)は `not_found` のような文字列コードに変換し、API が複数エラーを返した場合は先頭を `code` に使って全件を JSON に含めます。終了コードはエラー種別ごとに次のとおりです。
 
 | 終了コード | 意味 | 主な code |
 |---|---|---|
 | 1 | 内部エラー、対話のキャンセル | internal_error, cancelled |
-| 2 | 入力や設定の誤り、引数のパース失敗、スペースが決まらない | invalid_request, usage_error, config_invalid, space_ambiguous, space_required, space_not_found |
+| 2 | 入力や設定の誤り、引数のパース失敗、スペースが決まらない、`--jq` の式の失敗 | invalid_request, usage_error, config_invalid, space_ambiguous, space_required, space_not_found, filter_error |
 | 3 | 認証エラー、認証情報がない | authentication_error, mfa_required, config_missing |
 | 4 | 対象が見つからない | not_found |
 | 5 | 権限・契約の制限 | permission_denied, terminal_required, forbidden, access_denied, licence_error |
 | 6 | レートリミット | rate_limited |
 | 7 | API・ネットワークの障害 | api_error, too_large_file, internal_error |
+| 8 | 何かを書き込んだあとの失敗(同じコマンドを再実行しない) | already_written |
 | 130 | 対話の中断(Ctrl-C) | interrupted |
 
 ## ログ

@@ -17,7 +17,14 @@ async fn main() -> std::process::ExitCode {
 
     init_logging(cli.verbose, &env);
 
-    let output = Output::new(cli.output_format());
+    let output = match cli.output() {
+        Ok(output) => output,
+        Err(err) => {
+            logging::log_error(&err);
+            let _ = Output::new(OutputFormat::Json).write_error(&err);
+            return exit_code_from_i32(err.exit_code());
+        }
+    };
 
     async {
         logging::log_startup();
@@ -47,7 +54,7 @@ fn init_logging(verbose: bool, env: &Environment) {
 }
 
 /// clap のパース失敗を扱う。ヘルプ・バージョン表示は従来どおり clap 自身に出力・終了させる。
-/// それ以外は `--json` の有無で、JSON エラーエンベロープか従来どおりの clap 出力かを切り替える。
+/// それ以外は JSON を出すコマンドかどうかで、JSON のエラーか clap 標準の出力かを切り替える。
 /// どちらの経路でもファイルログには記録する(コマンド名が分からないため `unknown` を使う)。
 fn handle_parse_error(err: clap::Error, env: &Environment) -> std::process::ExitCode {
     use clap::error::ErrorKind as ClapErrorKind;
@@ -70,7 +77,7 @@ fn handle_parse_error(err: clap::Error, env: &Environment) -> std::process::Exit
         logging::log_error(&baloma_err);
     }
 
-    if !cli::json_flag_requested(args()) {
+    if !cli::json_error_requested(args()) {
         err.exit();
     }
 

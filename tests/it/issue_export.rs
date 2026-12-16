@@ -364,7 +364,9 @@ fn export_json_manifest_format() {
     assert_eq!(parsed["meta"]["count"], 1);
     let exports = parsed["data"].as_array().unwrap();
     assert_eq!(exports.len(), 1);
-    assert_eq!(exports[0]["key"], "PROJ-123");
+    assert_eq!(exports[0]["issueKey"], "PROJ-123");
+    assert!(exports[0].get("key").is_none());
+    assert_eq!(exports[0]["space"], common::host(&server));
     assert!(exports[0]["dir"].as_str().unwrap().ends_with("PROJ-123"));
     let files = exports[0]["files"].as_array().unwrap();
     assert!(files.iter().any(|f| f == "issue.md"));

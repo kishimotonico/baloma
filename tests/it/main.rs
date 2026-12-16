@@ -6,6 +6,7 @@ mod auth;
 mod common;
 mod issue_commands;
 mod issue_export;
+mod jq;
 mod multi_space;
 mod permission_edit;
 mod permission_enforcement;
