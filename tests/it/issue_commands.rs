@@ -2045,50 +2045,74 @@ fn issue_update_with_comment_returns_comment_link() {
 }
 
 #[test]
-fn issue_update_is_already_written_unless_one_comment_matches_the_update() {
-    for (comments, count) in [
-        (json!([]), 0),
-        (
-            json!([
-                change_comment(701, None, json!([])),
-                change_comment(700, None, json!([])),
-            ]),
-            2,
-        ),
-    ] {
-        let home = TestHome::new("issue_update_is_already_written_unless_one_comment_matches");
-        let server = common::start_mock_server();
-        write_project_mocks(&server);
-        mock_status_update(&server);
-        mock_recent_comments(&server, comments);
+fn issue_update_uses_the_newest_change_comment_of_the_same_second() {
+    let home = TestHome::new("issue_update_uses_the_newest_change_comment_of_the_same_second");
+    let server = common::start_mock_server();
+    write_project_mocks(&server);
+    mock_status_update(&server);
+    mock_recent_comments(
+        &server,
+        json!([
+            change_comment(
+                701,
+                None,
+                json!([{"field": "status", "originalValue": "未対応", "newValue": "処理中"}])
+            ),
+            change_comment(
+                700,
+                None,
+                json!([{"field": "status", "originalValue": "処理中", "newValue": "未対応"}])
+            ),
+        ]),
+    );
 
-        let output = run_update(&home, &server, &["--status", "処理中"]);
+    let output = run_update(&home, &server, &["--status", "処理中"]);
 
-        assert_eq!(output.status.code(), Some(8));
-        assert!(output.stdout.is_empty());
-        let error = &stderr_json(&output)["error"];
-        assert_eq!(error["code"], "already_written");
-        assert!(
-            error["message"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("更新時刻が一致するコメントが {count} 件")),
-            "{error}"
-        );
-        assert!(
-            error["hint"]
-                .as_str()
-                .unwrap()
-                .starts_with("同じコマンドは再実行しないでください")
-        );
-        let details = &error["details"];
-        assert_eq!(details["issueKey"], "PROJ-99");
-        assert_eq!(details["status"], json!({"id": 2, "name": "処理中"}));
-        assert_eq!(details["changes"], json!(null));
-        assert_eq!(details["comment"], json!(null));
-        assert_eq!(details["notApplied"], json!([]));
-        assert_eq!(details["notRegistered"], json!([]));
-    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).unwrap();
+    assert_eq!(parsed["data"]["changes"][0]["newValue"], "処理中");
+    assert_eq!(parsed["data"]["changes"][0]["originalValue"], "未対応");
+}
+
+#[test]
+fn issue_update_is_already_written_when_no_comment_matches_the_update() {
+    let home = TestHome::new("issue_update_is_already_written_when_no_comment_matches");
+    let server = common::start_mock_server();
+    write_project_mocks(&server);
+    mock_status_update(&server);
+    mock_recent_comments(&server, json!([]));
+
+    let output = run_update(&home, &server, &["--status", "処理中"]);
+
+    assert_eq!(output.status.code(), Some(8));
+    assert!(output.stdout.is_empty());
+    let error = &stderr_json(&output)["error"];
+    assert_eq!(error["code"], "already_written");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("更新時刻が一致するコメントがありません"),
+        "{error}"
+    );
+    assert!(
+        error["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("同じコマンドは再実行しないでください")
+    );
+    let details = &error["details"];
+    assert_eq!(details["issueKey"], "PROJ-99");
+    assert_eq!(details["status"], json!({"id": 2, "name": "処理中"}));
+    assert_eq!(details["changes"], json!(null));
+    assert_eq!(details["comment"], json!(null));
+    assert_eq!(details["notApplied"], json!([]));
+    assert_eq!(details["notRegistered"], json!([]));
 }
 
 #[test]
