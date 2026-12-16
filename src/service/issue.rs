@@ -921,7 +921,7 @@ impl SpaceService {
                 .iter()
                 .map(|value| custom_field_value(&definition, value))
                 .collect::<Result<Vec<_>, _>>()?;
-            expected.push(Expected::custom(&definition, &assignment.values));
+            expected.push(Expected::custom(&definition, &values));
             fields.push(CustomFieldValues {
                 id: definition.id,
                 values,
@@ -1531,6 +1531,36 @@ mod tests {
             .unwrap();
 
         mock.assert();
+    }
+
+    #[tokio::test]
+    async fn create_issue_checks_item_resolved_ignoring_whitespace_by_id() {
+        let server = MockServer::start();
+        write_project_mocks(&server);
+        let service = service_for(&server);
+        let mut issue = created_issue_json();
+        issue["customFields"] = json!([
+            {"id": 10, "fieldTypeId": 5, "name": "環境", "value": {"id": 1, "name": "本番"}},
+        ]);
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v2/issues")
+                .form_urlencoded_tuple("customField_10", "1");
+            then.status(200).json_body(issue);
+        });
+
+        let result = service
+            .create_issue(create_input(IssueFields {
+                custom_fields: vec![CustomFieldAssignment {
+                    name: "環境".to_string(),
+                    values: vec!["本 番".to_string()],
+                }],
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
     }
 
     #[tokio::test]

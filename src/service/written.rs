@@ -228,15 +228,15 @@ impl Expected {
         Self::new(field, Compare::IdSet, requested)
     }
 
-    /// カスタム属性。`values` は `--field` の値(リスト系は項目名)で、空文字1つはクリア
+    /// カスタム属性。`values` は API に送る値(リスト系は項目 ID)で、空文字1つはクリア
     pub(super) fn custom(definition: &CustomFieldDef, values: &[String]) -> Self {
         let field_type = definition.field_type();
         let clear = values.iter().all(String::is_empty);
-        let item = |name: &String| {
+        let item = |id: &String| {
             definition
                 .items
                 .iter()
-                .find(|item| item.name == *name)
+                .find(|item| item.id.to_string() == *id)
                 .map_or(
                     Value::Null,
                     |item| json!({"id": item.id, "name": item.name}),
@@ -498,7 +498,7 @@ mod tests {
                 &Clearable::Set(vec![(6, "サーバー".to_string()), (7, "画面".to_string())]),
             ),
             Expected::list(IssueField::Milestone, &Clearable::Clear),
-            Expected::custom(&definition(5), &["本番".to_string()]),
+            Expected::custom(&definition(5), &["3".to_string()]),
             Expected::custom(&definition(3), &["1.23".to_string()]),
             Expected::custom(&definition(1), &[String::new()]),
         ];
@@ -512,7 +512,7 @@ mod tests {
             Expected::date(IssueField::StartDate, &date_of("2026-08-01")),
             Expected::hours(IssueField::EstimatedHours, &Clearable::Clear),
             Expected::assignee(None),
-            Expected::custom(&definition(5), &["検証".to_string()]),
+            Expected::custom(&definition(5), &["4".to_string()]),
         ];
         assert_eq!(
             not_applied(&expected, &issue()),
