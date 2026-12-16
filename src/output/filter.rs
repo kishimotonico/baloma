@@ -36,13 +36,35 @@ impl JqFilter {
                 .run((ctx, input))
                 .map(unwrap_valr)
                 .map(|result| match result {
-                    Ok(Val::TStr(bytes)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-                    Ok(value) => Ok(value.to_string()),
-                    Err(e) => Err(e.to_string()),
+                    Ok(value) => Ok(plain_text(value)),
+                    Err(e) => Err(shorten(&plain_text(e.into_val()))),
                 })
                 .collect::<Result<Vec<_>, _>>()
         })?
     }
+}
+
+/// 文字列は引用符を付けず、それ以外は JSON の表記にする
+fn plain_text(value: Val) -> String {
+    match value {
+        Val::TStr(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        value => value.to_string(),
+    }
+}
+
+const MESSAGE_HEAD_CHARS: usize = 120;
+const MESSAGE_TAIL_CHARS: usize = 60;
+
+/// 式の実行エラーには評価した値が丸ごと入るので、長ければ先頭と末尾だけ残す
+fn shorten(message: &str) -> String {
+    let total = message.chars().count();
+    if total <= MESSAGE_HEAD_CHARS + MESSAGE_TAIL_CHARS {
+        return message.to_string();
+    }
+    let head: String = message.chars().take(MESSAGE_HEAD_CHARS).collect();
+    let tail: String = message.chars().skip(total - MESSAGE_TAIL_CHARS).collect();
+    let omitted = total - MESSAGE_HEAD_CHARS - MESSAGE_TAIL_CHARS;
+    format!("{head}…({omitted} 文字省略)…{tail}")
 }
 
 fn compile_with<T>(
@@ -210,6 +232,23 @@ mod tests {
         let err = run(".[] | error(\"boom\")", "[1]").unwrap_err();
         assert!(err.contains("boom"), "{err}");
         assert!(run("[.[] | tonumber]", r#"["1","x"]"#).is_err());
+    }
+
+    #[test]
+    fn runtime_errors_keep_short_messages_and_shorten_long_values() {
+        assert_eq!(
+            run(".[] | error(\"ぼくの \\\"エラー\\\"\")", "[1]").unwrap_err(),
+            "ぼくの \"エラー\""
+        );
+
+        let items: Vec<String> = (0..500)
+            .map(|i| format!(r#"{{"id":{i},"summary":"件名{i}"}}"#))
+            .collect();
+        let err = run(".data", &format!("[{}]", items.join(","))).unwrap_err();
+        assert!(err.starts_with(r#"cannot index [{"id":0"#), "{err}");
+        assert!(err.ends_with(r#"with "data""#), "{err}");
+        assert!(err.contains("文字省略"), "{err}");
+        assert!(err.chars().count() < 220, "{err}");
     }
 
     #[test]
