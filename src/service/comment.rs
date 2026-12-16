@@ -6,7 +6,7 @@ use super::{
     ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, SpaceService,
     fetch_first,
 };
-use crate::client::{CommentQuery, CommentWrite};
+use crate::client::{CommentOrder, CommentQuery, CommentWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
 use crate::models::Comment;
@@ -109,25 +109,28 @@ impl SpaceService {
             Limit::First(count) => count.get(),
         };
 
-        let (comments, has_more) = fetch_first(
+        let (mut comments, has_more) = fetch_first(
             count,
             |request_count| {
                 let query = CommentQuery {
+                    order: CommentOrder::Desc,
                     count: request_count,
-                    min_id: None,
+                    cursor: None,
                 };
                 async move { self.get_comments(issue_key, query).await }
             },
             |fetched| {
                 let query = CommentQuery {
+                    order: CommentOrder::Desc,
                     count: 1,
-                    min_id: Some(fetched[fetched.len() - 1].id),
+                    cursor: Some(fetched[fetched.len() - 1].id),
                 };
                 async move { Ok(!self.get_comments(issue_key, query).await?.is_empty()) }
             },
         )
         .await?;
 
+        comments.reverse();
         Ok(CommentListResult::new(comments, has_more, input.full))
     }
 
@@ -152,8 +155,9 @@ impl SpaceService {
 
         loop {
             let query = CommentQuery {
+                order: CommentOrder::Asc,
                 count: MAX_COUNT,
-                min_id,
+                cursor: min_id,
             };
             let batch = self.get_comments(issue_key, query).await?;
             let Some(last) = batch.last() else {
@@ -470,13 +474,16 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=21_u64).map(|i| comment_json(67880 + i)).collect();
+        let batch: Vec<_> = (1..=21_u64)
+            .rev()
+            .map(|i| comment_json(67880 + i))
+            .collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v2/issues/PROJ-123/comments")
                 .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
+                .query_param("order", "desc")
                 .query_param("count", "21");
             then.status(200).json_body(json!(batch));
         });
@@ -491,7 +498,8 @@ mod tests {
             .unwrap();
 
         assert!(result.has_more);
-        assert_eq!(result.comments.len(), 20);
+        let ids: Vec<u64> = result.comments.iter().map(|c| c.id).collect();
+        assert_eq!(ids, (67882..=67901).collect::<Vec<u64>>());
         mock.assert();
     }
 
@@ -507,7 +515,7 @@ mod tests {
             when.method(GET)
                 .path("/api/v2/issues/PROJ-123/comments")
                 .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
+                .query_param("order", "desc")
                 .query_param("count", "21");
             then.status(200).json_body(json!(batch));
         });
@@ -531,13 +539,16 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=100_u64).map(|i| comment_json(67880 + i)).collect();
+        let batch: Vec<_> = (1..=100_u64)
+            .rev()
+            .map(|i| comment_json(67880 + i))
+            .collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v2/issues/PROJ-123/comments")
                 .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
+                .query_param("order", "desc")
                 .query_param("count", "100");
             then.status(200).json_body(json!(batch));
         });
@@ -545,9 +556,9 @@ mod tests {
             when.method(GET)
                 .path("/api/v2/issues/PROJ-123/comments")
                 .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
+                .query_param("order", "desc")
                 .query_param("count", "1")
-                .query_param("minId", "67980");
+                .query_param("maxId", "67881");
             then.status(200).json_body(json!([comment_json(67981)]));
         });
 
@@ -571,13 +582,16 @@ mod tests {
         let server = MockServer::start();
         let service = service_for(&server);
 
-        let batch: Vec<_> = (1..=100_u64).map(|i| comment_json(67880 + i)).collect();
+        let batch: Vec<_> = (1..=100_u64)
+            .rev()
+            .map(|i| comment_json(67880 + i))
+            .collect();
 
         let mock = server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v2/issues/PROJ-123/comments")
                 .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
+                .query_param("order", "desc")
                 .query_param("count", "100");
             then.status(200).json_body(json!(batch));
         });
@@ -585,9 +599,9 @@ mod tests {
             when.method(GET)
                 .path("/api/v2/issues/PROJ-123/comments")
                 .query_param("apiKey", "test-key")
-                .query_param("order", "asc")
+                .query_param("order", "desc")
                 .query_param("count", "1")
-                .query_param("minId", "67980");
+                .query_param("maxId", "67881");
             then.status(200).json_body(json!([]));
         });
 
@@ -620,15 +634,21 @@ mod tests {
     async fn list_with_history(full: bool, limit: Limit) -> (CommentListResult, usize) {
         let server = MockServer::start();
         let service = service_for(&server);
-        let batch = vec![
+        let mut batch = vec![
             comment_json(1),
             history_only_json(2),
             json!({"id": 3, "content": "", "createdUser": {"id": 2, "name": "佐藤花子"},
                    "created": "2026-07-29T10:15:06Z", "updated": "2026-07-29T10:15:06Z"}),
             comment_json(4),
         ];
+        let order = if limit == Limit::All { "asc" } else { "desc" };
+        if order == "desc" {
+            batch.reverse();
+        }
         server.mock(|when, then| {
-            when.method(GET).path("/api/v2/issues/PROJ-123/comments");
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("order", order);
             then.status(200).json_body(json!(batch));
         });
         let result = service
@@ -673,10 +693,11 @@ mod tests {
         // 2件取得して両方が操作履歴でも、続きがあれば has_more=true で data は空になる
         let server = MockServer::start();
         let service = service_for(&server);
-        let batch = vec![history_only_json(1), history_only_json(2), comment_json(3)];
+        let batch = vec![history_only_json(3), history_only_json(2), comment_json(1)];
         server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v2/issues/PROJ-123/comments")
+                .query_param("order", "desc")
                 .query_param("count", "3");
             then.status(200).json_body(json!(batch));
         });

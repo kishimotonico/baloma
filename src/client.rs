@@ -3,7 +3,7 @@ mod comment;
 mod issue_query;
 mod issue_write;
 
-pub(crate) use comment::{CommentQuery, CommentWrite};
+pub(crate) use comment::{CommentOrder, CommentQuery, CommentWrite};
 pub(crate) use issue_query::IssueQuery;
 pub(crate) use issue_write::{CustomFieldValues, IssueWrite};
 
@@ -349,17 +349,6 @@ impl BacklogClient {
     ) -> Result<Comment, BalomaError> {
         let path = format!("issues/{issue_key}/comments");
         self.post_form(&path, &comment.to_params()).await
-    }
-
-    /// 新しい順に `count` 件
-    pub(crate) async fn get_recent_comments(
-        &self,
-        issue_key: &IssueKey,
-        count: u32,
-    ) -> Result<Vec<Comment>, BalomaError> {
-        let path = format!("issues/{issue_key}/comments");
-        self.get_with_query(&path, &comment::recent_params(count))
-            .await
     }
 
     pub(crate) async fn get_comment(

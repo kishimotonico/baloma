@@ -12,7 +12,7 @@ use super::{
     ATTACHMENT_WRITE, COMMENT_WRITE, Clearable, Date, Hours, ISSUE_READ, ISSUE_WRITE, IssueKey,
     Limit, MAX_COUNT, ProjectKey, SpaceService, fetch_first,
 };
-use crate::client::{CustomFieldValues, IssueQuery, IssueWrite};
+use crate::client::{CommentOrder, CommentQuery, CustomFieldValues, IssueQuery, IssueWrite};
 use crate::error::{BalomaError, ErrorKind, Reason};
 use crate::mention::Unresolved;
 use crate::models::{Comment, Issue, IssueWithParent};
@@ -671,7 +671,14 @@ impl SpaceService {
     ) -> Result<Comment, WriteFailure> {
         let comments = self
             .client
-            .get_recent_comments(issue_key, RECENT_COMMENTS)
+            .get_issue_comments(
+                issue_key,
+                CommentQuery {
+                    order: CommentOrder::Desc,
+                    count: RECENT_COMMENTS,
+                    cursor: None,
+                },
+            )
             .await
             .map_err(WriteFailure::ChangeComment)?;
         comments

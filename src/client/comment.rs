@@ -19,31 +19,35 @@ impl CommentWrite {
     }
 }
 
-/// コメント一覧の条件。古い順で、`min_id` より新しいものを `count` 件
+/// コメント一覧の条件。`cursor` は含まない境界の ID で、昇順なら `minId`、降順なら `maxId` で送る
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CommentQuery {
+    pub order: CommentOrder,
     pub count: u32,
-    pub min_id: Option<u64>,
+    pub cursor: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommentOrder {
+    Asc,
+    Desc,
 }
 
 impl CommentQuery {
     pub(super) fn to_params(self) -> Vec<Param> {
+        let (order, cursor_key) = match self.order {
+            CommentOrder::Asc => ("asc", "minId"),
+            CommentOrder::Desc => ("desc", "maxId"),
+        };
         let mut params = vec![
-            Param::new("order", "asc"),
+            Param::new("order", order),
             Param::new("count", self.count.to_string()),
         ];
-        if let Some(min_id) = self.min_id {
-            params.push(Param::new("minId", min_id.to_string()));
+        if let Some(cursor) = self.cursor {
+            params.push(Param::new(cursor_key, cursor.to_string()));
         }
         params
     }
-}
-
-pub(super) fn recent_params(count: u32) -> Vec<Param> {
-    vec![
-        Param::new("order", "desc"),
-        Param::new("count", count.to_string()),
-    ]
 }
 
 pub(super) fn content_params(content: &str) -> Vec<Param> {
@@ -104,25 +108,30 @@ mod tests {
     }
 
     #[test]
-    fn comment_query_sends_min_id_only_when_set() {
-        let first = CommentQuery {
+    fn comment_query_sends_cursor_as_min_or_max_id() {
+        let query = |order, cursor| CommentQuery {
+            order,
             count: 20,
-            min_id: None,
+            cursor,
         };
         assert_eq!(
-            pairs(first.to_params()),
+            pairs(query(CommentOrder::Asc, None).to_params()),
             [pair("order", "asc"), pair("count", "20")]
         );
-        let next = CommentQuery {
-            count: 1,
-            min_id: Some(42),
-        };
         assert_eq!(
-            pairs(next.to_params()),
+            pairs(query(CommentOrder::Asc, Some(42)).to_params()),
             [
                 pair("order", "asc"),
-                pair("count", "1"),
+                pair("count", "20"),
                 pair("minId", "42")
+            ]
+        );
+        assert_eq!(
+            pairs(query(CommentOrder::Desc, Some(42)).to_params()),
+            [
+                pair("order", "desc"),
+                pair("count", "20"),
+                pair("maxId", "42")
             ]
         );
     }
