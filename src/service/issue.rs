@@ -844,12 +844,26 @@ impl SpaceService {
         issue_type_id: u64,
         fields: &IssueFields,
     ) -> Result<(), BalomaError> {
-        let definitions = self.resolver.project_custom_fields(project_key).await?;
-        let missing: Vec<&CustomFieldDef> = definitions
-            .iter()
-            .filter(|def| def.is_required_for(issue_type_id))
-            .filter(|def| fields.custom_fields.iter().all(|f| f.name != def.name))
-            .collect();
+        let missing_in = |definitions: &[CustomFieldDef]| -> Vec<CustomFieldDef> {
+            definitions
+                .iter()
+                .filter(|def| def.is_required_for(issue_type_id))
+                .filter(|def| fields.custom_fields.iter().all(|f| f.name != def.name))
+                .cloned()
+                .collect()
+        };
+        let (definitions, cached) = self
+            .resolver
+            .project_custom_fields(project_key, false)
+            .await?;
+        let mut missing = missing_in(&definitions);
+        if !missing.is_empty() && cached {
+            let (definitions, _) = self
+                .resolver
+                .project_custom_fields(project_key, true)
+                .await?;
+            missing = missing_in(&definitions);
+        }
         if missing.is_empty() {
             return Ok(());
         }
@@ -1535,7 +1549,8 @@ mod tests {
         );
     }
 
-    fn mock_required_field_project(server: &MockServer) {
+    fn mock_required_field_project(server: &MockServer) -> httpmock::Mock<'_> {
+        let mut definitions = None;
         for (path, body) in [
             (
                 "/api/v2/projects/PROJ",
@@ -1558,19 +1573,23 @@ mod tests {
                 ]),
             ),
         ] {
-            server.mock(|when, then| {
+            let mock = server.mock(|when, then| {
                 when.method(GET)
                     .path(path)
                     .query_param("apiKey", "test-key");
                 then.status(200).json_body(body);
             });
+            if path.ends_with("customFields") {
+                definitions = Some(mock);
+            }
         }
+        definitions.unwrap()
     }
 
     #[tokio::test]
     async fn create_issue_rejects_missing_required_custom_fields_without_posting() {
         let server = MockServer::start();
-        mock_required_field_project(&server);
+        let _definitions = mock_required_field_project(&server);
         let post = server.mock(|when, then| {
             when.method(POST).path("/api/v2/issues");
             then.status(200).json_body(created_issue_json());
@@ -1596,9 +1615,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_issue_refreshes_stale_definitions_before_rejecting() {
+        let server = MockServer::start();
+        let mut definitions = mock_required_field_project(&server);
+        let service = service_for(&server);
+        let key = ProjectKey::parse_strict("PROJ").unwrap();
+        service
+            .resolver
+            .project_custom_fields(&key, false)
+            .await
+            .unwrap();
+
+        definitions.delete();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/projects/PROJ/customFields");
+            then.status(200).json_body(json!([]));
+        });
+
+        let mut input = create_input(IssueFields::default());
+        input.issue_type = "タスク".to_string();
+        let err = service.create_issue(input).await.unwrap_err();
+
+        assert_ne!(err.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
     async fn create_issue_ignores_required_field_for_other_issue_type() {
         let server = MockServer::start();
-        mock_required_field_project(&server);
+        let _definitions = mock_required_field_project(&server);
         let service = service_for(&server);
 
         let mut input = create_input(IssueFields::default());

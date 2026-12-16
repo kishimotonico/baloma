@@ -637,19 +637,19 @@ impl Resolver {
         Ok(found[0].id)
     }
 
-    /// プロジェクトのカスタム属性の定義の一覧
+    /// プロジェクトのカスタム属性の定義の一覧。`refresh` なら API から取り直す。
+    /// 2つ目の値はキャッシュから返したか
     pub(crate) async fn project_custom_fields(
         &self,
         project: &ProjectKey,
-    ) -> Result<Vec<CustomFieldDef>, BalomaError> {
-        let (fields, _) = self
-            .load(
-                false,
-                |data| &mut data.project(project).custom_fields,
-                || convert(self.client.get_project_custom_fields(project.as_str())),
-            )
-            .await?;
-        Ok(fields)
+        refresh: bool,
+    ) -> Result<(Vec<CustomFieldDef>, bool), BalomaError> {
+        self.load(
+            refresh,
+            |data| &mut data.project(project).custom_fields,
+            || convert(self.client.get_project_custom_fields(project.as_str())),
+        )
+        .await
     }
 
     pub(crate) async fn resolve_custom_field(
