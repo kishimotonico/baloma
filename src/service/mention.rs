@@ -33,6 +33,29 @@ impl SpaceService {
         Ok((converted.text, converted.unresolved))
     }
 
+    /// 送った本文のメンション記法を、応答と比べられるよう `@表示名` に戻す。
+    /// 対応する宛先がないとき(一覧を取得できないときも)は記法のまま残す
+    pub(super) async fn revert_mentions(&self, project_key: &ProjectKey, text: &str) -> String {
+        if !text.contains("<@") {
+            return text.to_string();
+        }
+        let Ok(members) = self.resolver.project_members(project_key, false).await else {
+            return text.to_string();
+        };
+        mention::revert(text, |kind, id| match kind {
+            MentionKind::User => members
+                .users
+                .iter()
+                .find(|user| user.id == id)
+                .map(|user| user.name.as_str()),
+            MentionKind::Team => members
+                .teams
+                .iter()
+                .find(|team| team.id == id)
+                .map(|team| team.name.as_str()),
+        })
+    }
+
     /// `--notify` の名前を解決し、重複を除いたユーザー ID を返す。
     pub(super) async fn resolve_notify_ids(
         &self,
@@ -612,5 +635,147 @@ mod tests {
 
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
         mock.assert_calls(0);
+    }
+
+    const DUMMY: &str = "だみー ゆーざー🐇";
+
+    fn revert_users() -> serde_json::Value {
+        json!([{"id": 5, "userId": "dummy", "name": DUMMY}])
+    }
+
+    fn revert_comment_post<'a>(
+        server: &'a MockServer,
+        sent: &str,
+        returned: &str,
+    ) -> httpmock::Mock<'a> {
+        let sent = sent.to_string();
+        let returned = returned.to_string();
+        server.mock(move |when, then| {
+            when.method(POST)
+                .path("/api/v2/issues/PROJ-123/comments")
+                .form_urlencoded_tuple("content", sent.clone());
+            then.status(200).json_body(comment_response(1, &returned));
+        })
+    }
+
+    #[tokio::test]
+    async fn add_comment_compares_with_mentions_reverted_to_names() {
+        let server = MockServer::start();
+        mention_mocks(&server, "markdown", revert_users());
+        let text = format!("@{DUMMY} と @開発チーム と <@U99>");
+        let post = revert_comment_post(&server, "<@U5> と <@T7> と <@U99>", &text);
+        let service = service_for(&server);
+
+        let result = service
+            .add_comment(comment_add_input(
+                &format!("@{DUMMY} と @開発チーム と <@U99>"),
+                false,
+            ))
+            .await
+            .unwrap();
+        post.assert();
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+    }
+
+    #[tokio::test]
+    async fn add_comment_reverts_hand_written_notation_with_no_mention() {
+        let server = MockServer::start();
+        mention_mocks(&server, "markdown", revert_users());
+        revert_comment_post(&server, "<@U5> です", &format!("@{DUMMY} です"));
+        let service = service_for(&server);
+
+        let result = service
+            .add_comment(comment_add_input("<@U5> です", true))
+            .await
+            .unwrap();
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+    }
+
+    #[tokio::test]
+    async fn add_comment_reports_different_text_with_reverted_requested() {
+        let server = MockServer::start();
+        mention_mocks(&server, "markdown", revert_users());
+        revert_comment_post(&server, "<@U5> です", "別の本文");
+        let service = service_for(&server);
+
+        let result = service
+            .add_comment(comment_add_input("<@U5> です", true))
+            .await
+            .unwrap();
+        let [item] = result.problems.not_applied.as_slice() else {
+            panic!("{:?}", result.problems);
+        };
+        assert_eq!(item.requested, json!(format!("@{DUMMY} です")));
+        assert_eq!(item.actual, json!("別の本文"));
+    }
+
+    #[tokio::test]
+    async fn edit_comment_compares_with_mentions_reverted_to_names() {
+        let server = MockServer::start();
+        mention_mocks(&server, "markdown", revert_users());
+        let text = format!("@{DUMMY} と @開発チーム");
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456")
+                .form_urlencoded_tuple("content", "<@U5> と <@T7>");
+            then.status(200).json_body(comment_response(456, &text));
+        });
+        let service = service_for(&server);
+
+        let result = service
+            .edit_comment(edit_input(Some(&text), &[]))
+            .await
+            .unwrap();
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-123/comments/456")
+                .form_urlencoded_tuple("content", "<@U5> 違う");
+            then.status(200)
+                .json_body(comment_response(456, "別の本文"));
+        });
+        let mut input = edit_input(Some("<@U5> 違う"), &[]);
+        input.no_mention = true;
+        let result = service.edit_comment(input).await.unwrap();
+        assert_eq!(result.problems.not_applied.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn update_issue_compares_description_and_comment_with_names() {
+        let server = MockServer::start();
+        mention_mocks(&server, "markdown", revert_users());
+        let mut issue = created_issue_json();
+        issue["description"] = json!(format!("@{DUMMY} 確認"));
+        server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/api/v2/issues/PROJ-99")
+                .form_urlencoded_tuple("description", "<@U5> 確認")
+                .form_urlencoded_tuple("comment", "<@T7> 共有");
+            then.status(200).json_body(issue);
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v2/issues/PROJ-99/comments")
+                .query_param("order", "desc")
+                .query_param("count", "10");
+            then.status(200).json_body(json!([{
+                "id": 11,
+                "content": "@開発チーム 共有",
+                "changeLog": [{"field": "description", "originalValue": "", "newValue": "x"}],
+                "createdUser": {"id": 1, "userId": "admin", "name": "admin"},
+                "created": "2026-07-30T08:09:49Z",
+                "updated": "2026-07-30T08:09:49Z",
+            }]));
+        });
+        let service = service_for(&server);
+
+        let mut input = update_input(IssueFields {
+            description: Some(format!("@{DUMMY} 確認")),
+            ..Default::default()
+        });
+        input.comment = Some("@開発チーム 共有".to_string());
+        let result = service.update_issue(input).await.unwrap();
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
     }
 }
