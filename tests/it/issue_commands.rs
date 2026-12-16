@@ -456,7 +456,7 @@ fn issue_view_shows_parent_issue_key() {
         serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).unwrap();
     assert_eq!(parsed["data"]["parentIssueKey"], "PROJ-100");
     assert!(parsed["data"].get("parent").is_none());
-    assert!(parsed["data"].get("parentIssueId").is_none());
+    assert_eq!(parsed["data"]["parentIssueId"], 100);
 }
 
 #[test]
