@@ -1,0 +1,12 @@
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "ISC",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
