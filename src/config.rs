@@ -1336,11 +1336,14 @@ projects.CLIENT.permissions = ["comment:write"]
         assert_eq!(error.code(), "config_invalid");
         assert!(error.message.contains(".baloma.tomlを読み込めません"));
 
-        let parent_file = directory.path().join("not-a-directory");
-        fs::write(&parent_file, "content").unwrap();
-        let error =
-            read_optional_config(&parent_file.join("config.toml"), "設定ファイル").unwrap_err();
-        assert_eq!(error.code(), "config_invalid");
+        // Windows では親がファイルでも NotFound になり、ファイルなしと同じ扱いになる
+        if cfg!(unix) {
+            let parent_file = directory.path().join("not-a-directory");
+            fs::write(&parent_file, "content").unwrap();
+            let error =
+                read_optional_config(&parent_file.join("config.toml"), "設定ファイル").unwrap_err();
+            assert_eq!(error.code(), "config_invalid");
+        }
     }
 }
 
@@ -1395,15 +1398,13 @@ mod usable_in_tests {
     #[test]
     fn usable_in_is_parsed() {
         let dir = dirs(&[]);
-        let paths = paths_in(
-            dir.path(),
-            None,
-            "[spaces.\"acme.backlog.jp\"]\napi_key = \"k\"\nusable_in = [\"/a/b\", \"/c\"]\n",
-        );
+        let a = dir.path().join("a").join("b");
+        let c = dir.path().join("c");
+        let paths = paths_in(dir.path(), None, &entry(&[&a, &c]));
         let entries = read_credentials_file(paths.credentials_file.as_deref().unwrap()).unwrap();
         assert_eq!(
             entries[&host("acme.backlog.jp")].usable_in,
-            Some(vec![PathBuf::from("/a/b"), PathBuf::from("/c")])
+            Some(vec![a, c])
         );
     }
 

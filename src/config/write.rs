@@ -378,18 +378,18 @@ done_statuses = ["完了"]
         };
         let key = ApiKey::new("k");
 
+        let project = dir.path().join("work").join("案件");
+        let other = dir.path().join("work").join("other");
+
         save_credential(&path, &acme(), &key, None).unwrap();
         assert_eq!(usable(), None);
 
-        save_credential(&path, &acme(), &key, Some(Path::new("/work/案件"))).unwrap();
-        assert_eq!(usable(), Some(vec!["/work/案件".into()]));
+        save_credential(&path, &acme(), &key, Some(&project)).unwrap();
+        assert_eq!(usable(), Some(vec![project.clone()]));
 
-        save_credential(&path, &acme(), &key, Some(Path::new("/work/other"))).unwrap();
-        save_credential(&path, &acme(), &key, Some(Path::new("/work/other"))).unwrap();
-        assert_eq!(
-            usable(),
-            Some(vec!["/work/案件".into(), "/work/other".into()])
-        );
+        save_credential(&path, &acme(), &key, Some(&other)).unwrap();
+        save_credential(&path, &acme(), &key, Some(&other)).unwrap();
+        assert_eq!(usable(), Some(vec![project, other]));
 
         save_credential(&path, &acme(), &ApiKey::new("new"), None).unwrap();
         assert_eq!(usable().unwrap().len(), 2);
