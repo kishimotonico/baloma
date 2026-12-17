@@ -272,5 +272,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 ## ビルドと配布
 
 - 開発: `cargo build` / `cargo test`
-- 配布: GitHub Releases へのバイナリ配布。cargo-dist を使い、タグを打つと Windows / macOS / Linux 向けバイナリの生成とリリース作成を自動化する方針
-- ターゲットは x86_64 の Windows / Linux / macOS と arm64 の macOS / Linux を想定(実際に配る先が決まってから絞る)
+- 配布: タグの push で `.github/workflows/release.yml` が動き、GitHub Releases にアーカイブを置く(taiki-e/create-gh-release-action と upload-rust-binary-action)。インストーラは作らない
+- ターゲットは `x86_64-pc-windows-msvc`(zip)と `x86_64-unknown-linux-musl`(静的リンクの tar.gz)。macOS は検証環境がないので配らない
+- Windows の exe は VC ランタイムを静的リンクする(`.cargo/config.toml` の `+crt-static`)。依存クレートのライセンス表記は cargo-about(`about.toml`)で生成してアーカイブに同梱する
+- WSL からのクロスビルドは `cargo xwin build --release --target x86_64-pc-windows-msvc`(clang・lld・llvm-ar と `AWS_LC_SYS_PREBUILT_NASM=1` が要る)、musl は `cross build --release --target x86_64-unknown-linux-musl`
