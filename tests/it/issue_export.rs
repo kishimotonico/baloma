@@ -81,6 +81,7 @@ fn attachments_body() -> serde_json::Value {
     ])
 }
 
+#[cfg(unix)]
 fn mock_issue_without_attachments(server: &MockServer, key: &str, id: u64) {
     server.mock(|when, then| {
         when.method(GET)
