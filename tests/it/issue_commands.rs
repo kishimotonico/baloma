@@ -2382,3 +2382,46 @@ fn issue_export_rejects_invalid_issue_key_without_sending_request() {
     assert!(stderr.contains("課題キーの書式が不正です"));
     catch_all_mock.assert_calls(0);
 }
+
+#[test]
+fn attach_download_sanitizes_unusable_file_names() {
+    let home = TestHome::new("attach_download_sanitize");
+    let server = common::start_mock_server();
+    let output_dir = home.path().join("downloads");
+
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments")
+            .query_param("apiKey", "test-key");
+        then.status(200).json_body(json!([
+            attachment_json(1, "a:b?.txt", 1, "2014-10-28T09:24:43Z"),
+            attachment_json(2, "nul.txt", 1, "2014-10-28T09:24:43Z"),
+        ]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path_includes("/api/v2/issues/PROJ-123/attachments/");
+        then.status(200).body("x");
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "attach", "download", "PROJ-123", "--all", "-o"])
+        .arg(&output_dir)
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (index, name, saved) in [(0, "a:b?.txt", "a_b_.txt"), (1, "nul.txt", "_nul.txt")] {
+        let path = output_dir.join(saved);
+        assert_eq!(parsed["data"][index]["name"], name);
+        assert_eq!(parsed["data"][index]["path"], path.display().to_string());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
+    }
+}
