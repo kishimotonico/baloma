@@ -52,7 +52,7 @@ jobs:
           bin: baloma
           target: ${{ matrix.target }}
           locked: true
-          include: README.md,THIRD-PARTY-LICENSES.html
+          include: LICENSE,README.md,THIRD-PARTY-LICENSES.html
           checksum: sha256
 
   # 全ターゲットのアップロードが済んでから公開する
