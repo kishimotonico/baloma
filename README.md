@@ -13,12 +13,23 @@ baloma: Backlog Mini Agent — a compact CLI for AI agents to work with Backlog 
 
 ## インストール
 
-現時点ではソースからビルドします(Rust 1.88 以上)。バイナリ配布は準備中です。
+### Windows(x86_64)
+
+[最新リリース](https://github.com/kishimotonico/baloma/releases/latest)から `baloma-x86_64-pc-windows-msvc.zip` をダウンロードして展開し、`baloma.exe` を PATH の通ったフォルダーに置きます。
+
+### Linux(x86_64)
 
 ```bash
-git clone https://github.com/kishimotonico/baloma.git
-cd baloma
-cargo install --path .
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/kishimotonico/baloma/releases/latest/download/baloma-x86_64-unknown-linux-musl.tar.gz | tar xz -C ~/.local/bin baloma
+```
+
+### そのほかの環境
+
+ソースからビルドします(Rust 1.88 以上)。
+
+```bash
+cargo install --locked --git https://github.com/kishimotonico/baloma
 ```
 
 ## セットアップ
@@ -73,7 +84,7 @@ Backlog の課題操作には baloma CLI を使う。使い方は baloma --help 
 
 ## ステータス
 
-v1 の機能(認証、課題の閲覧・検索・作成・更新、コメント、添付ファイル、エクスポート、汎用 `api` コマンド、権限制御)は実装済みです。バイナリ配布はこれからです。
+v1 の機能(認証、課題の閲覧・検索・作成・更新、コメント、添付ファイル、エクスポート、汎用 `api` コマンド、権限制御)は実装済みです。
 
 ## 免責事項
 
