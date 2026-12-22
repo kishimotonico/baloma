@@ -3,9 +3,7 @@ use std::path::PathBuf;
 
 use jiff::Span;
 
-use super::attachment::{
-    AttachedFile, registered_attachments, validate_attachment_files, with_attachment_context,
-};
+use super::attachment::{AttachedFile, registered_attachments, validate_attachment_files};
 use super::written::{
     self, Expected, IssueField, NotApplied, WriteFailure, WriteProblems, fill_requested_users,
     has_requested_user, text_not_applied,
@@ -470,7 +468,7 @@ impl SpaceService {
             .client
             .create_issue(&write)
             .await
-            .map_err(|err| with_attachment_context(err, &uploaded))?;
+            .map_err(|err| self.with_attachment_context(err, &uploaded))?;
         tracing::debug!(issue = %created.issue_key, "issue created");
         let (attachments, not_registered) =
             registered_attachments(&uploaded, &HashSet::new(), created.attachments.clone());
@@ -597,7 +595,7 @@ impl SpaceService {
             .update_issue(&issue_key, &write)
             .await
             .map_err(|err| self.update_error(err, &issue_key))
-            .map_err(|err| with_attachment_context(err, &uploaded))?;
+            .map_err(|err| self.with_attachment_context(err, &uploaded))?;
         let (attachments, not_registered) =
             registered_attachments(&uploaded, &attachments_before, issue.attachments.clone());
         let mut problems = WriteProblems {

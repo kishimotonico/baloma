@@ -105,7 +105,9 @@ pub enum Reason {
     IssueNotFound,
     AttachmentIdNotFound,
     /// 添付を含む書き込みに Backlog が内部エラーを返した
-    AttachmentWriteFailed,
+    AttachmentWriteFailed {
+        host: String,
+    },
     /// 保存先に同名のファイルがある
     FileAlreadyExists,
     /// 対応していない型のカスタム属性
