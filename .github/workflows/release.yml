@@ -22,6 +22,7 @@ jobs:
       - uses: taiki-e/create-gh-release-action@045e5c0ed9c50cc1f96de7e891a09ad3daea245f # v1.12.0
         with:
           draft: true
+          changelog: CHANGELOG.md
           branch: main
 
   upload-assets:
@@ -48,12 +49,15 @@ jobs:
       - name: 著作権表示がひな形のまま残っていないか確かめる
         shell: bash
         run: "! grep -E '&lt;(year|owner|copyright holders)&gt;' THIRD-PARTY-LICENSES.html"
+      - name: Rust 標準ライブラリのライセンス表記を用意する
+        shell: bash
+        run: cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" RUST-LIBRARY-LICENSES.html
       - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
         with:
           bin: baloma
           target: ${{ matrix.target }}
           locked: true
-          include: LICENSE,README.md,THIRD-PARTY-LICENSES.html
+          include: LICENSE,README.md,THIRD-PARTY-LICENSES.html,RUST-LIBRARY-LICENSES.html
           checksum: sha256
 
   # 全ターゲットのアップロードが済んでから公開する
