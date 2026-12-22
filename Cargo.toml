@@ -3,7 +3,9 @@ name = "baloma"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88.0"
+description = "Unofficial compact CLI for AI agents to work with Backlog issues"
 license = "MIT"
+repository = "https://github.com/kishimotonico/baloma"
 
 [lib]
 path = "src/lib.rs"
