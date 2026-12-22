@@ -1,0 +1,45 @@
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "ISC",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+
+# クレートの LICENSE を自動で読み取れない、または同梱されていないと、著作権者が
+# <year> <owner> のままの SPDX のひな形になるため、本文の場所を指定する。
+# checksum が合わなければ指定は使われず、release.yml の検査で失敗する。
+# git はクレートの公開元コミットから取得する。
+
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+files = [{ path = "LICENSE", checksum = "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e" }]
+
+[aws-lc-rs.clarify]
+license = "ISC AND (Apache-2.0 OR ISC)"
+files = [{ path = "LICENSE", checksum = "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7" }]
+
+[libm.clarify]
+license = "MIT"
+files = [{ path = "LICENSE.txt", checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7" }]
+
+[inquire.clarify]
+license = "MIT"
+git = [{ path = "LICENSE", checksum = "f72340c0a3886a23409003bddfd1aeab6c64acd128582ef4436e1ad5ae2033c8" }]
+
+[jaq-core.clarify]
+license = "MIT"
+git = [{ path = "LICENSE-MIT", checksum = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3" }]
+
+[jaq-json.clarify]
+license = "MIT"
+git = [{ path = "LICENSE-MIT", checksum = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3" }]
+
+[jaq-std.clarify]
+license = "MIT"
+git = [{ path = "LICENSE-MIT", checksum = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3" }]

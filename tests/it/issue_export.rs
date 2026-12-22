@@ -81,6 +81,7 @@ fn attachments_body() -> serde_json::Value {
     ])
 }
 
+#[cfg(unix)]
 fn mock_issue_without_attachments(server: &MockServer, key: &str, id: u64) {
     server.mock(|when, then| {
         when.method(GET)
@@ -190,8 +191,14 @@ fn export_full_issue_with_attachments() {
     assert_eq!(std::fs::read(&att1).unwrap(), b"png-data-1");
     assert_eq!(std::fs::read(&att2).unwrap(), b"png-data-2");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains(&issue_dir.canonicalize().unwrap().display().to_string()));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        parsed["data"][0]["dir"],
+        dunce::canonicalize(&issue_dir)
+            .unwrap()
+            .display()
+            .to_string()
+    );
 
     issue_mock.assert();
     comments_mock.assert();
@@ -721,4 +728,75 @@ fn export_output_path_is_file_reports_all_keys_as_pending() {
         std::fs::read_to_string(&output_path).unwrap(),
         "not a directory"
     );
+}
+
+#[test]
+fn export_sanitizes_unusable_file_names() {
+    let home = TestHome::new("export_sanitize");
+    let server = common::start_mock_server();
+    let output_dir = home.path().join("export");
+
+    server.mock(|when, then| {
+        when.method(GET).path("/api/v2/issues/PROJ-123");
+        then.status(200).json_body(issue_body());
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/api/v2/issues/PROJ-123/comments");
+        then.status(200).json_body(comments_body());
+    });
+    // 置き換え後の名前が同じになる2件を含む
+    server.mock(|when, then| {
+        when.method(GET).path("/api/v2/issues/PROJ-123/attachments");
+        then.status(200).json_body(json!([
+            { "id": 12345, "name": "a?.txt", "size": 5 },
+            { "id": 12347, "name": "a*.txt", "size": 6 },
+        ]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12345");
+        then.status(200).body("first");
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v2/issues/PROJ-123/attachments/12347");
+        then.status(200).body("second");
+    });
+
+    let output = baloma(&home)
+        .args(["issue", "export", "PROJ-123", "--json", "-o"])
+        .arg(&output_dir)
+        .env("BALOMA_SPACE_URL", server.base_url())
+        .env("BALOMA_API_KEY", "test-key")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let issue_dir = output_dir.join("PROJ-123");
+    assert_eq!(
+        parsed["data"][0]["dir"],
+        dunce::canonicalize(&issue_dir)
+            .unwrap()
+            .display()
+            .to_string()
+    );
+    assert_eq!(
+        parsed["data"][0]["files"],
+        json!([
+            "attachments/12345_a_.txt",
+            "attachments/12347_a_.txt",
+            "issue.md"
+        ])
+    );
+    let read = |path: &str| std::fs::read_to_string(issue_dir.join(path)).unwrap();
+    assert_eq!(read("attachments/12345_a_.txt"), "first");
+    assert_eq!(read("attachments/12347_a_.txt"), "second");
+    let issue_md = read("issue.md");
+    assert!(issue_md.contains("- attachments/12345_a_.txt"));
+    assert!(issue_md.contains("attachments=attachments/12347_a_.txt"));
 }

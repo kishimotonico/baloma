@@ -207,7 +207,8 @@ impl SpaceService {
             .client
             .add_comment(&issue_key, &write)
             .await
-            .map_err(|err| self.with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))
+            .map_err(|err| self.with_attachment_context(err, &uploaded))?;
 
         let sent = self
             .revert_mentions(issue_key.project_key(), &write.content)

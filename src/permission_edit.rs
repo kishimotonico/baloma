@@ -946,27 +946,31 @@ mod tests {
 
     #[test]
     fn layer_rows_align_labels_by_display_width() {
+        let home = Path::new("/home/u");
+        let cwd = home.join("proj");
         let files = [
             LayerFile {
                 layer: ConfigLayer::Global,
-                path: "/home/u/.config/baloma/config.toml".into(),
+                path: home.join(".config").join("baloma").join("config.toml"),
                 is_new: false,
             },
             LayerFile {
                 layer: ConfigLayer::Local,
-                path: "/home/u/proj/.baloma.toml".into(),
+                path: cwd.join(".baloma.toml"),
                 is_new: true,
             },
         ];
-        let rows = layer_rows(
-            &files,
-            Path::new("/home/u/proj"),
-            Some(Path::new("/home/u")),
-            PLAIN,
+        let rows = layer_rows(&files, &cwd, Some(home), PLAIN);
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            rows[0].display,
+            format!("グローバル  ~{sep}.config{sep}baloma{sep}config.toml")
         );
-        assert_eq!(rows[0].display, "グローバル  ~/.config/baloma/config.toml");
-        assert_eq!(rows[1].display, "ローカル    ./.baloma.toml (新規作成)");
-        assert_eq!(rows[1].answer, "ローカル (./.baloma.toml)");
+        assert_eq!(
+            rows[1].display,
+            format!("ローカル    .{sep}.baloma.toml (新規作成)")
+        );
+        assert_eq!(rows[1].answer, format!("ローカル (.{sep}.baloma.toml)"));
     }
 
     #[test]

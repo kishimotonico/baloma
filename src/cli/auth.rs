@@ -1,4 +1,4 @@
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 
 use clap::{Args, Subcommand};
 use futures::future::join_all;
@@ -236,7 +236,7 @@ async fn status(env: &Environment, output: &Output) -> Result<(), BalomaError> {
 }
 
 fn prompt_space() -> Result<SpaceHost, BalomaError> {
-    use std::io::{self, Write};
+    use std::io;
 
     eprint!("スペース URL: ");
     io::stderr()
@@ -257,7 +257,12 @@ fn prompt_api_key(existing: Option<&ApiKey>) -> Result<ApiKey, BalomaError> {
         "API キー: "
     };
 
-    let input = rpassword::prompt_password(prompt)
+    // rpassword のプロンプト出力は Windows で文字化けするので自前で出す
+    eprint!("{prompt}");
+    std::io::stderr()
+        .flush()
+        .map_err(|e| BalomaError::internal_error(e.to_string()))?;
+    let input = rpassword::read_password()
         .map_err(|e| BalomaError::internal_error(format!("API キーの入力に失敗: {e}")))?;
 
     resolve_api_key_input(&input, existing)

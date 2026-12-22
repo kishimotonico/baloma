@@ -43,6 +43,7 @@ pub(crate) enum AttachmentSelection {
 #[derive(Debug, Clone)]
 pub(crate) struct DownloadedAttachment {
     pub id: u64,
+    /// Backlog 上の名前。保存名は `path` の最終成分
     pub name: String,
     pub path: PathBuf,
     pub size: u64,
@@ -75,7 +76,7 @@ pub(crate) struct AttachAddResult {
 /// 保存ファイル名の付け方。呼び出し側の用途で切り替える。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AttachmentNaming {
-    /// 元のファイル名そのまま(attach download 用)
+    /// 元のファイル名(attach download 用)
     Plain,
     /// `<添付ID>_<元の名前>`(export 用。同名衝突を防ぐ)
     PrefixedWithId,
@@ -180,7 +181,8 @@ impl SpaceService {
             .client
             .update_issue(&issue_key, &write)
             .await
-            .map_err(|err| self.with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))
+            .map_err(|err| self.with_attachment_context(err, &uploaded))?;
 
         let (files, not_registered) =
             registered_attachments(&uploaded, &before_ids, updated.attachments);
@@ -193,6 +195,21 @@ impl SpaceService {
             files,
             not_registered,
         })
+    }
+
+    /// 添付数の上限を超えたとき、Backlog は内部エラーとだけ返す
+    pub(super) fn with_attachment_context(
+        &self,
+        err: BalomaError,
+        uploaded: &[UploadedAttachment],
+    ) -> BalomaError {
+        if err.kind == ErrorKind::BacklogInternalError && !uploaded.is_empty() {
+            err.with_reason(Reason::AttachmentWriteFailed {
+                host: self.host().to_string(),
+            })
+        } else {
+            err
+        }
     }
 
     pub(super) async fn upload_files(
@@ -269,17 +286,17 @@ async fn plan_downloads(
     let mut targets = Vec::with_capacity(attachments.len());
     let mut seen = HashSet::new();
     for attachment in attachments {
-        let name = download_file_name(attachment, naming);
-        let path = output_dir.join(&name);
+        let file_name = download_file_name(attachment, naming);
+        let path = output_dir.join(&file_name);
         let exists = tokio::fs::try_exists(&path).await.map_err(|e| {
             BalomaError::internal_error(format!("保存先を確認できません: {} ({e})", path.display()))
         })?;
-        if exists || !seen.insert(name.clone()) {
+        if exists || !seen.insert(file_name) {
             return Err(file_already_exists(&path));
         }
         targets.push(DownloadTarget {
             id: attachment.id,
-            name,
+            name: attachment.name.clone(),
             path,
         });
     }
@@ -313,17 +330,35 @@ fn download_file_name(attachment: &Attachment, naming: AttachmentNaming) -> Stri
     }
 }
 
-/// ダウンロード先のファイル名を安全な最終成分だけにする。
+/// どの OS でも保存できるファイル名にする。
 fn sanitize_download_filename(raw_name: &str, attachment_id: u64) -> String {
-    let file_name = Path::new(raw_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
+    let replaced: String = raw_name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = replaced.trim_end_matches(['.', ' ']);
 
-    if file_name.is_empty() || file_name == ".." {
+    if trimmed.is_empty() {
         attachment_id.to_string()
+    } else if is_windows_reserved_name(trimmed) {
+        format!("_{trimmed}")
     } else {
-        file_name.to_string()
+        trimmed.to_string()
+    }
+}
+
+/// Windows のデバイス名。拡張子を付けても予約されたままになる
+fn is_windows_reserved_name(file_name: &str) -> bool {
+    let stem = file_name.split('.').next().unwrap_or(file_name);
+    let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
+    match stem.as_bytes() {
+        b"CON" | b"PRN" | b"AUX" | b"NUL" => true,
+        [b'C', b'O', b'M', n] | [b'L', b'P', b'T', n] => (b'1'..=b'9').contains(n),
+        _ => false,
     }
 }
 
@@ -656,22 +691,57 @@ mod tests {
         assert!(err.message.contains("複数一致"));
     }
 
-    #[test]
-    fn sanitize_download_filename_uses_final_component() {
-        assert_eq!(
-            sanitize_download_filename("../../etc/passwd", 12345),
-            "passwd"
-        );
+    #[track_caller]
+    fn assert_sanitized(cases: &[(&str, &str)]) {
+        for (raw, expected) in cases {
+            assert_eq!(sanitize_download_filename(raw, 99), *expected, "{raw:?}");
+        }
     }
 
     #[test]
-    fn sanitize_download_filename_rejects_dot_dot() {
-        assert_eq!(sanitize_download_filename("..", 12345), "12345");
+    fn sanitize_download_filename_replaces_unusable_characters() {
+        assert_sanitized(&[
+            (r#"a<b>c:d"e/f\g|h?i*j.txt"#, "a_b_c_d_e_f_g_h_i_j.txt"),
+            ("a\tb\nc\0d\u{7f}e\u{85}f", "a_b_c_d_e_f"),
+            ("../../etc/passwd", ".._.._etc_passwd"),
+            ("設計書 (最終版).pdf", "設計書 (最終版).pdf"),
+            (".env", ".env"),
+        ]);
     }
 
     #[test]
-    fn sanitize_download_filename_rejects_empty() {
-        assert_eq!(sanitize_download_filename("", 99), "99");
+    fn sanitize_download_filename_trims_trailing_dots_and_spaces() {
+        assert_sanitized(&[
+            ("report. . ", "report"),
+            (" a.txt ", " a.txt"),
+            ("why?.", "why_"),
+        ]);
+    }
+
+    #[test]
+    fn sanitize_download_filename_prefixes_windows_reserved_names() {
+        assert_sanitized(&[
+            ("CON", "_CON"),
+            ("prn", "_prn"),
+            ("Aux", "_Aux"),
+            ("nul.txt", "_nul.txt"),
+            ("NUL.tar.gz", "_NUL.tar.gz"),
+            ("nul .txt", "_nul .txt"),
+            ("com1", "_com1"),
+            ("COM9.log", "_COM9.log"),
+            ("lpt1", "_lpt1"),
+            ("LPT9.asdf", "_LPT9.asdf"),
+            ("nul. ", "_nul"),
+            ("COM0", "COM0"),
+            ("COM10", "COM10"),
+            ("console.log", "console.log"),
+            ("a.nul", "a.nul"),
+        ]);
+    }
+
+    #[test]
+    fn sanitize_download_filename_falls_back_to_id_when_nothing_remains() {
+        assert_sanitized(&[("", "99"), (".", "99"), ("..", "99"), (" . ", "99")]);
     }
 
     fn mock_download_flow(
@@ -766,6 +836,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_rejects_names_that_collide_after_sanitizing() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let download = mock_download_flow(
+            &server,
+            json!([
+                {"id": 1, "name": "a?.txt", "size": 1},
+                {"id": 2, "name": "a*.txt", "size": 1},
+            ]),
+        );
+
+        let err = service
+            .download_attachments(download_input(dir.path()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.reason(), Some(&Reason::FileAlreadyExists));
+        download.assert_calls(0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn add_attachments_rejects_silent_attachment_failure() {
         let server = MockServer::start();
         let service = service_for(&server);
@@ -807,6 +900,66 @@ mod tests {
         assert_eq!(err.code(), "invalid_request");
         assert!(err.message.contains("1件も登録されませんでした: shot.png"));
         assert!(err.hint.unwrap().contains("何も書き込まれていません"));
+    }
+
+    #[tokio::test]
+    async fn add_attachments_marks_backlog_internal_error() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("shot.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-123/attachments");
+            then.status(200).json_body(json!([]));
+        });
+        server.mock(|when, then| {
+            when.method(POST).path("/api/v2/space/attachment");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        });
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-123");
+            then.status(400)
+                .json_body(json!({"errors": [{"message": "", "code": 1, "moreInfo": ""}]}));
+        });
+
+        let err = service
+            .add_attachments(AttachAddInput {
+                issue_key: ik("PROJ-123"),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::BacklogInternalError);
+        assert_eq!(
+            err.reason(),
+            Some(&Reason::AttachmentWriteFailed {
+                host: service.host().to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn attachment_context_is_only_for_internal_errors_with_attachments() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let uploaded: Vec<UploadedAttachment> =
+            serde_json::from_value(json!([{"id": 999, "name": "shot.png", "size": 3}])).unwrap();
+        let internal = || BalomaError::new(ErrorKind::BacklogInternalError, "", None);
+        assert_eq!(
+            service.with_attachment_context(internal(), &[]).reason(),
+            None
+        );
+        let forbidden = BalomaError::new(ErrorKind::Forbidden, "", None);
+        assert_eq!(
+            service
+                .with_attachment_context(forbidden, &uploaded)
+                .reason(),
+            None
+        );
     }
 
     #[tokio::test]

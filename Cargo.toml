@@ -3,7 +3,9 @@ name = "baloma"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88.0"
+description = "Unofficial compact CLI for AI agents to work with Backlog issues"
 license = "MIT"
+repository = "https://github.com/kishimotonico/baloma"
 
 [lib]
 path = "src/lib.rs"
@@ -19,7 +21,7 @@ anstyle = "1.0"
 bytes = "1.12"
 directories = "6.0.0"
 futures = "0.3"
-reqwest = { version = "0.13.4", default-features = false, features = ["form", "json", "multipart", "rustls"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["form", "json", "multipart", "rustls", "system-proxy"] }
 rpassword = "7.5.4"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 jiff = "0.2"

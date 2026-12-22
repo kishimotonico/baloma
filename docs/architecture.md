@@ -105,7 +105,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - CLI からも将来の MCP サーバーからも呼べる、インターフェース非依存の層に保つ
 - 対象スペースの決定(プロジェクトキーからの探索と `--space`)もこの層の入り口で行う。規則は [cli-design.md](cli-design.md) の「スペースの決め方」
 - 権限制御はこの層の入り口で行う。スペースを決めるためのプロジェクト一覧の取得を除き、API を呼ぶ前に対象スペースとプロジェクトの実効権限を確かめる
-- 添付のダウンロードは、取得を始める前に保存名を添付一覧の名前から決める(パストラバーサルを防ぐため最終成分だけにする)。バッチ内の同名や保存先の既存ファイルがあれば、1件も取得せずに失敗する
+- 添付のダウンロードは、取得を始める前に保存名を添付一覧の名前から決める(パス区切りも置き換えるので、保存先の外には書かない)。バッチ内の同名や保存先の既存ファイルがあれば、1件も取得せずに失敗する
 
 ### error
 
@@ -223,6 +223,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - 完了理由の ID は 0 始まり(対応済み = 0)。他の名前→ID 解決と違い、0 を「未設定」と扱うと取り違える
 - `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)。`categoryId[]` / `milestoneId[]` / `versionId[]` も空値1つでクリアされる
 - フリープランのスペースでは、予定時間・実績時間(`estimatedHours` / `actualHours`)と開始日(`startDate`)を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでは書き込みもクリアも反映される
+- 課題1件あたりの添付数には契約ごとの上限がある(`GET /space/licence` の `attachmentNumLimit`。フリープランは 1)。超えると、アップロードは HTTP 200 で通り、課題やコメントへの添付が HTTP 400(コード 1、メッセージは空)で失敗する
 - フリープランのスペースでは親子課題を使えない(`GET /space/licence` の `parentChildIssue` が `false`)。`parentIssueId` を送ると HTTP 400(`err.editIssue.parentChildIssue.8`)になる。有料プランでは、親子課題の変更履歴(`changeLog` の `parentIssue`)の値は親の課題キーで、親がない側は `null`
 - 件名の前後の空白は削られずにそのまま入る。説明を CRLF の改行で送ると、課題の応答でも CRLF のまま返る
 - `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
@@ -272,5 +273,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 ## ビルドと配布
 
 - 開発: `cargo build` / `cargo test`
-- 配布: GitHub Releases へのバイナリ配布。cargo-dist を使い、タグを打つと Windows / macOS / Linux 向けバイナリの生成とリリース作成を自動化する方針
-- ターゲットは x86_64 の Windows / Linux / macOS と arm64 の macOS / Linux を想定(実際に配る先が決まってから絞る)
+- 配布: タグの push で `.github/workflows/release.yml` が動き、GitHub Releases にアーカイブを置く(taiki-e/create-gh-release-action と upload-rust-binary-action)。インストーラは作らない
+- ターゲットは `x86_64-pc-windows-msvc`(zip)と `x86_64-unknown-linux-musl`(静的リンクの tar.gz)。macOS は検証環境がないので配らない
+- Windows の exe は VC ランタイムを静的リンクする(`.cargo/config.toml` の `+crt-static`)。依存クレートのライセンス表記は cargo-about(`about.toml`)で生成してアーカイブに同梱する
+- WSL からのクロスビルドは `cargo xwin build --release --target x86_64-pc-windows-msvc`(clang・lld・llvm-ar が要る)、musl は `cross build --release --target x86_64-unknown-linux-musl`

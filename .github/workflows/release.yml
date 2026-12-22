@@ -1,0 +1,68 @@
+name: Release
+
+permissions:
+  contents: read
+
+on:
+  push:
+    tags:
+      - v[0-9]+.*
+
+jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: タグと Cargo.toml の版が一致するか確かめる
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          test "v${version}" = "${GITHUB_REF_NAME}"
+      - uses: taiki-e/create-gh-release-action@045e5c0ed9c50cc1f96de7e891a09ad3daea245f # v1.12.0
+        with:
+          draft: true
+          branch: main
+
+  upload-assets:
+    needs: create-release
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-about
+      - run: cargo about generate --locked about.hbs -o THIRD-PARTY-LICENSES.html
+      - name: 著作権表示がひな形のまま残っていないか確かめる
+        shell: bash
+        run: "! grep -E '&lt;(year|owner|copyright holders)&gt;' THIRD-PARTY-LICENSES.html"
+      - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
+        with:
+          bin: baloma
+          target: ${{ matrix.target }}
+          locked: true
+          include: LICENSE,README.md,THIRD-PARTY-LICENSES.html
+          checksum: sha256
+
+  # 全ターゲットのアップロードが済んでから公開する
+  publish-release:
+    needs: upload-assets
+    runs-on: ubuntu-slim
+    permissions:
+      contents: write
+    steps:
+      - run: gh release edit "${GITHUB_REF_NAME}" --draft=false --repo "${GITHUB_REPOSITORY}"
+        env:
+          GH_TOKEN: ${{ github.token }}
