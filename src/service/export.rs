@@ -215,7 +215,8 @@ impl SpaceService {
         let mut id_to_rel_path: HashMap<u64, String> = HashMap::new();
         let mut files = vec!["issue.md".to_string()];
         for file in snapshot.attachments {
-            let rel_path = format!("attachments/{}", file.name);
+            let file_name = file.path.file_name().unwrap_or_default();
+            let rel_path = format!("attachments/{}", file_name.to_string_lossy());
             id_to_rel_path.insert(file.id, rel_path.clone());
             files.push(rel_path);
         }
@@ -241,7 +242,7 @@ impl SpaceService {
     }
 
     /// 課題とコメント全件を取得する。`attachments_dir` を渡すと、添付を
-    /// `<添付ID>_<名前>` でそこに保存する(添付がなければディレクトリを作らない)。
+    /// `<添付ID>_<保存名>` でそこに保存する(添付がなければディレクトリを作らない)。
     #[tracing::instrument(skip_all, fields(issue = %issue_key))]
     async fn fetch_issue_snapshot(
         &self,
