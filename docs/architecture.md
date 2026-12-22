@@ -223,6 +223,7 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - 完了理由の ID は 0 始まり(対応済み = 0)。他の名前→ID 解決と違い、0 を「未設定」と扱うと取り違える
 - `resolutionId` / `parentIssueId` / `startDate` / `dueDate` は、空文字を渡すと値がクリアされる(カスタム属性と同じ)。`categoryId[]` / `milestoneId[]` / `versionId[]` も空値1つでクリアされる
 - フリープランのスペースでは、予定時間・実績時間(`estimatedHours` / `actualHours`)と開始日(`startDate`)を送っても HTTP 200 で黙って無視される(単独で送ると変更なしの HTTP 400)。有料プランでは書き込みもクリアも反映される
+- 課題1件あたりの添付数には契約ごとの上限がある(`GET /space/licence` の `attachmentNumLimit`。フリープランは 1)。超えると、アップロードは HTTP 200 で通り、課題やコメントへの添付が HTTP 400(コード 1、メッセージは空)で失敗する
 - フリープランのスペースでは親子課題を使えない(`GET /space/licence` の `parentChildIssue` が `false`)。`parentIssueId` を送ると HTTP 400(`err.editIssue.parentChildIssue.8`)になる。有料プランでは、親子課題の変更履歴(`changeLog` の `parentIssue`)の値は親の課題キーで、親がない側は `null`
 - 件名の前後の空白は削られずにそのまま入る。説明を CRLF の改行で送ると、課題の応答でも CRLF のまま返る
 - `startDate` / `dueDate` は `yyyy-MM-dd` で書き込むが、読み出しでは `2026-08-01T00:00:00Z` の形で返る
