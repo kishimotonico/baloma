@@ -275,5 +275,6 @@ client と resolver はスペースごとに1つずつ持ちます。対象ス�
 - 開発: `cargo build` / `cargo test`
 - 配布: タグの push で `.github/workflows/release.yml` が動き、GitHub Releases にアーカイブを置く(taiki-e/create-gh-release-action と upload-rust-binary-action)。インストーラは作らない
 - ターゲットは `x86_64-pc-windows-msvc`(zip)と `x86_64-unknown-linux-musl`(静的リンクの tar.gz)。macOS は検証環境がないので配らない
-- Windows の exe は VC ランタイムを静的リンクする(`.cargo/config.toml` の `+crt-static`)。依存クレートのライセンス表記は cargo-about(`about.toml`)で生成してアーカイブに同梱する
+- Windows の exe は VC ランタイムを静的リンクする(`.cargo/config.toml` の `+crt-static`)。依存クレートのライセンス表記は cargo-about(`about.toml`)で生成し、Rust 標準ライブラリの表記はツールチェインに付属するものを使い、アーカイブに同梱する
+- リリースノートは `CHANGELOG.md` の該当する版の節から作る
 - WSL からのクロスビルドは `cargo xwin build --release --target x86_64-pc-windows-msvc`(clang・lld・llvm-ar が要る)、musl は `cross build --release --target x86_64-unknown-linux-musl`
