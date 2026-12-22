@@ -47,6 +47,9 @@ jobs:
         with:
           tool: cargo-about
       - run: cargo about generate --locked about.hbs -o THIRD-PARTY-LICENSES.html
+      - name: 著作権表示がひな形のまま残っていないか確かめる
+        shell: bash
+        run: "! grep -E '&lt;(year|owner|copyright holders)&gt;' THIRD-PARTY-LICENSES.html"
       - uses: taiki-e/upload-rust-binary-action@v1
         with:
           bin: baloma
