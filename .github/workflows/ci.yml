@@ -7,8 +7,6 @@ on:
 
 env:
   MSRV: "1.88.0"
-  # aws-lc-sys が x86_64 Windows で要求する NASM の代わりに、同梱のビルド済みオブジェクトを使う
-  AWS_LC_SYS_PREBUILT_NASM: "1"
 
 jobs:
   fmt:

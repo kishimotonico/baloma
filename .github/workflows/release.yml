@@ -8,10 +8,6 @@ on:
     tags:
       - v[0-9]+.*
 
-env:
-  # aws-lc-sys が x86_64 Windows で要求する NASM の代わりに、同梱のビルド済みオブジェクトを使う
-  AWS_LC_SYS_PREBUILT_NASM: "1"
-
 jobs:
   create-release:
     runs-on: ubuntu-latest
