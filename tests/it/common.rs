@@ -33,6 +33,12 @@ impl TestHome {
             .prefix(&format!("baloma-it-{label}-"))
             .tempdir()
             .expect("テスト用ディレクトリを作成できません");
+        // Windows の既知フォルダーは、実在しないと取得できない
+        if cfg!(windows) {
+            for name in ["Roaming", "Local"] {
+                std::fs::create_dir_all(dir.path().join("AppData").join(name)).unwrap();
+            }
+        }
         Self(dir)
     }
 
@@ -40,9 +46,20 @@ impl TestHome {
         self.0.path()
     }
 
-    /// `directories` クレートが Linux で解決する設定ディレクトリ(`XDG_CONFIG_HOME/baloma`)。
     fn config_dir(&self) -> PathBuf {
-        self.path().join("config").join("baloma")
+        self.path().join(if cfg!(windows) {
+            "AppData/Roaming/baloma/config"
+        } else {
+            "config/baloma"
+        })
+    }
+
+    pub(crate) fn cache_dir(&self) -> PathBuf {
+        self.path().join(if cfg!(windows) {
+            "AppData/Local/baloma/cache"
+        } else {
+            "cache/baloma"
+        })
     }
 
     pub(crate) fn global_config_path(&self) -> PathBuf {
@@ -54,7 +71,11 @@ impl TestHome {
     }
 
     pub(crate) fn log_dir(&self) -> PathBuf {
-        self.path().join("state").join("baloma").join("logs")
+        self.path().join(if cfg!(windows) {
+            "AppData/Local/baloma/logs"
+        } else {
+            "state/baloma/logs"
+        })
     }
 
     pub(crate) fn write_global_config(&self, contents: &str) {
@@ -84,15 +105,15 @@ fn write_file(path: &Path, contents: &str) {
 /// 開発者の手元の .baloma.toml を読まないよう、ホームの中で実行する。
 pub(crate) fn baloma(home: &TestHome) -> std::process::Command {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_baloma"));
-    // directories クレートが参照する各プラットフォームのベースディレクトリをすべて差し替える
+    // directories クレートは Windows で APPDATA ではなく既知フォルダーを見る。
+    // その場所は USERPROFILE から決まる
     let root = home.path();
     cmd.current_dir(root)
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("XDG_STATE_HOME", root.join("state"))
-        .env("APPDATA", root.join("roaming"))
-        .env("LOCALAPPDATA", root.join("local"))
+        .env("USERPROFILE", root)
         .env("SSL_CERT_FILE", ca_cert_path())
         .env_remove("BALOMA_SPACE_URL")
         .env_remove("BALOMA_API_KEY")
