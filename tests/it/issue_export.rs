@@ -192,7 +192,14 @@ fn export_full_issue_with_attachments() {
     assert_eq!(std::fs::read(&att2).unwrap(), b"png-data-2");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains(&issue_dir.canonicalize().unwrap().display().to_string()));
+    assert!(
+        stdout.contains(
+            &dunce::canonicalize(&issue_dir)
+                .unwrap()
+                .display()
+                .to_string()
+        )
+    );
 
     issue_mock.assert();
     comments_mock.assert();

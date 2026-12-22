@@ -84,7 +84,7 @@ impl Service {
         let exports = exported
             .into_iter()
             .map(|(_, mut exported)| {
-                if let Ok(abs) = exported.dir.canonicalize() {
+                if let Ok(abs) = dunce::canonicalize(&exported.dir) {
                     exported.dir = abs;
                 }
                 exported
