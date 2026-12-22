@@ -8,7 +8,7 @@ baloma: Backlog Mini Agent — a compact CLI for AI agents to work with Backlog 
 
 - API や MCP では扱いづらい添付ファイルを含め、課題を1コマンドでまとめて取得できます
 - 状態・種別・担当者・カスタム属性は日本語の名前のまま(`--type バグ`, `--assignee @me`)指定できます
-- Rust 製のシングルバイナリで、Windows を含むクロスプラットフォームで動くはずです(未検証)
+- Rust 製のシングルバイナリで、Linux と Windows で動作を確認しています
 - 課題の読み書き以外の機能はありません(必要なら `baloma api` で API を直接使うか、[nulab/bee](https://github.com/nulab/bee) を使うなどしてください)
 
 ## インストール
@@ -23,13 +23,19 @@ cargo install --path .
 
 ## セットアップ
 
-対話形式でスペース URL と API キーを登録します。API キーは `~/.config/baloma/credentials.toml` に保存されます。環境変数(`BALOMA_SPACE_URL` / `BALOMA_API_KEY`)でも設定できます。そのほかの設定項目は [config.md](docs/config.md) を参照してください。
+対話形式でスペース URL と API キーを登録します。API キーは `~/.config/baloma/credentials.toml`(Windows では `%APPDATA%\baloma\config\credentials.toml`)に保存されます。環境変数(`BALOMA_SPACE_URL` / `BALOMA_API_KEY`)でも設定できます。そのほかの設定項目は [config.md](docs/config.md) を参照してください。
 
 ```bash
 baloma auth login
 ```
 
 複数のスペースを使うときは、スペースごとに `auth login` を繰り返します。対象のスペースはプロジェクトキーから自動で決まり、複数のスペースに同じキーがあって決まらないときだけ `--space <ホスト>` で指定します。特定のリポジトリでだけ使うスペースは、そのリポジトリの中で `baloma auth login --here` で登録します。
+
+Windows PowerShell 5.1 で出力をパイプやファイルに渡すと、既定の設定では日本語が文字化けします。先に次を実行してください。
+
+```powershell
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+```
 
 ## 権限制御
 
