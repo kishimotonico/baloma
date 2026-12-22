@@ -181,7 +181,8 @@ impl SpaceService {
             .client
             .update_issue(&issue_key, &write)
             .await
-            .map_err(|err| self.with_issue_context(err, &issue_key))?;
+            .map_err(|err| self.with_issue_context(err, &issue_key))
+            .map_err(|err| with_attachment_context(err, &uploaded))?;
 
         let (files, not_registered) =
             registered_attachments(&uploaded, &before_ids, updated.attachments);
@@ -207,6 +208,18 @@ impl SpaceService {
             uploaded.push(attachment);
         }
         Ok(uploaded)
+    }
+}
+
+/// 添付数の上限を超えたとき、Backlog は内部エラーとだけ返す
+pub(super) fn with_attachment_context(
+    err: BalomaError,
+    uploaded: &[UploadedAttachment],
+) -> BalomaError {
+    if err.kind == ErrorKind::BacklogInternalError && !uploaded.is_empty() {
+        err.with_reason(Reason::AttachmentWriteFailed)
+    } else {
+        err
     }
 }
 
@@ -884,6 +897,51 @@ mod tests {
         assert_eq!(err.code(), "invalid_request");
         assert!(err.message.contains("1件も登録されませんでした: shot.png"));
         assert!(err.hint.unwrap().contains("何も書き込まれていません"));
+    }
+
+    #[tokio::test]
+    async fn add_attachments_marks_backlog_internal_error() {
+        let server = MockServer::start();
+        let service = service_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("shot.png");
+        std::fs::write(&file_path, b"png").unwrap();
+
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v2/issues/PROJ-123/attachments");
+            then.status(200).json_body(json!([]));
+        });
+        server.mock(|when, then| {
+            when.method(POST).path("/api/v2/space/attachment");
+            then.status(200)
+                .json_body(json!({"id": 999, "name": "shot.png", "size": 3}));
+        });
+        server.mock(|when, then| {
+            when.method(PATCH).path("/api/v2/issues/PROJ-123");
+            then.status(400)
+                .json_body(json!({"errors": [{"message": "", "code": 1, "moreInfo": ""}]}));
+        });
+
+        let err = service
+            .add_attachments(AttachAddInput {
+                issue_key: ik("PROJ-123"),
+                file_paths: vec![file_path],
+            })
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::BacklogInternalError);
+        assert_eq!(err.reason(), Some(&Reason::AttachmentWriteFailed));
+    }
+
+    #[test]
+    fn attachment_context_is_only_for_internal_errors_with_attachments() {
+        let uploaded: Vec<UploadedAttachment> =
+            serde_json::from_value(json!([{"id": 999, "name": "shot.png", "size": 3}])).unwrap();
+        let internal = || BalomaError::new(ErrorKind::BacklogInternalError, "", None);
+        assert_eq!(with_attachment_context(internal(), &[]).reason(), None);
+        let forbidden = BalomaError::new(ErrorKind::Forbidden, "", None);
+        assert_eq!(with_attachment_context(forbidden, &uploaded).reason(), None);
     }
 
     #[tokio::test]

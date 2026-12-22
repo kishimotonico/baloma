@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 use jiff::Span;
 
-use super::attachment::{AttachedFile, registered_attachments, validate_attachment_files};
+use super::attachment::{
+    AttachedFile, registered_attachments, validate_attachment_files, with_attachment_context,
+};
 use super::written::{
     self, Expected, IssueField, NotApplied, WriteFailure, WriteProblems, fill_requested_users,
     has_requested_user, text_not_applied,
@@ -464,7 +466,11 @@ impl SpaceService {
 
         // 作成時の not_found はプロジェクトや種別に対するものなので、
         // 課題キー向けのメッセージ(with_issue_context)には差し替えない
-        let created = self.client.create_issue(&write).await?;
+        let created = self
+            .client
+            .create_issue(&write)
+            .await
+            .map_err(|err| with_attachment_context(err, &uploaded))?;
         tracing::debug!(issue = %created.issue_key, "issue created");
         let (attachments, not_registered) =
             registered_attachments(&uploaded, &HashSet::new(), created.attachments.clone());
@@ -590,7 +596,8 @@ impl SpaceService {
             .client
             .update_issue(&issue_key, &write)
             .await
-            .map_err(|err| self.update_error(err, &issue_key))?;
+            .map_err(|err| self.update_error(err, &issue_key))
+            .map_err(|err| with_attachment_context(err, &uploaded))?;
         let (attachments, not_registered) =
             registered_attachments(&uploaded, &attachments_before, issue.attachments.clone());
         let mut problems = WriteProblems {
