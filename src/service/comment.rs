@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 
-use super::attachment::{
-    missing_comment_attachments, validate_attachment_files, with_attachment_context,
-};
+use super::attachment::{missing_comment_attachments, validate_attachment_files};
 use super::written::{WriteFailure, WriteProblems, text_not_applied};
 use super::{
     ATTACHMENT_WRITE, COMMENT_READ, COMMENT_WRITE, IssueKey, Limit, MAX_COUNT, SpaceService,
@@ -210,7 +208,7 @@ impl SpaceService {
             .add_comment(&issue_key, &write)
             .await
             .map_err(|err| self.with_issue_context(err, &issue_key))
-            .map_err(|err| with_attachment_context(err, &uploaded))?;
+            .map_err(|err| self.with_attachment_context(err, &uploaded))?;
 
         let sent = self
             .revert_mentions(issue_key.project_key(), &write.content)

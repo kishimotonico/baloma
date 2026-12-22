@@ -182,7 +182,7 @@ impl SpaceService {
             .update_issue(&issue_key, &write)
             .await
             .map_err(|err| self.with_issue_context(err, &issue_key))
-            .map_err(|err| with_attachment_context(err, &uploaded))?;
+            .map_err(|err| self.with_attachment_context(err, &uploaded))?;
 
         let (files, not_registered) =
             registered_attachments(&uploaded, &before_ids, updated.attachments);
@@ -197,6 +197,21 @@ impl SpaceService {
         })
     }
 
+    /// 添付数の上限を超えたとき、Backlog は内部エラーとだけ返す
+    pub(super) fn with_attachment_context(
+        &self,
+        err: BalomaError,
+        uploaded: &[UploadedAttachment],
+    ) -> BalomaError {
+        if err.kind == ErrorKind::BacklogInternalError && !uploaded.is_empty() {
+            err.with_reason(Reason::AttachmentWriteFailed {
+                host: self.host().to_string(),
+            })
+        } else {
+            err
+        }
+    }
+
     pub(super) async fn upload_files(
         &self,
         paths: &[PathBuf],
@@ -208,18 +223,6 @@ impl SpaceService {
             uploaded.push(attachment);
         }
         Ok(uploaded)
-    }
-}
-
-/// 添付数の上限を超えたとき、Backlog は内部エラーとだけ返す
-pub(super) fn with_attachment_context(
-    err: BalomaError,
-    uploaded: &[UploadedAttachment],
-) -> BalomaError {
-    if err.kind == ErrorKind::BacklogInternalError && !uploaded.is_empty() {
-        err.with_reason(Reason::AttachmentWriteFailed)
-    } else {
-        err
     }
 }
 
@@ -931,17 +934,32 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err.kind, ErrorKind::BacklogInternalError);
-        assert_eq!(err.reason(), Some(&Reason::AttachmentWriteFailed));
+        assert_eq!(
+            err.reason(),
+            Some(&Reason::AttachmentWriteFailed {
+                host: service.host().to_string()
+            })
+        );
     }
 
     #[test]
     fn attachment_context_is_only_for_internal_errors_with_attachments() {
+        let server = MockServer::start();
+        let service = service_for(&server);
         let uploaded: Vec<UploadedAttachment> =
             serde_json::from_value(json!([{"id": 999, "name": "shot.png", "size": 3}])).unwrap();
         let internal = || BalomaError::new(ErrorKind::BacklogInternalError, "", None);
-        assert_eq!(with_attachment_context(internal(), &[]).reason(), None);
+        assert_eq!(
+            service.with_attachment_context(internal(), &[]).reason(),
+            None
+        );
         let forbidden = BalomaError::new(ErrorKind::Forbidden, "", None);
-        assert_eq!(with_attachment_context(forbidden, &uploaded).reason(), None);
+        assert_eq!(
+            service
+                .with_attachment_context(forbidden, &uploaded)
+                .reason(),
+            None
+        );
     }
 
     #[tokio::test]

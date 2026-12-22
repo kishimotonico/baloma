@@ -50,10 +50,9 @@ fn reason_hint(reason: &Reason, err: &BalomaError) -> String {
         Reason::AttachmentIdNotFound => {
             "baloma issue attach list で添付ファイルの ID を確認してください".to_string()
         }
-        Reason::AttachmentWriteFailed => {
-            "課題の添付数が上限を超えないか確認してください。上限は baloma api /space/licence の attachmentNumLimit です。超えない場合は、時間をおいて再実行してください"
-                .to_string()
-        }
+        Reason::AttachmentWriteFailed { host } => format!(
+            "課題の添付数が上限を超えないか確認してください。上限は baloma api --space {host} /space/licence の attachmentNumLimit です。超えない場合は、時間をおいて再実行してください"
+        ),
         Reason::FileAlreadyExists => {
             "-o で別のディレクトリを指定するか、既存のファイルを移動・削除してください".to_string()
         }
