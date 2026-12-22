@@ -2,7 +2,7 @@
 
 ## 設定
 
-設定は3つのファイルと環境変数で持ちます。
+設定は3つのファイルと環境変数で持ちます。Windows では `~/.config/baloma/` を `%APPDATA%\baloma\config\` に読み替えてください。
 
 | ファイル | 中身 | 書くもの |
 |---|---|---|
@@ -49,6 +49,8 @@ BALOMA_DEFAULT_PROJECT="CLIENT"
 - `BALOMA_DEFAULT_PROJECT` は設定ファイルの `default_project` より優先します
 
 このほか `BALOMA_LOG` でログレベルを変更できます(既定は `info`。詳細は [cli-design.md](cli-design.md) のログを参照)。
+
+Windows PowerShell 5.1 で出力をパイプやファイルに渡して文字化けするときは、先に `[Console]::OutputEncoding = [Text.UTF8Encoding]::new()` を実行してください。
 
 ### スペースの書き方
 
