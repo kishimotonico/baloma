@@ -191,14 +191,13 @@ fn export_full_issue_with_attachments() {
     assert_eq!(std::fs::read(&att1).unwrap(), b"png-data-1");
     assert_eq!(std::fs::read(&att2).unwrap(), b"png-data-2");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains(
-            &dunce::canonicalize(&issue_dir)
-                .unwrap()
-                .display()
-                .to_string()
-        )
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        parsed["data"][0]["dir"],
+        dunce::canonicalize(&issue_dir)
+            .unwrap()
+            .display()
+            .to_string()
     );
 
     issue_mock.assert();

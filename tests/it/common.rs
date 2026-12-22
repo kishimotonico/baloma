@@ -46,19 +46,25 @@ impl TestHome {
         self.0.path()
     }
 
+    fn join_all(&self, parts: &[&str]) -> PathBuf {
+        let mut path = self.path().to_path_buf();
+        path.extend(parts);
+        path
+    }
+
     fn config_dir(&self) -> PathBuf {
-        self.path().join(if cfg!(windows) {
-            "AppData/Roaming/baloma/config"
+        self.join_all(if cfg!(windows) {
+            &["AppData", "Roaming", "baloma", "config"]
         } else {
-            "config/baloma"
+            &["config", "baloma"]
         })
     }
 
     pub(crate) fn cache_dir(&self) -> PathBuf {
-        self.path().join(if cfg!(windows) {
-            "AppData/Local/baloma/cache"
+        self.join_all(if cfg!(windows) {
+            &["AppData", "Local", "baloma", "cache"]
         } else {
-            "cache/baloma"
+            &["cache", "baloma"]
         })
     }
 
@@ -71,10 +77,10 @@ impl TestHome {
     }
 
     pub(crate) fn log_dir(&self) -> PathBuf {
-        self.path().join(if cfg!(windows) {
-            "AppData/Local/baloma/logs"
+        self.join_all(if cfg!(windows) {
+            &["AppData", "Local", "baloma", "logs"]
         } else {
-            "state/baloma/logs"
+            &["state", "baloma", "logs"]
         })
     }
 
